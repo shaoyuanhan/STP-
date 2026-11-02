@@ -3,7 +3,7 @@
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
     "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。计划提车日期可由 CRM 下发，未下发时接单必填\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件",
-    "version": "2.8.0"
+    "version": "2.13.0"
   },
   "servers": [
     {
@@ -50,6 +50,9 @@
     },
     {
       "name": "12 外部接口·承运商通用"
+    },
+    {
+      "name": "13 系统管理·账号"
     }
   ],
   "paths": {
@@ -3871,10 +3874,13 @@
       "get": {
         "tags": ["11 系统管理·操作日志"],
         "summary": "操作日志分页列表（GET）",
-        "description": "查询结果排除 AUTH 登录日志；响应同时包含 snake_case 和 camelCase 字段。",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。查询结果排除 AUTH 登录日志；响应同时包含 snake_case 和 camelCase 字段。",
         "parameters": [
           { "name": "trace_id", "in": "query", "schema": { "type": "string" } },
           { "name": "operation_type", "in": "query", "schema": { "type": "string" } },
+          { "name": "source_system", "in": "query", "schema": { "type": "string", "enum": ["STP", "CRM", "SHIQIAO", "WMS", "CARRIER_PORTAL", "DRIVER_APP", "EXTERNAL"] }, "description": "来源系统，精确匹配" },
+          { "name": "target_system", "in": "query", "schema": { "type": "string" }, "description": "接收系统，精确匹配；当前入站请求为 STP" },
+          { "name": "api_name", "in": "query", "schema": { "type": "string" }, "description": "接口中文名称，模糊匹配" },
           { "name": "business_type", "in": "query", "schema": { "type": "string" } },
           { "name": "business_id", "in": "query", "schema": { "type": "string" }, "description": "模糊匹配业务ID或业务单号" },
           { "name": "business_id_exact", "in": "query", "schema": { "type": "string" }, "description": "业务ID精确匹配，优先于 business_id" },
@@ -3897,7 +3903,7 @@
       "post": {
         "tags": ["11 系统管理·操作日志"],
         "summary": "操作日志分页查询（POST）",
-        "description": "查询结果排除 AUTH 登录日志；发运任务支持按任务单号、申请号或订单号关联查询。",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。查询结果排除 AUTH 登录日志；发运任务支持按任务单号、申请号或订单号关联查询。",
         "requestBody": {
           "content": {
             "application/json": {
@@ -3914,7 +3920,7 @@
       "get": {
         "tags": ["11 系统管理·操作日志"],
         "summary": "操作人筛选项",
-        "description": "按最近操作时间倒序，最多返回 500 个操作人。",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。按最近操作时间倒序，最多返回 500 个操作人。",
         "responses": {
           "200": {
             "description": "成功，data 为操作人数组",
@@ -3941,6 +3947,7 @@
       "get": {
         "tags": ["11 系统管理·操作日志"],
         "summary": "操作日志详情",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
         ],
@@ -3948,6 +3955,237 @@
           "200": { "description": "成功，data 为 OperationLog，包含关联后的 business_no" },
           "400": { "description": "A0001 日志ID不正确" },
           "404": { "description": "D0002 操作日志不存在" }
+        }
+      }
+    },
+    "/api/operationLog/{id}/retry": {
+      "post": {
+        "tags": ["11 系统管理·操作日志"],
+        "summary": "重新发起外部接口失败请求",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。仅支持原始外部接口失败日志（/api/external/ 下 POST 且 result_status=FAIL）；重试产生的日志不能再次发起，必须从原失败日志操作。可重试错误仅包含网络连接失败（extra.http_status=0）、408、429、500、502、503、504；400 入参错误、401/403 权限错误及其他非临时故障均拒绝重试。原始入参包含脱敏值或重试已成功/幂等命中后也拒绝重试。后端按日志 ID 读取原始入参并重放，前端不能传入新的请求地址。原失败日志的 result_status 保持不变，每次重试生成独立日志，extra.retry_of 固定指向原日志 ID，extra.retry_by 记录发起人账号ID，extra.retry_outcome 记录本次结果。HTTP 200 表示已执行重试，接口是否成功以 data.result_status 为准，具体业务结果以 data.retry_outcome 为准：PROCESSED 实际处理成功，EXISTING 数据已存在且未重复创建，FAILED 重试失败。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "已执行重试，data 为 OperationLogRetryResult",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "string", "example": "00000" },
+                    "message": { "type": "string", "example": "success" },
+                    "data": { "$ref": "#/components/schemas/OperationLogRetryResult" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "A0001 日志ID不正确" },
+          "401": { "description": "A0003 未登录、登录失效或非管理端账号" },
+          "404": { "description": "D0002 操作日志不存在" },
+          "409": { "description": "D0001 当前为重试日志、错误不可重试、日志类型不允许或重试链已完成；C0001 同一原日志正在重试" }
+        }
+      }
+    },
+    "/api/portal/roles/catalog": {
+      "get": {
+        "tags": ["13 系统管理·角色"],
+        "summary": "角色功能权限目录",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 roles:view 权限。传入 role_kind 时按角色端类型过滤权限模块；SUPER 返回全部模块。",
+        "parameters": [
+          { "name": "role_kind", "in": "query", "schema": { "type": "string", "enum": ["SUPER", "PLATFORM", "CARRIER", "DRIVER"] }, "required": false }
+        ],
+        "responses": {
+          "200": { "description": "成功，data 包含 modules 和 carriers" },
+          "400": { "description": "A0002 当前角色没有该操作权限" },
+          "401": { "description": "A0003 未登录、登录失效或非管理端账号" }
+        }
+      }
+    },
+    "/api/portal/roles/{id}/permissions": {
+      "put": {
+        "tags": ["13 系统管理·角色"],
+        "summary": "保存角色功能权限",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 roles:perm 权限。权限编码必须与角色端类型匹配，不能给承运商角色分配平台权限，反之亦然。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["permissions"],
+                "properties": {
+                  "permissions": { "type": "array", "items": { "type": "string" }, "example": ["portal.tasks:view", "portal.operationLogs:view"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "保存成功" },
+          "400": { "description": "A0001 权限与角色类型不匹配；A0002 当前角色没有该操作权限" },
+          "401": { "description": "A0003 未登录、登录失效或非管理端账号" },
+          "404": { "description": "D0002 角色不存在" }
+        }
+      }
+    },
+    "/api/portal/carrier/logs": {
+      "get": {
+        "tags": ["12 承运商端·操作日志"],
+        "summary": "本承运商操作日志分页列表",
+        "description": "需携带承运商端 Bearer Token，并具有 portal.operationLogs:view 权限。仅返回本承运商任务、司机、账号相关日志及当前账号本人操作日志；不支持重新发起。",
+        "parameters": [
+          { "name": "trace_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "operation_type", "in": "query", "schema": { "type": "string" } },
+          { "name": "source_system", "in": "query", "schema": { "type": "string" } },
+          { "name": "target_system", "in": "query", "schema": { "type": "string" } },
+          { "name": "api_name", "in": "query", "schema": { "type": "string" } },
+          { "name": "business_type", "in": "query", "schema": { "type": "string" } },
+          { "name": "business_id", "in": "query", "schema": { "type": "string" }, "description": "模糊匹配业务ID或业务单号，仍受本承运商数据范围限制" },
+          { "name": "business_id_exact", "in": "query", "schema": { "type": "string" } },
+          { "name": "operator_id", "in": "query", "schema": { "type": "string" } },
+          { "name": "operator_name", "in": "query", "schema": { "type": "string" } },
+          { "name": "start_time", "in": "query", "schema": { "type": "string" } },
+          { "name": "end_time", "in": "query", "schema": { "type": "string" } },
+          { "name": "result_status", "in": "query", "schema": { "type": "string" } },
+          { "name": "keyword", "in": "query", "schema": { "type": "string" } },
+          { "name": "order", "in": "query", "schema": { "type": "string", "enum": ["asc", "desc"], "default": "desc" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "size", "in": "query", "schema": { "type": "integer", "default": 10, "maximum": 100 } }
+        ],
+        "responses": {
+          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog" },
+          "400": { "description": "A0002 当前角色没有日志查看权限" },
+          "401": { "description": "A0003 未登录、登录失效或非承运商端账号" }
+        }
+      }
+    },
+    "/api/portal/carrier/logs/queryPage": {
+      "post": {
+        "tags": ["12 承运商端·操作日志"],
+        "summary": "本承运商操作日志分页查询",
+        "description": "权限和数据范围同 GET /api/portal/carrier/logs。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OperationLogQuery" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "成功，data 为 {list,total,page,size}" },
+          "400": { "description": "A0002 当前角色没有日志查看权限" },
+          "401": { "description": "A0003 未登录或登录失效" }
+        }
+      }
+    },
+    "/api/portal/carrier/logs/operators": {
+      "get": {
+        "tags": ["12 承运商端·操作日志"],
+        "summary": "本承运商日志操作人筛选项",
+        "description": "需 portal.operationLogs:view 权限，只统计本承运商可见日志中的操作人，最多返回 500 个。",
+        "responses": {
+          "200": { "description": "成功，data 为 OperationLogOperator 数组" },
+          "400": { "description": "A0002 当前角色没有日志查看权限" },
+          "401": { "description": "A0003 未登录或登录失效" }
+        }
+      }
+    },
+    "/api/portal/carrier/logs/{id}": {
+      "get": {
+        "tags": ["12 承运商端·操作日志"],
+        "summary": "本承运商操作日志详情",
+        "description": "需 portal.operationLogs:view 权限。日志不属于本承运商可见范围时按不存在返回，避免泄露其他承运商数据。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "成功，data 为 OperationLog，can_retry 固定为 false" },
+          "400": { "description": "A0001 日志ID不正确；A0002 当前角色没有日志查看权限" },
+          "401": { "description": "A0003 未登录或登录失效" },
+          "404": { "description": "D0002 日志不存在或不在本承运商数据范围内" }
+        }
+      }
+    },
+    "/api/portal/accounts": {
+      "post": {
+        "tags": ["13 系统管理·账号"],
+        "summary": "新增后台登录账号",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 accounts:create 权限。无需提交 username，系统按 U- + 8 位用户ID自动生成全局唯一登录账号；传入 username 也不会生效。司机账号仍由司机档案自动维护。后台登录支持使用登录账号或手机号加密码。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["role_id", "display_name", "phone", "password"],
+                "properties": {
+                  "role_id": { "type": "integer", "example": 2 },
+                  "display_name": { "type": "string", "example": "张三" },
+                  "phone": { "type": "string", "example": "13800000000" },
+                  "password": { "type": "string", "minLength": 6, "example": "123456" },
+                  "carrier_id": { "type": "integer", "nullable": true, "description": "承运商角色必填" },
+                  "driver_id": { "type": "integer", "nullable": true, "description": "预留司机档案关联字段；司机账号请通过司机管理维护" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功，返回自动生成的登录账号",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "账号已创建",
+                  "data": { "id": 101, "username": "U-00000101" }
+                }
+              }
+            }
+          },
+          "400": { "description": "A0001 参数校验失败；A0002 手机号重复、角色不可用或归属校验失败" },
+          "401": { "description": "A0003 未登录、登录失效或非平台管理员" }
+        }
+      }
+    },
+    "/api/portal/accounts/{id}": {
+      "put": {
+        "tags": ["13 系统管理·账号"],
+        "summary": "编辑后台登录账号",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 accounts:edit 权限。登录账号创建后不可修改，username 入参不会生效，已有账号保持不变；手机号、角色、归属、状态和密码可按需更新。",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "role_id": { "type": "integer", "example": 2 },
+                  "display_name": { "type": "string", "example": "张三" },
+                  "phone": { "type": "string", "example": "13800000000" },
+                  "password": { "type": "string", "minLength": 6, "description": "不修改密码时留空或不传" },
+                  "carrier_id": { "type": "integer", "nullable": true },
+                  "driver_id": { "type": "integer", "nullable": true },
+                  "status": { "type": "integer", "enum": [0, 1], "description": "1 启用，0 停用" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "更新成功，data 为 {id}" },
+          "400": { "description": "A0001 参数校验失败；A0002 手机号重复、角色不可用或归属校验失败" },
+          "401": { "description": "A0003 未登录、登录失效或非平台管理员" },
+          "404": { "description": "D0002 账号或角色不存在" }
         }
       }
     },
@@ -4130,6 +4368,9 @@
         "properties": {
           "trace_id": { "type": "string" },
           "operation_type": { "type": "string" },
+          "source_system": { "type": "string", "enum": ["STP", "CRM", "SHIQIAO", "WMS", "CARRIER_PORTAL", "DRIVER_APP", "EXTERNAL"], "description": "来源系统，精确匹配" },
+          "target_system": { "type": "string", "description": "接收系统，精确匹配；当前入站请求为 STP" },
+          "api_name": { "type": "string", "description": "接口中文名称，模糊匹配" },
           "business_type": { "type": "string", "example": "SHIPPING_TASK" },
           "business_id": { "type": "string", "description": "模糊匹配业务ID或业务单号；发运任务可匹配任务单号、申请号、订单号" },
           "business_id_exact": { "type": "string", "description": "业务ID精确匹配，优先于 business_id" },
@@ -4146,7 +4387,7 @@
       },
       "OperationLog": {
         "type": "object",
-        "description": "响应同时包含 snake_case 和 camelCase 字段；business_no 为关联后的业务单号",
+        "description": "响应同时包含 snake_case 和 camelCase 字段；business_no 为关联后的业务单号。retry_status、retry_count、can_retry 等字段由后端根据原日志及重试日志实时汇总，不修改原日志的 result_status。",
         "properties": {
           "id": { "type": "integer" },
           "trace_id": { "type": "string", "nullable": true },
@@ -4154,7 +4395,10 @@
           "business_type": { "type": "string", "nullable": true },
           "business_id": { "type": "string", "nullable": true },
           "business_no": { "type": "string", "nullable": true },
-          "operation_desc": { "type": "string", "nullable": true },
+          "operation_desc": { "type": "string", "nullable": true, "description": "由业务名称和操作名称拼接，例如“工厂新增”" },
+          "source_system": { "type": "string", "nullable": true, "description": "由后端根据请求路径及登录端类型识别" },
+          "target_system": { "type": "string", "nullable": true, "description": "当前入站请求固定为 STP，出站日志可显式写入" },
+          "api_name": { "type": "string", "nullable": true, "description": "由请求方法和路径映射；无专属映射时回退为操作内容" },
           "operator_id": { "type": "string", "nullable": true },
           "operator_name": { "type": "string", "nullable": true },
           "operator_ip": { "type": "string", "nullable": true },
@@ -4165,11 +4409,29 @@
           "error_message": { "type": "string", "nullable": true },
           "duration": { "type": "integer", "nullable": true },
           "before_data": { "type": "string", "nullable": true, "description": "JSON 字符串" },
-          "after_data": { "type": "string", "nullable": true, "description": "JSON 字符串" },
+          "after_data": { "type": "string", "nullable": true, "description": "出参/操作后数据 JSON 字符串" },
           "changed_fields": { "type": "string", "nullable": true, "description": "JSON 字符串" },
-          "request_params": { "type": "string", "nullable": true, "description": "JSON 字符串" },
-          "extra": { "type": "string", "nullable": true, "description": "JSON 字符串" },
-          "remark": { "type": "string", "nullable": true }
+          "request_params": { "type": "string", "nullable": true, "description": "入参 JSON 字符串，包含 query 和 body" },
+          "extra": { "type": "string", "nullable": true, "description": "JSON 字符串；重试日志包含 retry_of 原日志ID、retry_by 发起人账号ID和 retry_outcome 重试结果类型（PROCESSED/EXISTING/FAILED）" },
+          "remark": { "type": "string", "nullable": true },
+          "retry_of": { "type": "integer", "nullable": true, "description": "当前为重试日志时，指向原始失败日志ID；原日志为 null" },
+          "retry_outcome": { "type": "string", "enum": ["PROCESSED", "EXISTING", "FAILED"], "nullable": true, "description": "当前重试日志的业务结果类型" },
+          "retry_status": { "type": "string", "enum": ["NOT_RETRIED", "RETRYING", "RETRY_FAILED", "RETRY_SUCCESS", "RETRY_EXISTING", "RETRY_ATTEMPT"], "nullable": true, "description": "原日志：未重试/重试中/重试失败/重试成功/已存在；重试日志固定为 RETRY_ATTEMPT；不适用时为 null" },
+          "retry_count": { "type": "integer", "description": "原日志关联的重试次数；重试日志为 0" },
+          "last_retry_time": { "type": "string", "nullable": true, "description": "原日志最近一次重试时间" },
+          "last_retry_log_id": { "type": "integer", "nullable": true, "description": "原日志最近一次重试生成的日志ID" },
+          "can_retry": { "type": "boolean", "description": "后端综合日志类型、HTTP 错误、重试链状态及并发状态得出的最终重试许可" },
+          "retry_disabled_reason": { "type": "string", "nullable": true, "description": "不可重试原因；可重试时为 null" }
+        }
+      },
+      "OperationLogRetryResult": {
+        "type": "object",
+        "required": ["result_status", "retry_outcome", "message", "trace_id"],
+        "properties": {
+          "result_status": { "type": "string", "enum": ["SUCCESS", "FAIL"], "description": "本次重试的接口执行结果" },
+          "retry_outcome": { "type": "string", "enum": ["PROCESSED", "EXISTING", "FAILED"], "description": "PROCESSED 实际处理成功；EXISTING 数据已存在且未重复创建；FAILED 重试失败" },
+          "message": { "type": "string", "description": "与 retry_outcome 对应的结果说明；EXISTING 时明确提示未重复创建" },
+          "trace_id": { "type": "string", "description": "本次重试生成日志的链路ID" }
         }
       },
       "OperationLogOperator": {

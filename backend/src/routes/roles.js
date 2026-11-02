@@ -22,7 +22,11 @@ router.get('/catalog', wrap(async (req, res) => {
   const carriers = await query(
     'SELECT id, carrier_name FROM carrier WHERE deleted = 0 AND status = 1 ORDER BY id'
   );
-  ok(res, { modules: MODULES, carriers });
+  const roleKind = String(req.query.role_kind || '');
+  const modules = roleKind && roleKind !== 'SUPER'
+    ? MODULES.filter((module) => module.kind === roleKind)
+    : MODULES;
+  ok(res, { modules, carriers });
 }));
 
 router.get('/', wrap(async (req, res) => {
@@ -137,9 +141,13 @@ router.put('/:id', wrap(async (req, res) => {
 router.put('/:id/permissions', wrap(async (req, res) => {
   await assertPerm(req, 'roles:perm');
   const id = Number(req.params.id);
-  const rows = await query('SELECT id FROM sys_role WHERE id = ? AND deleted = 0', [id]);
+  const rows = await query('SELECT id, role_code, role_kind, builtin FROM sys_role WHERE id = ? AND deleted = 0', [id]);
   if (!rows.length) throw errNotFound('角色不存在');
   const permissions = [...new Set((req.body.permissions || []).map((code) => String(code)))].filter((code) => ALL_CODES.includes(code));
+  const allowedCodes = rows[0].role_kind === 'SUPER'
+    ? ALL_CODES
+    : MODULES.filter((module) => module.kind === rows[0].role_kind).flatMap((module) => module.actions.map((action) => action.code));
+  if (permissions.some((code) => !allowedCodes.includes(code))) throw errParam('权限与角色类型不匹配');
 
   await query('DELETE FROM sys_role_perm WHERE role_id = ?', [id]);
   for (const code of permissions) {

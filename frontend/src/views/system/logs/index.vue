@@ -1,14 +1,24 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import type { DataTableColumns } from 'naive-ui'
-import { NButton, NTag } from 'naive-ui'
+import { NButton, NTag, useDialog, useMessage } from 'naive-ui'
 import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import DetailSection from '@/components/DetailSection.vue'
-import { getOperationLog, listOperationLogs, listOperationOperators } from '@/services/operationLogs'
+import {
+  getCarrierOperationLog,
+  getOperationLog,
+  listCarrierOperationLogs,
+  listCarrierOperationOperators,
+  listOperationLogs,
+  listOperationOperators,
+  retryOperationLog,
+} from '@/services/operationLogs'
 import type { OperationLog, OperationLogOperator, OperationLogQuery } from '@/types/api'
 import { datetime } from '@/utils/format'
+
+const props = withDefaults(defineProps<{ portal?: boolean }>(), { portal: false })
 
 interface PageTableHandle {
   refresh: () => Promise<void>
@@ -16,8 +26,12 @@ interface PageTableHandle {
 
 type AppliedQuery = OperationLogQuery & { _t: number }
 
+const message = useMessage()
+const dialog = useDialog()
+
 const BUSINESS_LABELS: Record<string, string> = {
   FACTORY: '工厂',
+  PICKUP_POINT: '发运地点',
   CARRIER: '承运商',
   DRIVER: '司机',
   SHIPPING_TASK: '发运任务',
@@ -27,6 +41,16 @@ const BUSINESS_LABELS: Record<string, string> = {
   ROLE: '角色',
   FILE: '文件',
   SYSTEM: '系统',
+}
+
+const SYSTEM_LABELS: Record<string, string> = {
+  STP: 'STP',
+  CRM: 'CRM',
+  SHIQIAO: '狮桥',
+  WMS: 'WMS',
+  CARRIER_PORTAL: '承运商端',
+  DRIVER_APP: '司机端',
+  EXTERNAL: '外部系统',
 }
 
 const OPERATION_LABELS: Record<string, string> = {
@@ -60,11 +84,20 @@ const OPERATION_LABELS: Record<string, string> = {
 }
 
 const businessOptions = Object.entries(BUSINESS_LABELS).map(([value, label]) => ({ value, label }))
+const systemOptions = Object.entries(SYSTEM_LABELS).map(([value, label]) => ({ value, label }))
 const operationOptions = Object.entries(OPERATION_LABELS).map(([value, label]) => ({ value, label }))
 const resultOptions = [
   { value: 'SUCCESS', label: '成功' },
   { value: 'FAIL', label: '失败' },
 ]
+const RETRY_STATUS_META = {
+  NOT_RETRIED: { label: '未重试', type: 'default' },
+  RETRYING: { label: '重试中', type: 'info' },
+  RETRY_FAILED: { label: '重试失败', type: 'error' },
+  RETRY_SUCCESS: { label: '重试成功', type: 'success' },
+  RETRY_EXISTING: { label: '已存在', type: 'warning' },
+  RETRY_ATTEMPT: { label: '重试记录', type: 'default' },
+} as const
 
 const tableRef = ref<PageTableHandle | null>(null)
 const showAdvanced = ref(false)
@@ -74,6 +107,9 @@ const filters = reactive({
   operator_id: '',
   business_type: null as string | null,
   operation_type: null as string | null,
+  source_system: null as string | null,
+  target_system: null as string | null,
+  api_name: '',
   business_id: '',
   result_status: null as string | null,
   range: null as [number, number] | null,
@@ -97,6 +133,8 @@ const operatorOptions = computed(() => {
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<OperationLog | null>(null)
+const retrying = ref(false)
+const canRetry = computed(() => !props.portal && detail.value?.can_retry === true)
 
 function businessLabel(value?: string | null) {
   return value ? BUSINESS_LABELS[value] || value : '-'
@@ -104,6 +142,10 @@ function businessLabel(value?: string | null) {
 
 function operationLabel(value?: string | null) {
   return value ? OPERATION_LABELS[value] || value : '-'
+}
+
+function systemLabel(value?: string | null) {
+  return value ? SYSTEM_LABELS[value] || value : '-'
 }
 
 function businessNo(row: OperationLog) {
@@ -115,6 +157,30 @@ function resultTag(value?: string | null) {
   return h(NTag, { size: 'small', type: success ? 'success' : 'error', bordered: false }, {
     default: () => success ? '成功' : '失败',
   })
+}
+
+function retryStatusMeta(row: OperationLog) {
+  const status = row.retry_status || ''
+  const meta = RETRY_STATUS_META[status as keyof typeof RETRY_STATUS_META]
+    || { label: status || '-', type: 'default' as const }
+  if (status === 'NOT_RETRIED' && !row.can_retry && row.retry_disabled_reason) {
+    return { label: '不可重试', type: 'default' as const }
+  }
+  if (status === 'RETRY_FAILED' && row.retry_count) {
+    return { ...meta, label: `${meta.label}（${row.retry_count}次）` }
+  }
+  return meta
+}
+
+function retryStatusTag(row: OperationLog) {
+  if (!row.retry_status) return '-'
+  const meta = retryStatusMeta(row)
+  return h(NTag, {
+    size: 'small',
+    type: meta.type,
+    bordered: false,
+    title: row.retry_disabled_reason || undefined,
+  }, { default: () => meta.label })
 }
 
 function methodTag(value?: string | null) {
@@ -134,6 +200,9 @@ function buildQuery(): OperationLogQuery {
     operator_id: filters.operator_id.trim(),
     business_type: filters.business_type,
     operation_type: filters.operation_type,
+    source_system: filters.source_system,
+    target_system: filters.target_system,
+    api_name: filters.api_name.trim(),
     business_id: filters.business_id.trim(),
     result_status: filters.result_status,
     start_time: filters.range ? localDateTime(filters.range[0]) : '',
@@ -152,6 +221,9 @@ function reset() {
     operator_id: '',
     business_type: null,
     operation_type: null,
+    source_system: null,
+    target_system: null,
+    api_name: '',
     business_id: '',
     result_status: null,
     range: null,
@@ -165,10 +237,42 @@ async function openDetail(row: OperationLog) {
   detailLoading.value = true
   detail.value = row
   try {
-    detail.value = await getOperationLog(row.id)
+    detail.value = props.portal ? await getCarrierOperationLog(row.id) : await getOperationLog(row.id)
   } finally {
     detailLoading.value = false
   }
+}
+
+function confirmRetry() {
+  const log = detail.value
+  if (!log || !canRetry.value || retrying.value) return
+  dialog.warning({
+    title: '重新发起接口请求',
+    content: `确认按原入参重新发起“${log.api_name || log.operation_desc || '接口请求'}”？业务单号：${log.business_no || '-'}；原请求时间：${datetime(log.operator_time)}。原失败日志将保留，并生成一条新的重试日志。`,
+    positiveText: '确认重新发起',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      retrying.value = true
+      try {
+        const result = await retryOperationLog(log.id)
+        if (result.retry_outcome === 'EXISTING') {
+          message.warning(`${result.message}，已生成新的重试日志`)
+        } else if (result.result_status === 'SUCCESS') {
+          message.success(`${result.message}，已生成新的重试日志`)
+        } else {
+          message.error(`${result.message}，已生成新的重试失败日志`)
+        }
+        await Promise.all([
+          tableRef.value?.refresh(),
+          (props.portal ? getCarrierOperationLog(log.id) : getOperationLog(log.id)).then((updated) => { detail.value = updated }),
+        ])
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '重新发起失败，请稍后重试')
+      } finally {
+        retrying.value = false
+      }
+    },
+  })
 }
 
 function prettyJson(value?: string | null) {
@@ -189,17 +293,23 @@ const columns: DataTableColumns<OperationLog> = [
     render: (row) => datetime(row.operator_time),
   },
   {
-    title: '操作内容',
-    key: 'operation_desc',
-    width: 190,
-    ellipsis: { tooltip: true },
-    render: (row) => row.operation_desc || '-',
+    title: '来源系统',
+    key: 'source_system',
+    width: 120,
+    render: (row) => systemLabel(row.source_system),
   },
   {
-    title: '业务类型',
-    key: 'business_type',
-    width: 115,
-    render: (row) => businessLabel(row.business_type),
+    title: '接收系统',
+    key: 'target_system',
+    width: 120,
+    render: (row) => systemLabel(row.target_system),
+  },
+  {
+    title: '接口名称',
+    key: 'api_name',
+    width: 190,
+    ellipsis: { tooltip: true },
+    render: (row) => row.api_name || '-',
   },
   {
     title: '业务单号',
@@ -207,12 +317,6 @@ const columns: DataTableColumns<OperationLog> = [
     width: 165,
     ellipsis: { tooltip: true },
     render: (row) => businessNo(row),
-  },
-  {
-    title: '操作类型',
-    key: 'operation_type',
-    width: 125,
-    render: (row) => operationLabel(row.operation_type),
   },
   {
     title: '操作人',
@@ -229,6 +333,13 @@ const columns: DataTableColumns<OperationLog> = [
     width: 95,
     align: 'center',
     render: (row) => resultTag(row.result_status),
+  },
+  {
+    title: '重试状态',
+    key: 'retry_status',
+    width: 135,
+    align: 'center',
+    render: (row) => retryStatusTag(row),
   },
   {
     title: '请求方式',
@@ -266,14 +377,15 @@ const columns: DataTableColumns<OperationLog> = [
 ]
 
 onMounted(() => {
-  listOperationOperators().then((rows) => { operatorRows.value = rows }).catch(() => {})
+  const request = props.portal ? listCarrierOperationOperators() : listOperationOperators()
+  request.then((rows) => { operatorRows.value = rows }).catch(() => {})
 })
 </script>
 
 <template>
   <div class="logs-page">
     <n-alert class="log-notice" type="info" :bordered="false">
-      输入发运单号等业务单号后，列表逐条展示每个环节的操作时间、操作内容、操作人和操作结果。
+      输入发运单号等业务单号后，列表逐条展示每个环节的操作时间、接口名称、操作人和操作结果。
     </n-alert>
 
     <QueryBar>
@@ -312,6 +424,15 @@ onMounted(() => {
         />
       </QueryField>
       <template v-if="showAdvanced">
+        <QueryField label="来源系统">
+          <n-select v-model:value="filters.source_system" :options="systemOptions" clearable placeholder="全部来源系统" />
+        </QueryField>
+        <QueryField label="接收系统">
+          <n-select v-model:value="filters.target_system" :options="systemOptions" clearable placeholder="全部接收系统" />
+        </QueryField>
+        <QueryField label="接口名称">
+          <n-input v-model:value="filters.api_name" clearable placeholder="请输入接口名称" @keyup.enter="search" />
+        </QueryField>
         <QueryField label="关键字">
           <n-input v-model:value="filters.keyword" clearable placeholder="操作内容、接口或错误信息" @keyup.enter="search" />
         </QueryField>
@@ -332,10 +453,12 @@ onMounted(() => {
       :columns="columns"
       :remote="({ page, pageSize }) => {
         const { _t, ...query } = applied
-        return listOperationLogs({ ...query, page, size: pageSize })
+        return props.portal
+          ? listCarrierOperationLogs({ ...query, page, size: pageSize })
+          : listOperationLogs({ ...query, page, size: pageSize })
       }"
       :query="applied"
-      :scroll-x="1750"
+      :scroll-x="1740"
       :init-page-size="20"
     />
 
@@ -346,19 +469,40 @@ onMounted(() => {
           <template v-if="detail">
             <DetailSection title="操作信息" :column="2">
               <n-descriptions-item label="操作内容">{{ detail.operation_desc || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="来源系统">{{ systemLabel(detail.source_system) }}</n-descriptions-item>
+              <n-descriptions-item label="接收系统">{{ systemLabel(detail.target_system) }}</n-descriptions-item>
+              <n-descriptions-item label="接口名称">{{ detail.api_name || '-' }}</n-descriptions-item>
               <n-descriptions-item label="操作结果">
                 <n-tag :type="detail.result_status === 'SUCCESS' ? 'success' : 'error'" size="small" :bordered="false">
                   {{ detail.result_status === 'SUCCESS' ? '成功' : '失败' }}
                 </n-tag>
               </n-descriptions-item>
+              <n-descriptions-item v-if="detail.retry_status" label="重试状态">
+                <n-tag :type="retryStatusMeta(detail).type" size="small" :bordered="false">
+                  {{ retryStatusMeta(detail).label }}
+                </n-tag>
+              </n-descriptions-item>
               <n-descriptions-item label="操作人">{{ detail.operator_name || '-' }}</n-descriptions-item>
               <n-descriptions-item label="操作人 ID">{{ detail.operator_id || '-' }}</n-descriptions-item>
               <n-descriptions-item label="业务类型">{{ businessLabel(detail.business_type) }}</n-descriptions-item>
+              <n-descriptions-item label="操作类型">{{ operationLabel(detail.operation_type) }}</n-descriptions-item>
               <n-descriptions-item label="业务单号">{{ businessNo(detail) }}</n-descriptions-item>
               <n-descriptions-item label="操作时间">{{ datetime(detail.operator_time) }}</n-descriptions-item>
               <n-descriptions-item label="执行耗时">{{ detail.duration ?? '-' }} ms</n-descriptions-item>
               <n-descriptions-item label="请求方式">{{ detail.request_method || '-' }}</n-descriptions-item>
               <n-descriptions-item label="请求接口" :span="2">{{ detail.request_url || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="detail.retry_of" label="原失败日志">#{{ detail.retry_of }}</n-descriptions-item>
+              <n-descriptions-item v-if="detail.retry_count" label="重试次数">{{ detail.retry_count }} 次</n-descriptions-item>
+              <n-descriptions-item v-if="detail.last_retry_time" label="最近重试">
+                {{ datetime(detail.last_retry_time) }}<template v-if="detail.last_retry_log_id">（日志 #{{ detail.last_retry_log_id }}）</template>
+              </n-descriptions-item>
+              <n-descriptions-item
+                v-if="detail.retry_disabled_reason && detail.result_status === 'FAIL' && !detail.can_retry"
+                label="重试说明"
+                :span="2"
+              >
+                {{ detail.retry_disabled_reason }}
+              </n-descriptions-item>
               <n-descriptions-item v-if="detail.error_message" label="失败原因" :span="2">
                 <span class="error-text">{{ detail.error_message }}</span>
               </n-descriptions-item>
@@ -366,7 +510,7 @@ onMounted(() => {
             </DetailSection>
 
             <section v-if="detail.request_params" class="payload-section">
-              <h3>请求参数</h3>
+              <h3>入参</h3>
               <pre>{{ prettyJson(detail.request_params) }}</pre>
             </section>
             <section v-if="detail.before_data" class="payload-section">
@@ -374,11 +518,19 @@ onMounted(() => {
               <pre>{{ prettyJson(detail.before_data) }}</pre>
             </section>
             <section v-if="detail.after_data" class="payload-section">
-              <h3>操作后数据</h3>
+              <h3>出参</h3>
               <pre>{{ prettyJson(detail.after_data) }}</pre>
             </section>
           </template>
         </n-spin>
+        <template #footer>
+          <n-space justify="end">
+            <n-button v-if="canRetry" type="primary" :loading="retrying" @click="confirmRetry">
+              重新发起
+            </n-button>
+            <n-button @click="detailOpen = false">关闭</n-button>
+          </n-space>
+        </template>
       </n-drawer-content>
     </n-drawer>
 
@@ -389,6 +541,14 @@ onMounted(() => {
 .logs-page {
   padding: 16px;
   background: #ffffff;
+  container-type: inline-size;
+}
+
+.logs-page :deep(.n-data-table-th),
+.logs-page :deep(.n-data-table-td) {
+  padding-top: clamp(9px, calc(5px + 0.5cqw), 13px);
+  padding-bottom: clamp(9px, calc(5px + 0.5cqw), 13px);
+  font-size: clamp(13px, calc(11px + 0.35cqw), 15px);
 }
 
 .log-notice {

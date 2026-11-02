@@ -226,7 +226,7 @@ async function openDetail(row: RoleRow) {
   detailOpen.value = true
   detailLoading.value = true
   try {
-    const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
+    const [catalog, detail] = await Promise.all([roleCatalog(row.role_kind), getRole(row.id)])
     detailModules.value = catalog.modules
     detailCarriers.value = catalog.carriers
     detailRole.value = detail
@@ -280,9 +280,10 @@ async function openPerm(row: RoleRow) {
   permRole.value = row
   permOpen.value = true
   try {
-    const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
+    const [catalog, detail] = await Promise.all([roleCatalog(row.role_kind), getRole(row.id)])
     modules.value = catalog.modules
-    checked.value = detail.permissions || []
+    const allowedCodes = new Set(catalog.modules.flatMap((module) => module.actions.map((action) => action.code)))
+    checked.value = (detail.permissions || []).filter((code) => allowedCodes.has(code))
     expandedKeys.value = treeData.value.flatMap((group) => [
       String(group.key),
       ...(group.children ?? []).map((mod) => String(mod.key)),
@@ -315,7 +316,7 @@ async function openDataPerm(row: RoleRow) {
   dataRole.value = row
   dataOpen.value = true
   try {
-    const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
+    const [catalog, detail] = await Promise.all([roleCatalog(row.role_kind), getRole(row.id)])
     carrierOptions.value = catalog.carriers.map((item) => ({ label: item.carrier_name, value: item.id }))
     carrierAll.value = Boolean(detail.carrier_all)
     carrierIds.value = detail.carrier_ids || []

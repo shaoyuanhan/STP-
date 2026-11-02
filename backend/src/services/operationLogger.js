@@ -20,6 +20,51 @@ function nullableCut(value, max) {
   return cutStr(value, max);
 }
 
+function sourceSystemOf(path, req) {
+  if (/^\/api\/external\/wms\//.test(path)) return 'WMS';
+  if (
+    /^\/api\/external\/crm\//.test(path)
+    || /^\/api\/external\/shipping-tasks\/(?:receive|cancel|cancel-check)\/?$/.test(path)
+    || /^\/api\/external\/esign\/sync\/?$/.test(path)
+  ) return 'CRM';
+  if (
+    /^\/api\/external\/sq\//.test(path)
+    || /^\/api\/external\/drivers\/(?:sync|batch-sync)\/?$/.test(path)
+    || /^\/api\/external\/tracking\/report\/?$/.test(path)
+    || /^\/api\/external\/shipping-tasks\/(?:accept|cancel-accept|pickup|arrive|finish)\/?$/.test(path)
+    || /^\/api\/external\/esign\/(?:receipt-sync|sign-status)\/?$/.test(path)
+  ) return 'SHIQIAO';
+  if (/^\/api\/external\//.test(path)) return 'EXTERNAL';
+  if (/^\/api\/portal\/carrier\//.test(path)) return 'CARRIER_PORTAL';
+  if (/^\/api\/portal\/driver\//.test(path)) return 'DRIVER_APP';
+  if (/^\/api\/portal\//.test(path) && req?.auth?.type === 'CARRIER') return 'CARRIER_PORTAL';
+  if (/^\/api\/portal\//.test(path) && req?.auth?.type === 'DRIVER') return 'DRIVER_APP';
+  return 'STP';
+}
+
+const API_NAME_RULES = [
+  ['POST', /^\/api\/external\/(?:crm\/)?shipping-tasks\/receive\/?$/, 'CRM发运申请接收'],
+  ['POST', /^\/api\/external\/(?:crm\/)?shipping-tasks\/cancel\/?$/, 'CRM发运任务取消'],
+  ['POST', /^\/api\/external\/(?:crm\/)?esign\/sync\/?$/, 'CRM电子签同步'],
+  ['POST', /^\/api\/external\/wms\/outbound-status\/?$/, 'WMS出库状态同步'],
+  ['POST', /^\/api\/external\/(?:sq\/)?drivers\/(?:sync|batch-sync)\/?$/, '狮桥司机档案同步'],
+  ['POST', /^\/api\/external\/(?:sq\/)?tracking\/report\/?$/, '狮桥轨迹上报'],
+  ['POST', /^\/api\/external\/(?:sq\/)?shipping-tasks\/accept\/?$/, '承运商接单回传'],
+  ['POST', /^\/api\/external\/(?:sq\/)?shipping-tasks\/cancel-accept\/?$/, '承运商取消接单回传'],
+  ['POST', /^\/api\/external\/(?:sq\/)?shipping-tasks\/pickup\/?$/, '司机提车回传'],
+  ['POST', /^\/api\/external\/(?:sq\/)?shipping-tasks\/arrive\/?$/, '司机到达回传'],
+  ['POST', /^\/api\/external\/(?:sq\/)?shipping-tasks\/finish\/?$/, '承运商结单回传'],
+  ['PUT', /^\/api\/pickup-points\/\d+\/status\/?$/, '发运地点启用停用'],
+  ['GET', /^\/api\/factories\/import\/template\/?$/, '工厂导入模板下载'],
+  ['GET', /^\/api\/factories\/import-template\/?$/, '工厂导入模板下载'],
+];
+
+function apiNameOf(req, business, action) {
+  const path = req.originalUrl.split('?')[0];
+  const hit = API_NAME_RULES.find(([method, pattern]) => method === req.method && pattern.test(path));
+  return hit ? hit[2] : `${business.label}${action.label}`;
+}
+
 async function recordOperation(data = {}) {
   try {
     const json = {};
@@ -31,19 +76,28 @@ async function recordOperation(data = {}) {
     const operatorId = Number.isSafeInteger(numericOperatorId) && numericOperatorId > 0
       ? numericOperatorId
       : null;
+    const operationDesc = nullableCut(data.operation_desc, 1000);
+    const requestUrl = nullableCut(data.request_url, 1024);
+    const sourceSystem = nullableCut(data.source_system || sourceSystemOf(requestUrl || ''), 32);
+    const targetSystem = nullableCut(data.target_system || 'STP', 32);
+    const apiName = nullableCut(data.api_name || data.operation_desc || '系统操作', 128);
     const result = await query(
       `INSERT INTO sys_operation_log
        (trace_id, operation_type, business_type, business_id, operation_desc,
+        source_system, target_system, api_name,
         operator_id, operator_name, operator_ip, operator_time, before_data,
         after_data, changed_fields, request_url, request_method, request_params,
         result_status, error_message, duration, extra, remark)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         nullableCut(data.trace_id, 64),
         nullableCut(data.operation_type || 'OTHER', 64),
         nullableCut(data.business_type, 64),
         nullableCut(data.business_id, 64),
-        nullableCut(data.operation_desc, 1000),
+        operationDesc,
+        sourceSystem,
+        targetSystem,
+        apiName,
         operatorId,
         nullableCut(data.operator_name, 128),
         nullableCut(data.operator_ip, 64),
@@ -51,7 +105,7 @@ async function recordOperation(data = {}) {
         json.before_data,
         json.after_data,
         json.changed_fields,
-        nullableCut(data.request_url, 1024),
+        requestUrl,
         nullableCut(data.request_method, 16),
         json.request_params,
         nullableCut(data.result_status || 'SUCCESS', 32),
@@ -96,6 +150,7 @@ function businessOf(path) {
   const rules = [
     [/\/portal\/auth\//, 'AUTH', '用户认证'],
     [/\/factories(?:\/|$)/, 'FACTORY', '工厂'],
+    [/\/pickup-points(?:\/|$)/, 'PICKUP_POINT', '发运地点'],
     [/\/carriers(?:\/|$)/, 'CARRIER', '承运商'],
     [/\/drivers(?:\/|$)/, 'DRIVER', '司机'],
     [/\/accounts(?:\/|$)/, 'ACCOUNT', '账号'],
@@ -161,7 +216,7 @@ function businessIdOf(req, responseBody) {
     params.id, body.task_id, body.taskId, body.id,
     body.task_no, body.taskNo, body.apply_no, body.applyNo,
     data.task_id, data.taskId, data.task_no, data.taskNo, data.id,
-    data.profile?.account_id, body.factory_code, body.carrier_code, body.driver_id,
+    data.profile?.account_id, body.factory_code, body.pickup_code, body.carrier_code, body.driver_id,
   ];
   const hit = candidates.find((value) => value !== undefined && value !== null && value !== '');
   return hit === undefined ? null : String(hit);
@@ -182,6 +237,7 @@ function businessNumberOf(req, responseBody, businessType) {
   ];
   const specific = {
     FACTORY: [body.factory_code, data.factory_code],
+    PICKUP_POINT: [body.pickup_code, data.pickup_code],
     CARRIER: [body.carrier_code, data.carrier_code],
     DRIVER: [body.driver_phone, body.phone, data.driver_phone, data.phone],
     ACCOUNT: [body.username, data.username],
@@ -232,6 +288,14 @@ async function resolveBusinessIdentity(req, responseBody, business) {
   return { id: fallbackId || businessNo, number: businessNo || fallbackId };
 }
 
+function retryOutcomeOf(responseBody) {
+  const tasks = responseBody?.data?.tasks;
+  if (Array.isArray(tasks) && tasks.length > 0 && tasks.every((task) => task?.created === false)) {
+    return 'EXISTING';
+  }
+  return 'PROCESSED';
+}
+
 function operatorOf(req, responseBody, path) {
   const profile = responseBody?.data?.profile;
   if (profile) return { id: profile.account_id, name: profile.name || profile.username };
@@ -254,6 +318,9 @@ function operationLogMiddleware(req, res, next) {
   const startedAt = Date.now();
   const path = req.originalUrl.split('?')[0];
   const traceId = nullableCut(req.headers['x-trace-id'], 64) || crypto.randomUUID();
+  const retryOf = Number(req.headers['x-stp-retry-of']);
+  const hasRetryOf = Number.isSafeInteger(retryOf) && retryOf > 0;
+  const retryBy = nullableCut(req.headers['x-stp-retry-by'], 64);
   let responseBody = null;
   const originalJson = res.json;
   res.json = function jsonWithSnapshot(body) {
@@ -273,6 +340,9 @@ function operationLogMiddleware(req, res, next) {
       business_type: business.type,
       business_id: identity.id,
       operation_desc: `${business.label}${action.label}`,
+      source_system: sourceSystemOf(path, req),
+      target_system: 'STP',
+      api_name: apiNameOf(req, business, action),
       operator_id: operator.id,
       operator_name: operator.name,
       operator_ip: req.ip,
@@ -285,11 +355,19 @@ function operationLogMiddleware(req, res, next) {
       result_status: success ? 'SUCCESS' : 'FAIL',
       error_message: success ? null : responseBody?.message || `HTTP ${res.statusCode}`,
       duration: Date.now() - startedAt,
-      extra: { http_status: res.statusCode, business_no: identity.number },
+      extra: {
+        http_status: res.statusCode,
+        business_no: identity.number,
+        ...(hasRetryOf ? {
+          retry_of: retryOf,
+          retry_outcome: success ? retryOutcomeOf(responseBody) : 'FAILED',
+        } : {}),
+        ...(retryBy ? { retry_by: retryBy } : {}),
+      },
       remark: responseBody?.message || null,
     });
   });
   return next();
 }
 
-module.exports = { recordOperation, operationLogMiddleware };
+module.exports = { recordOperation, operationLogMiddleware, retryOutcomeOf };

@@ -498,7 +498,7 @@ export function listAccounts(params: {
   return get('/portal/accounts', params)
 }
 
-export function createAccount(payload: Record<string, unknown>): Promise<{ id: number }> {
+export function createAccount(payload: Record<string, unknown>): Promise<{ id: number; username: string }> {
   return post('/portal/accounts', payload)
 }
 
@@ -543,11 +543,11 @@ export function getRole(id: number): Promise<RoleRow> {
   return get(`/portal/roles/${id}`)
 }
 
-export function roleCatalog(): Promise<{
+export function roleCatalog(roleKind?: string): Promise<{
   modules: PermModule[]
   carriers: Array<{ id: number; carrier_name: string }>
 }> {
-  return get('/portal/roles/catalog')
+  return get('/portal/roles/catalog', roleKind ? { role_kind: roleKind } : {})
 }
 
 export function createRole(payload: Record<string, unknown>): Promise<{ id: number }> {

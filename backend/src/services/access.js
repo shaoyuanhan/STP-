@@ -125,6 +125,10 @@ const MODULES = [
     actions: [{ code: 'portal.messages:view', name: '查看' }],
   },
   {
+    code: 'portal-operation-logs', name: '操作日志', kind: 'CARRIER',
+    actions: [{ code: 'portal.operationLogs:view', name: '查看' }],
+  },
+  {
     code: 'mini-tasks', name: '我的任务', kind: 'DRIVER',
     actions: [
       { code: 'mini.tasks:view', name: '查看' },
@@ -258,6 +262,15 @@ async function ensureAccess() {
       await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'CARRIER\', \'*\')', [id]);
     }
   }
+
+  await query(`INSERT IGNORE INTO sys_role_perm (role_id, perm_code)
+    SELECT rp.role_id, 'portal.operationLogs:view'
+    FROM sys_role_perm rp
+    JOIN sys_role r ON r.id = rp.role_id AND r.deleted = 0
+    WHERE rp.perm_code = 'operationLogs:view' AND r.role_kind = 'CARRIER'`);
+  await query(`DELETE rp FROM sys_role_perm rp
+    JOIN sys_role r ON r.id = rp.role_id AND r.deleted = 0
+    WHERE rp.perm_code = 'operationLogs:view' AND r.role_kind = 'CARRIER'`);
 
   const typeToCode = {
     ADMIN: 'PLATFORM001',

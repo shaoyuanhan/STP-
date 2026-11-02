@@ -191,6 +191,9 @@ export interface OperationLog {
   business_id?: string | null
   business_no?: string | null
   operation_desc?: string | null
+  source_system?: string | null
+  target_system?: string | null
+  api_name?: string | null
   operator_id?: number | null
   operator_name?: string | null
   operator_ip?: string | null
@@ -206,11 +209,29 @@ export interface OperationLog {
   duration?: number | null
   extra?: string | null
   remark?: string | null
+  retry_of?: number | null
+  retry_outcome?: 'PROCESSED' | 'EXISTING' | 'FAILED' | null
+  retry_status?: 'NOT_RETRIED' | 'RETRYING' | 'RETRY_FAILED' | 'RETRY_SUCCESS' | 'RETRY_EXISTING' | 'RETRY_ATTEMPT' | null
+  retry_count?: number
+  last_retry_time?: string | null
+  last_retry_log_id?: number | null
+  can_retry?: boolean
+  retry_disabled_reason?: string | null
+}
+
+export interface OperationRetryResult {
+  result_status: 'SUCCESS' | 'FAIL'
+  retry_outcome: 'PROCESSED' | 'EXISTING' | 'FAILED'
+  message: string
+  trace_id: string
 }
 
 export interface OperationLogQuery extends PageQuery {
   trace_id?: string
   operation_type?: string | null
+  source_system?: string | null
+  target_system?: string | null
+  api_name?: string
   business_type?: string | null
   business_id?: string
   business_id_exact?: string

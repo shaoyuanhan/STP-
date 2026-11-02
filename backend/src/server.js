@@ -24,6 +24,7 @@ const externalRoutes = require('./routes/external');
 const portalAuthRoutes = require('./routes/portalAuth');
 const accountRoutes = require('./routes/accounts');
 const roleRoutes = require('./routes/roles');
+const operationLogRoutes = require('./routes/operationLogs');
 const { ensureAccess } = require('./services/access');
 const { startTrackingSync } = require('./services/trackingSync');
 const portalCarrierRoutes = require('./routes/portalCarrier');
@@ -100,13 +101,14 @@ app.use('/api/freight-bills', freightBillRoutes);
 app.use('/api/esign-records', esignRoutes);
 app.use('/api/external', externalRoutes);
 app.use('/api/bos/file', require('./routes/files'));
-app.use('/api/operationLog', require('./routes/operationLogs'));
+app.use('/api/operationLog', operationLogRoutes);
 app.use('/api/app', require('./routes/cities'));
 
 // 承运商端/司机端（JWT 登录态，数据按 token 内的 carrier_id / driver_id 隔离）
 app.use('/api/portal/auth', portalAuthRoutes);
 app.use('/api/portal/accounts', accountRoutes);
 app.use('/api/portal/roles', roleRoutes);
+app.use('/api/portal/carrier/logs', operationLogRoutes.carrierRouter);
 app.use('/api/portal/carrier', portalCarrierRoutes);
 app.use('/api/portal/driver', portalDriverRoutes);
 app.use('/api/portal', portalCommonRoutes);

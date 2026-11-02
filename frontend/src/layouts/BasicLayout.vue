@@ -175,6 +175,17 @@ const CARRIER_MENU: MenuGroup[] = [
       },
     ],
   },
+  {
+    group: '系统管理',
+    items: [
+      {
+        path: '/portal/carrier/logs',
+        title: '操作日志',
+        perm: 'portal.operationLogs:view',
+        icon: '<path d="M7 3h10v4H7z"/><path d="M5 5H3v16h18V5h-2M8 12h8M8 16h6"/>',
+      },
+    ],
+  },
 ]
 
 const isCarrierAccount = computed(() => String(session.user.role).startsWith('CARRIER'))
