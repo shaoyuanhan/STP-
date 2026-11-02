@@ -1,0 +1,3408 @@
+diff --git a/backend/.env.example b/backend/.env.example
+index 8610573..a8e9fda 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -25,3 +25,8 @@ LQ_TRACKING_URL=
+ LQ_TRACKING_TOKEN=
+ # 拉取周期（毫秒），默认 300000 = 5 分钟
+ LQ_TRACKING_INTERVAL_MS=300000
++
++# ===== AI 助手（也可在「系统管理 → AI 配置」里填写，页面配置优先）=====
++# AI_API_KEY=
++# AI_BASE_URL=https://api.deepseek.com/v1
++# AI_MODEL=deepseek-chat
+diff --git a/backend/src/routes/ai.js b/backend/src/routes/ai.js
+new file mode 100644
+index 0000000..88c2302
+--- /dev/null
++++ b/backend/src/routes/ai.js
+@@ -0,0 +1,129 @@
++/**
++ * AI 配置、连接测试、今日简报、只读对话。
++ * 前缀 /api/ai ，仅平台管理员。
++ */
++const { Router } = require('express');
++const { wrap, ok, errBiz, pageOf, pageData } = require('../helpers');
++const { requireAuth } = require('../services/security');
++const { loadAccess } = require('../services/access');
++const {
++  getAiMeta,
++  getAiConfigPublic,
++  getAiConfigRaw,
++  aiReady,
++  listModels,
++  createModel,
++  updateModel,
++  setModelStatus,
++  removeModel,
++} = require('../services/ai/config');
++const { testConnection } = require('../services/ai/llm');
++const { getDashboardBrief } = require('../services/ai/brief');
++const { chat, getAssistantMeta } = require('../services/ai/assistant');
++
++const router = Router();
++router.use(requireAuth(['ADMIN']));
++
++async function assertPerm(req, code) {
++  const access = await loadAccess(req.auth.sub);
++  if (!access.permissions.includes(code)) throw errBiz('当前角色没有该操作权限');
++  return access;
++}
++
++router.get('/meta', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:config');
++  ok(res, getAiMeta());
++}));
++
++router.get('/config', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:config');
++  ok(res, { config: await getAiConfigPublic() });
++}));
++
++router.get('/models', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:config');
++  const { page, size } = pageOf(req.query);
++  const data = await listModels({
++    keyword: req.query.keyword,
++    provider: req.query.provider,
++    enabled: req.query.enabled,
++    page,
++    size,
++  });
++  ok(res, pageData(data.list, data.total, page, size));
++}));
++
++router.post('/models', wrap(async (req, res) => {
++  const access = await assertPerm(req, 'ai:config');
++  try {
++    ok(res, { model: await createModel(req.body || {}, access.roleName || 'STP') });
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++router.put('/models/:id/status', wrap(async (req, res) => {
++  const access = await assertPerm(req, 'ai:config');
++  try {
++    const model = await setModelStatus(req.params.id, Number(req.body?.enabled) === 1, access.roleName || 'STP');
++    ok(res, { model });
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++router.put('/models/:id', wrap(async (req, res) => {
++  const access = await assertPerm(req, 'ai:config');
++  try {
++    ok(res, { model: await updateModel(req.params.id, req.body || {}, access.roleName || 'STP') });
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++router.delete('/models/:id', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:config');
++  try {
++    await removeModel(req.params.id);
++    ok(res, null);
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++router.post('/test', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:config');
++  try {
++    ok(res, await testConnection(req.body || {}));
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++router.get('/brief', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:view');
++  const forceRule = ['1', 'true', 'yes'].includes(String(req.query.force_rule || ''));
++  try {
++    ok(res, await getDashboardBrief({ forceRule }));
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++router.get('/assistant/meta', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:view');
++  const cfg = await getAiConfigRaw();
++  ok(res, getAssistantMeta(cfg, aiReady(cfg) && cfg.modules.chat_assistant !== false));
++}));
++
++router.post('/chat', wrap(async (req, res) => {
++  await assertPerm(req, 'ai:view');
++  const body = req.body || {};
++  try {
++    ok(res, await chat(body.message, body.history));
++  } catch (error) {
++    throw errBiz(error.message);
++  }
++}));
++
++module.exports = router;
+diff --git a/backend/src/server.js b/backend/src/server.js
+index 0132603..1ceb649 100644
+--- a/backend/src/server.js
++++ b/backend/src/server.js
+@@ -29,6 +29,7 @@ const { startTrackingSync } = require('./services/trackingSync');
+ const portalCarrierRoutes = require('./routes/portalCarrier');
+ const portalDriverRoutes = require('./routes/portalDriver');
+ const portalCommonRoutes = require('./routes/portalCommon');
++const { ensureAiConfig } = require('./services/ai/config');
+ 
+ const app = express();
+ const PORT = Number(process.env.PORT) || 3000;
+@@ -110,6 +111,7 @@ app.use('/api/portal/roles', roleRoutes);
+ app.use('/api/portal/carrier', portalCarrierRoutes);
+ app.use('/api/portal/driver', portalDriverRoutes);
+ app.use('/api/portal', portalCommonRoutes);
++app.use('/api/ai', require('./routes/ai'));
+ 
+ // 404：未匹配到任何接口
+ app.use((req, res) => res.status(404).json({ code: 'D0002', message: '接口不存在', data: null }));
+@@ -118,6 +120,7 @@ app.use((req, res) => res.status(404).json({ code: 'D0002', message: '接口不
+ app.use(errorHandler);
+ 
+ ensureAccess()
++  .then(() => ensureAiConfig())
+   .then(() => {
+     app.listen(PORT, () => {
+       console.log(`[STP] 智能运输管理平台后端已启动: http://localhost:${PORT}`);
+diff --git a/backend/src/services/access.js b/backend/src/services/access.js
+index 8e225cc..d47f296 100644
+--- a/backend/src/services/access.js
++++ b/backend/src/services/access.js
+@@ -99,6 +99,13 @@ const MODULES = [
+     code: 'operationLogs', name: '操作日志', kind: 'PLATFORM',
+     actions: [{ code: 'operationLogs:view', name: '查看' }],
+   },
++  {
++    code: 'ai', name: 'AI 助手', kind: 'PLATFORM',
++    actions: [
++      { code: 'ai:view', name: '使用助手' },
++      { code: 'ai:config', name: '配置模型' },
++    ],
++  },
+   {
+     code: 'portal-dashboard', name: '承运商工作台', kind: 'CARRIER',
+     actions: [{ code: 'portal.dashboard:view', name: '查看' }],
+diff --git a/backend/src/services/ai/assistant.js b/backend/src/services/ai/assistant.js
+new file mode 100644
+index 0000000..23fd75b
+--- /dev/null
++++ b/backend/src/services/ai/assistant.js
+@@ -0,0 +1,285 @@
++/**
++ * 对话：模型规划最多 3 个只读工具，再根据查询结果作答。
++ * 未启用模型时，按关键词直接查数或给出功能说明。
++ */
++const { getAiConfigRaw, aiReady } = require('./config');
++const { callChat } = require('./llm');
++const { parseJsonObject, collectSnapshot } = require('./brief');
++const { FEATURE_DOCS, matchFeatureDocs, isHowtoQuestion, ALLOWED_HREFS } = require('./help');
++const { TOOL_DEFS, runTool, ruleIntent } = require('./tools');
++
++function suggestions() {
++  return [
++    '今天应先处理什么',
++    '列出待派单',
++    '在途超过 3 小时没有位置的运单',
++    '待对账运费单',
++    '未签署的电子签',
++    '派单在哪里操作',
++  ];
++}
++
++function catalog() {
++  return FEATURE_DOCS.map((doc) => ({ id: doc.id, title: doc.title, href: doc.href, summary: doc.summary }));
++}
++
++async function llmPlan(message, history, cfg) {
++  const system = [
++    '你是整车发运系统的意图规划模块。',
++    '只输出 JSON：{"tools":[{"name":"工具名","args":{}}],"need_analysis":true}。',
++    'tools 最多 3 个，可以是空数组。',
++    '需要明细、数量、名单时放入对应工具。综合分析、原因、建议时 need_analysis=true。',
++    '问各承运商、各供应商的司机数量时必须调用 query_fleet，keyword 留空、limit 用 30。不要只用司机总数。',
++    '功能怎么用：优先 feature_help，args.query 用用户原话。',
++    '没有写操作工具。不要发明工具名。',
++    `工具目录：${JSON.stringify(TOOL_DEFS)}`,
++    `功能索引：${JSON.stringify(catalog())}`,
++  ].join('\n');
++  const messages = [{ role: 'system', content: system }];
++  for (const item of (history || []).slice(-4)) {
++    if ((item.role === 'user' || item.role === 'assistant') && item.content) {
++      messages.push({ role: item.role, content: String(item.content).slice(0, 600) });
++    }
++  }
++  messages.push({ role: 'user', content: message });
++  const raw = await callChat(messages, cfg);
++  const parsed = parseJsonObject(raw) || {};
++  const tools = [];
++  const rawTools = Array.isArray(parsed.tools) ? parsed.tools : [];
++  for (const item of rawTools.slice(0, 3)) {
++    if (!item || typeof item !== 'object' || !item.name) continue;
++    tools.push({ name: String(item.name), args: item.args && typeof item.args === 'object' ? item.args : {} });
++  }
++  return { tools, need_analysis: parsed.need_analysis !== false };
++}
++
++async function llmAnalyze(message, history, extra, cfg) {
++  const snap = await collectSnapshot();
++  const helpDocs = matchFeatureDocs(message, 2);
++  const payload = {
++    question: message,
++    snapshot: snap,
++    feature_modules: catalog(),
++    feature_help: helpDocs.map((doc) => ({
++      title: doc.title,
++      summary: doc.summary,
++      href: doc.href,
++      steps: doc.steps,
++      tips: doc.tips,
++    })),
++    tool_runs: extra,
++  };
++  const system = [
++    '你是整车发运运输平台的调度助手。',
++    '只能依据业务快照、功能说明和工具结果，禁止编造菜单路径、单号和数字。',
++    '只输出 JSON，不要 markdown，不要星号，不要项目符号，不要表情符号。结构：',
++    '{"lead":"一句话结论","facts":[{"label":"待派单","value":"2 单","note":"单号与客户，没有则空字符串"}],',
++    '"table":{"columns":["任务单号","客户","状态","说明"],"rows":[["单号","客户","待派单",""]]} 或 null,',
++    '"actions":[{"title":"处理待派单","detail":"一句怎么做","href":"/tasks"}]}',
++    `href 只能是 ${ALLOWED_HREFS.join(' ')}。`,
++    'facts 只放合计。工具结果里已有逐行表格时，table 必须原样沿用这些行，禁止收成一行总数。',
++    '承运商或供应商的司机数量按承运商一行一行列出，供应商在本系统就是承运商。',
++    'actions 最多 3 条。本版不能派单、改派、改运费，需要写操作时只给页面入口。',
++    '不要输出英文字段名给用户看；JSON 键除外。',
++  ].join('');
++  const messages = [{ role: 'system', content: system }];
++  for (const item of (history || []).slice(-6)) {
++    if ((item.role === 'user' || item.role === 'assistant') && item.content) {
++      messages.push({ role: item.role, content: String(item.content).slice(0, 600) });
++    }
++  }
++  messages.push({ role: 'user', content: JSON.stringify(payload) });
++  return callChat(messages, cfg);
++}
++
++function stripEmoji(text) {
++  return String(text || '')
++    .replace(/\p{Extended_Pictographic}/gu, '')
++    .replace(/\uFE0F/g, '')
++    .replace(/\s{2,}/g, ' ')
++    .trim();
++}
++
++function shapeDisplay(raw) {
++  const parsed = parseJsonObject(raw);
++  if (!parsed || (!parsed.lead && !parsed.facts && !parsed.actions && !parsed.table)) return null;
++  const facts = [];
++  for (const item of Array.isArray(parsed.facts) ? parsed.facts : []) {
++    if (!item || typeof item !== 'object') continue;
++    const label = stripEmoji(item.label);
++    const value = stripEmoji(item.value);
++    if (!label && !value) continue;
++    facts.push({
++      label: label.slice(0, 20),
++      value: value.slice(0, 40),
++      note: stripEmoji(item.note).slice(0, 180),
++    });
++  }
++  let table = null;
++  const source = parsed.table;
++  if (source && Array.isArray(source.columns) && Array.isArray(source.rows) && source.rows.length) {
++    table = {
++      kind: 'table',
++      columns: source.columns.map((item) => stripEmoji(item)).slice(0, 8),
++      rows: source.rows.slice(0, 30).map((row) => (
++        Array.isArray(row) ? row.slice(0, 8).map((cell) => stripEmoji(cell)) : []
++      )),
++    };
++  }
++  const actions = [];
++  for (const item of Array.isArray(parsed.actions) ? parsed.actions : []) {
++    if (!item || typeof item !== 'object') continue;
++    const title = stripEmoji(item.title);
++    if (!title) continue;
++    const href = ALLOWED_HREFS.includes(item.href) ? item.href : '';
++    actions.push({
++      title: title.slice(0, 24),
++      detail: stripEmoji(item.detail).slice(0, 120),
++      href,
++    });
++  }
++  const lead = stripEmoji(parsed.lead).slice(0, 180);
++  return { lead, facts: facts.slice(0, 8), table, actions: actions.slice(0, 3) };
++}
++
++function replyFromDisplay(display, raw) {
++  if (!display) return raw;
++  const bits = [display.lead];
++  for (const fact of display.facts) bits.push(`${fact.label} ${fact.value}`.trim());
++  const text = bits.filter(Boolean).join('；');
++  return text || raw;
++}
++
++function wantsFleetBreakdown(message) {
++  return /司机/.test(message) && /承运商|供应商|运力|每家|各家|分别|名单/.test(message);
++}
++
++function preferRows(displayTable, toolTable) {
++  const toolRows = toolTable?.rows?.length || 0;
++  const shown = displayTable?.rows?.length || 0;
++  if (toolRows > 1 && shown < toolRows) return toolTable;
++  return displayTable || toolTable || null;
++}
++
++async function chatWithAgent(message, history, cfg) {
++  let plan;
++  try {
++    plan = await llmPlan(message, history, cfg);
++  } catch {
++    plan = { tools: [], need_analysis: true };
++  }
++  if (wantsFleetBreakdown(message) && !plan.tools.some((item) => item.name === 'query_fleet')) {
++    plan.tools.unshift({ name: 'query_fleet', args: { limit: 30 } });
++    plan.tools = plan.tools.slice(0, 3);
++  }
++  const toolResults = [];
++  let tableData = null;
++  let lastTool = null;
++  for (const item of plan.tools) {
++    if (!TOOL_DEFS.some((tool) => tool.name === item.name)) {
++      toolResults.push({ tool: item.name, error: `未知工具：${item.name}` });
++      continue;
++    }
++    try {
++      const result = await runTool(item.name, item.args);
++      lastTool = item.name;
++      if (result.data) tableData = result.data;
++      toolResults.push({
++        tool: item.name,
++        ok: true,
++        reply: result.reply,
++        result: result.result,
++        data: result.data || null,
++      });
++    } catch (error) {
++      toolResults.push({ tool: item.name, error: error.message });
++    }
++  }
++  try {
++    const reply = await llmAnalyze(message, history, {
++      planned_tools: plan.tools.map((item) => item.name),
++      tool_results: toolResults.map((item) => ({
++        tool: item.tool,
++        ok: item.ok === true,
++        error: item.error,
++        reply: String(item.reply || '').slice(0, 2000),
++        result: item.result,
++        table: item.data && item.data.rows ? { columns: item.data.columns, rows: item.data.rows.slice(0, 30) } : null,
++      })),
++    }, cfg);
++    const display = shapeDisplay(reply);
++    const table = preferRows(display?.table, tableData);
++    if (display) display.table = table;
++    return {
++      reply: replyFromDisplay(display, reply),
++      display,
++      mode: 'agent',
++      tool: lastTool,
++      tools: toolResults.map((item) => item.tool),
++      data: display?.table ? null : table,
++      suggestions: suggestions(),
++    };
++  } catch (error) {
++    const fallback = toolResults.map((item) => item.reply || item.error).filter(Boolean).join('\n\n');
++    if (fallback) {
++      return {
++        reply: `${fallback}\n\n（模型综合分析暂不可用：${error.message}）`,
++        mode: 'tool',
++        tool: lastTool,
++        data: tableData,
++        suggestions: suggestions(),
++      };
++    }
++    return {
++      reply: `模型分析失败：${error.message}。请检查 AI 配置中的模型与网络。`,
++      mode: 'error',
++      suggestions: suggestions(),
++    };
++  }
++}
++
++async function chatByRules(message) {
++  const ruled = ruleIntent(message);
++  if (ruled) {
++    const result = await runTool(ruled[0], ruled[1]);
++    return {
++      reply: result.reply || '',
++      mode: 'tool',
++      tool: ruled[0],
++      data: result.data || null,
++      suggestions: suggestions(),
++    };
++  }
++  if (isHowtoQuestion(message) || matchFeatureDocs(message).length) {
++    const result = await runTool('feature_help', { query: message });
++    return { reply: result.reply, mode: 'tool', tool: 'feature_help', suggestions: suggestions() };
++  }
++  return {
++    reply: '未启用模型时，只能识别待派单、在途位置、待对账、电子签和功能入口这几类问题。需要按原话分析时，到「系统管理 → AI 配置」启用模型。',
++    mode: 'rule_help',
++    suggestions: suggestions(),
++  };
++}
++
++async function chat(message, history) {
++  const text = String(message || '').trim();
++  if (!text) throw new Error('请输入内容');
++  if (text.length > 2000) throw new Error('问题请控制在 2000 字以内');
++  const cfg = await getAiConfigRaw();
++  const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
++  if (aiReady(cfg) && cfg.modules.chat_assistant !== false) return chatWithAgent(text, safeHistory, cfg);
++  return chatByRules(text);
++}
++
++function getAssistantMeta(cfg, ready) {
++  return {
++    suggestions: suggestions(),
++    ai_ready: ready,
++    mode: ready ? 'agent' : 'rules',
++    provider: cfg?.provider || '',
++    model: cfg?.model || '',
++    enabled: Boolean(cfg?.enabled),
++  };
++}
++
++module.exports = { chat, getAssistantMeta, suggestions };
+diff --git a/backend/src/services/ai/brief.js b/backend/src/services/ai/brief.js
+new file mode 100644
+index 0000000..28357c0
+--- /dev/null
++++ b/backend/src/services/ai/brief.js
+@@ -0,0 +1,213 @@
++/** 今日态势：先查真实计数，模型不可用时用规则简报。 */
++const { query } = require('../../db');
++const { getAiConfigRaw, aiReady } = require('./config');
++const { callChat } = require('./llm');
++const { ALLOWED_HREFS } = require('./help');
++
++const STATUS_LABEL = {
++  WAIT_DISPATCH: '待派单',
++  DISPATCHED: '已派单',
++  CARRIER_ACCEPTED: '承运商已接单',
++  PICKED: '已提车',
++  OUTBOUND: '已出库',
++  IN_TRANSIT: '在途',
++  ARRIVED: '已到达',
++  FINISHED: '已完结',
++  CANCELLED: '已取消',
++};
++
++async function collectSnapshot() {
++  const [statusRows, todayRows, billRows, esignRows, carrierRows, driverRows, staleRows] = await Promise.all([
++    query('SELECT status, COUNT(*) AS n FROM shipping_task WHERE deleted = 0 GROUP BY status'),
++    query('SELECT COUNT(*) AS n FROM shipping_task WHERE deleted = 0 AND create_time >= CURDATE()'),
++    query('SELECT COUNT(*) AS n, COALESCE(SUM(actual_freight), 0) AS amount FROM freight_bill WHERE deleted = 0 AND reconcile_status = 0'),
++    query("SELECT COUNT(*) AS n FROM esign_record WHERE deleted = 0 AND sign_status = 'WAIT_SIGN'"),
++    query('SELECT COUNT(*) AS n FROM carrier WHERE deleted = 0 AND status = 1'),
++    query('SELECT COUNT(*) AS n FROM driver WHERE deleted = 0 AND status = 1'),
++    query(`SELECT COUNT(*) AS n FROM shipping_task t
++           LEFT JOIN (
++             SELECT task_id, MAX(report_time) AS report_time
++             FROM transport_track WHERE deleted = 0 GROUP BY task_id
++           ) latest ON latest.task_id = t.id
++           WHERE t.deleted = 0 AND t.status = 'IN_TRANSIT'
++             AND (latest.report_time IS NULL OR latest.report_time < DATE_SUB(NOW(), INTERVAL 3 HOUR))`),
++  ]);
++  const task = {};
++  for (const row of statusRows) task[row.status] = Number(row.n);
++  const samples = await query(
++    `SELECT task_no, customer_name, status, ship_location
++     FROM shipping_task WHERE deleted = 0 AND status = 'WAIT_DISPATCH'
++     ORDER BY id DESC LIMIT 5`,
++  );
++  return {
++    generated_at: new Date().toISOString(),
++    today_new: Number(todayRows[0].n),
++    wait_dispatch: task.WAIT_DISPATCH || 0,
++    dispatched: task.DISPATCHED || 0,
++    carrier_accepted: task.CARRIER_ACCEPTED || 0,
++    in_transit: task.IN_TRANSIT || 0,
++    arrived: task.ARRIVED || 0,
++    stale_transit: Number(staleRows[0].n),
++    freight_pending_count: Number(billRows[0].n),
++    freight_pending_amount: Number(billRows[0].amount),
++    esign_wait: Number(esignRows[0].n),
++    carriers: Number(carrierRows[0].n),
++    drivers: Number(driverRows[0].n),
++    wait_samples: samples.map((row) => ({
++      task_no: row.task_no,
++      customer_name: row.customer_name,
++      ship_location: row.ship_location,
++      status: STATUS_LABEL[row.status] || row.status,
++    })),
++  };
++}
++
++function ruleBrief(snap) {
++  const highlights = [];
++  const suggestions = [];
++  if (snap.wait_dispatch) {
++    highlights.push(`待派单 ${snap.wait_dispatch} 单`);
++    suggestions.push({
++      title: '处理待派单',
++      detail: `当前有 ${snap.wait_dispatch} 单待派给承运商`,
++      href: '/tasks',
++      priority: 'high',
++    });
++  }
++  if (snap.dispatched) highlights.push(`已派未接 ${snap.dispatched} 单`);
++  if (snap.in_transit) highlights.push(`在途 ${snap.in_transit} 单`);
++  if (snap.stale_transit) {
++    highlights.push(`${snap.stale_transit} 单在途超过 3 小时没有新位置`);
++    suggestions.push({
++      title: '核对在途回传',
++      detail: '打开运输监控，查看长时间没有位置的运单',
++      href: '/tracking',
++      priority: 'high',
++    });
++  }
++  if (snap.freight_pending_count) {
++    highlights.push(`待对账 ${snap.freight_pending_count} 笔，金额 ${snap.freight_pending_amount}`);
++    suggestions.push({
++      title: '处理待对账运费',
++      detail: '到结算管理核对并确认对账',
++      href: '/freight',
++      priority: 'medium',
++    });
++  }
++  if (snap.esign_wait) {
++    highlights.push(`电子签待签署 ${snap.esign_wait} 条`);
++    suggestions.push({
++      title: '查看待签署电子签',
++      detail: '到电子签台账核对待签署记录',
++      href: '/esigns',
++      priority: 'medium',
++    });
++  }
++  if (snap.today_new) highlights.push(`今日新增任务 ${snap.today_new} 单`);
++  if (!highlights.length) {
++    highlights.push('当前没有突出积压，发运运转平稳');
++    suggestions.push({ title: '查看发运任务', detail: '可到发运任务继续巡检', href: '/tasks', priority: 'low' });
++  }
++  return {
++    summary: `${highlights.slice(0, 4).join('；')}。`,
++    focus: suggestions[0]?.title || '保持日常巡检',
++    highlights,
++    suggestions: suggestions.slice(0, 5),
++    mode: 'rule',
++  };
++}
++
++function parseJsonObject(text) {
++  let raw = String(text || '').trim();
++  if (!raw) return null;
++  if (raw.startsWith('```')) {
++    raw = raw.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
++  }
++  try {
++    const parsed = JSON.parse(raw);
++    return parsed && typeof parsed === 'object' ? parsed : null;
++  } catch {
++    const match = raw.match(/\{[\s\S]*\}/);
++    if (!match) return null;
++    try {
++      const parsed = JSON.parse(match[0]);
++      return parsed && typeof parsed === 'object' ? parsed : null;
++    } catch {
++      return null;
++    }
++  }
++}
++
++async function llmBrief(snap, cfg) {
++  const system = [
++    '你是整车发运运输平台的调度参谋。',
++    '根据给定 JSON 运营快照，只输出 JSON，不要 markdown。字段：',
++    'summary(一句话今日态势), focus(今天最先做的一件事),',
++    'highlights(3到5条字符串),',
++    'suggestions(数组，每项含 title, detail, href, priority)。',
++    `href 只能是 ${ALLOWED_HREFS.join(' ')} 之一。priority 为 high、medium 或 low。`,
++    '禁止编造快照里没有的单号和数字。语气简洁，面向调度主管。',
++  ].join('');
++  const raw = await callChat([
++    { role: 'system', content: system },
++    { role: 'user', content: `运营快照如下：\n${JSON.stringify(snap)}` },
++  ], cfg);
++  const parsed = parseJsonObject(raw);
++  if (!parsed) {
++    const fallback = ruleBrief(snap);
++    fallback.summary = raw.slice(0, 500);
++    fallback.mode = 'llm_text';
++    fallback.model = cfg.model;
++    return fallback;
++  }
++  const suggestions = [];
++  for (const item of parsed.suggestions || []) {
++    if (!item || typeof item !== 'object') continue;
++    const href = ALLOWED_HREFS.includes(item.href) ? item.href : '/tasks';
++    suggestions.push({
++      title: String(item.title || '建议').slice(0, 40),
++      detail: String(item.detail || '').slice(0, 120),
++      href,
++      priority: ['high', 'medium', 'low'].includes(item.priority) ? item.priority : 'medium',
++    });
++  }
++  const rule = ruleBrief(snap);
++  const highlights = (parsed.highlights || []).map((item) => String(item)).filter(Boolean).slice(0, 6);
++  return {
++    summary: String(parsed.summary || '').trim() || rule.summary,
++    focus: String(parsed.focus || '').trim() || (suggestions[0] || rule.suggestions[0])?.title,
++    highlights: highlights.length ? highlights : rule.highlights,
++    suggestions: (suggestions.length ? suggestions : rule.suggestions).slice(0, 5),
++    mode: 'llm',
++    model: cfg.model,
++  };
++}
++
++async function getDashboardBrief({ forceRule = false } = {}) {
++  const snap = await collectSnapshot();
++  const cfg = await getAiConfigRaw();
++  const moduleOn = cfg.modules.dashboard_brief !== false;
++  const useLlm = !forceRule && moduleOn && aiReady(cfg);
++  let brief;
++  try {
++    brief = useLlm ? await llmBrief(snap, cfg) : ruleBrief(snap);
++  } catch (error) {
++    brief = ruleBrief(snap);
++    brief.ai_error = error.message;
++    brief.mode = 'rule_fallback';
++  }
++  return {
++    brief,
++    snapshot: snap,
++    ai_enabled: Boolean(cfg.enabled),
++    module_enabled: moduleOn,
++  };
++}
++
++module.exports = {
++  STATUS_LABEL,
++  collectSnapshot,
++  ruleBrief,
++  getDashboardBrief,
++  parseJsonObject,
++};
+diff --git a/backend/src/services/ai/config.js b/backend/src/services/ai/config.js
+new file mode 100644
+index 0000000..d06e0cd
+--- /dev/null
++++ b/backend/src/services/ai/config.js
+@@ -0,0 +1,348 @@
++/**
++ * AI 模型配置存在多行表。同一时间只启用一行，助手和简报读这一行。
++ * API Key 只在服务端使用，接口只回传掩码。
++ * 环境变量 AI_API_KEY 只在当前启用行的密钥为空时兜底，不会把停用的模型重新打开。
++ */
++const { query, withTransaction } = require('../../db');
++const { PROVIDER_PRESETS, DEFAULT_AI_CONFIG, DEFAULT_MODULES, MODULE_LABELS } = require('./providers');
++
++function maskKey(key) {
++  const text = String(key || '').trim();
++  if (!text) return '';
++  if (text.length <= 8) return '*'.repeat(text.length);
++  return `${text.slice(0, 4)}${'*'.repeat(Math.max(4, text.length - 8))}${text.slice(-4)}`;
++}
++
++function parseModules(raw) {
++  const modules = { ...DEFAULT_MODULES };
++  if (!raw) return modules;
++  try {
++    const stored = typeof raw === 'string' ? JSON.parse(raw) : raw;
++    if (stored && typeof stored === 'object') {
++      for (const key of Object.keys(DEFAULT_MODULES)) {
++        if (key in stored) modules[key] = Boolean(stored[key]);
++      }
++    }
++  } catch {
++    // 坏数据回退默认开关
++  }
++  return modules;
++}
++
++function rowToCfg(row) {
++  return {
++    id: row?.id ?? null,
++    config_name: row?.config_name || '',
++    enabled: Boolean(Number(row?.enabled)),
++    provider: row?.provider || DEFAULT_AI_CONFIG.provider,
++    base_url: String(row?.base_url || '').replace(/\/$/, ''),
++    api_key: String(row?.api_key || ''),
++    model: String(row?.model || ''),
++    temperature: Number(row?.temperature ?? DEFAULT_AI_CONFIG.temperature),
++    timeout_sec: Number(row?.timeout_sec || DEFAULT_AI_CONFIG.timeout_sec),
++    ssl_verify: row ? Number(row.ssl_verify) !== 0 : true,
++    modules: parseModules(row?.modules_json),
++    key_from_env: false,
++    update_time: row?.update_time || null,
++  };
++}
++
++function providerLabel(id) {
++  return PROVIDER_PRESETS.find((item) => item.id === id)?.label || id || '';
++}
++
++function toPublic(cfg) {
++  return {
++    id: cfg.id,
++    config_name: cfg.config_name,
++    enabled: cfg.enabled ? 1 : 0,
++    provider: cfg.provider,
++    provider_label: providerLabel(cfg.provider),
++    base_url: cfg.base_url,
++    model: cfg.model,
++    temperature: cfg.temperature,
++    timeout_sec: cfg.timeout_sec,
++    ssl_verify: cfg.ssl_verify,
++    modules: cfg.modules,
++    has_api_key: Boolean(String(cfg.api_key || '').trim()),
++    api_key_masked: cfg.key_from_env ? '来自环境变量' : maskKey(cfg.api_key),
++    key_from_env: Boolean(cfg.key_from_env),
++    update_time: cfg.update_time,
++  };
++}
++
++function assertUsable(cfg) {
++  if (!cfg.base_url) throw new Error('启用前请填写 API 地址');
++  if (!cfg.model) throw new Error('启用前请填写模型');
++  const key = String(cfg.api_key || '').trim();
++  if (!key && cfg.provider !== 'ollama') throw new Error('启用前请填写 API Key（Ollama 本地可留空）');
++}
++
++async function ensureAiConfig() {
++  await query(`CREATE TABLE IF NOT EXISTS sys_ai_model (
++    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
++    config_name VARCHAR(64) NOT NULL COMMENT '配置名称',
++    enabled TINYINT NOT NULL DEFAULT 0 COMMENT '1 当前使用',
++    provider VARCHAR(32) NOT NULL DEFAULT 'deepseek',
++    base_url VARCHAR(255) NOT NULL DEFAULT '',
++    api_key VARCHAR(512) NOT NULL DEFAULT '',
++    model VARCHAR(64) NOT NULL DEFAULT '',
++    temperature DECIMAL(4,2) NOT NULL DEFAULT 0.30,
++    timeout_sec INT NOT NULL DEFAULT 45,
++    ssl_verify TINYINT NOT NULL DEFAULT 1,
++    modules_json VARCHAR(512) NOT NULL,
++    update_name VARCHAR(64) DEFAULT NULL,
++    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
++    deleted TINYINT NOT NULL DEFAULT 0,
++    PRIMARY KEY (id),
++    KEY idx_enabled (enabled, deleted)
++  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 模型配置'`);
++
++  const count = await query('SELECT COUNT(*) AS n FROM sys_ai_model');
++  if (Number(count[0].n)) return;
++  const tables = await query("SHOW TABLES LIKE 'sys_ai_config'");
++  if (!tables.length) return;
++  const oldRows = await query('SELECT * FROM sys_ai_config WHERE id = 1');
++  const old = oldRows[0];
++  if (!old) return;
++  const name = `${providerLabel(old.provider) || '模型'} / ${old.model || '未命名'}`;
++  await query(
++    `INSERT INTO sys_ai_model
++      (config_name, enabled, provider, base_url, api_key, model, temperature, timeout_sec, ssl_verify, modules_json, update_name)
++     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
++    [
++      name.slice(0, 64),
++      Number(old.enabled) ? 1 : 0,
++      old.provider || DEFAULT_AI_CONFIG.provider,
++      old.base_url || '',
++      old.api_key || '',
++      old.model || '',
++      old.temperature ?? 0.3,
++      old.timeout_sec || 45,
++      Number(old.ssl_verify) === 0 ? 0 : 1,
++      old.modules_json || JSON.stringify(DEFAULT_MODULES),
++      old.update_name || '系统迁移',
++    ],
++  );
++}
++
++async function getAiConfigRaw() {
++  await ensureAiConfig();
++  const rows = await query(
++    'SELECT * FROM sys_ai_model WHERE deleted = 0 AND enabled = 1 ORDER BY id DESC LIMIT 1',
++  );
++  if (!rows.length) {
++    return rowToCfg({
++      enabled: 0,
++      provider: DEFAULT_AI_CONFIG.provider,
++      base_url: '',
++      api_key: '',
++      model: '',
++      temperature: DEFAULT_AI_CONFIG.temperature,
++      timeout_sec: DEFAULT_AI_CONFIG.timeout_sec,
++      ssl_verify: 1,
++      modules_json: JSON.stringify(DEFAULT_MODULES),
++    });
++  }
++  const cfg = rowToCfg(rows[0]);
++  if (!cfg.api_key && process.env.AI_API_KEY) {
++    cfg.api_key = String(process.env.AI_API_KEY).trim();
++    cfg.key_from_env = true;
++  }
++  return cfg;
++}
++
++async function getModelRaw(id) {
++  await ensureAiConfig();
++  const rows = await query('SELECT * FROM sys_ai_model WHERE id = ? AND deleted = 0', [Number(id)]);
++  if (!rows.length) return null;
++  return rowToCfg(rows[0]);
++}
++
++async function getAiConfigPublic() {
++  return toPublic(await getAiConfigRaw());
++}
++
++function getAiMeta() {
++  return {
++    providers: PROVIDER_PRESETS,
++    module_labels: MODULE_LABELS,
++    defaults: {
++      ...DEFAULT_AI_CONFIG,
++      api_key: undefined,
++      modules: { ...DEFAULT_MODULES },
++    },
++  };
++}
++
++async function listModels({ keyword = '', provider = '', enabled, page = 1, size = 10 } = {}) {
++  await ensureAiConfig();
++  const where = ['deleted = 0'];
++  const params = [];
++  const text = String(keyword || '').trim();
++  if (text) {
++    where.push('(config_name LIKE ? OR model LIKE ? OR base_url LIKE ?)');
++    params.push(`%${text}%`, `%${text}%`, `%${text}%`);
++  }
++  if (provider) {
++    where.push('provider = ?');
++    params.push(provider);
++  }
++  if (enabled === 0 || enabled === 1 || enabled === '0' || enabled === '1') {
++    where.push('enabled = ?');
++    params.push(Number(enabled));
++  }
++  const whereSql = where.join(' AND ');
++  const totalRows = await query(`SELECT COUNT(*) AS n FROM sys_ai_model WHERE ${whereSql}`, params);
++  const offset = (Math.max(1, Number(page)) - 1) * Number(size);
++  const rows = await query(
++    `SELECT * FROM sys_ai_model WHERE ${whereSql} ORDER BY enabled DESC, id DESC LIMIT ? OFFSET ?`,
++    [...params, Number(size), offset],
++  );
++  return { list: rows.map((row) => toPublic(rowToCfg(row))), total: Number(totalRows[0].n) };
++}
++
++function readPayload(payload, current) {
++  const next = {
++    config_name: current?.config_name || '',
++    provider: current?.provider || DEFAULT_AI_CONFIG.provider,
++    base_url: current?.base_url || '',
++    api_key: current?.key_from_env ? '' : (current?.api_key || ''),
++    model: current?.model || '',
++    temperature: current?.temperature ?? 0.3,
++    timeout_sec: current?.timeout_sec ?? 45,
++    ssl_verify: current?.ssl_verify !== false,
++    modules: { ...(current?.modules || DEFAULT_MODULES) },
++  };
++  if ('config_name' in payload) next.config_name = String(payload.config_name || '').trim();
++  if ('provider' in payload) {
++    next.provider = String(payload.provider || '').trim() || 'custom';
++    const preset = PROVIDER_PRESETS.find((item) => item.id === next.provider);
++    if (preset && !String(payload.base_url || '').trim() && preset.base_url && !next.base_url) {
++      next.base_url = preset.base_url;
++    }
++  }
++  if ('base_url' in payload) next.base_url = String(payload.base_url || '').trim().replace(/\/$/, '');
++  if ('model' in payload) next.model = String(payload.model || '').trim();
++  if ('temperature' in payload) {
++    const temperature = Number(payload.temperature);
++    if (!Number.isFinite(temperature)) throw new Error('温度须为 0～2 的数字');
++    next.temperature = Math.max(0, Math.min(2, temperature));
++  }
++  if ('timeout_sec' in payload) {
++    const timeout = Number(payload.timeout_sec);
++    if (!Number.isInteger(timeout)) throw new Error('超时须为 5～180 的整数');
++    next.timeout_sec = Math.max(5, Math.min(180, timeout));
++  }
++  if ('ssl_verify' in payload) next.ssl_verify = Boolean(payload.ssl_verify);
++  if ('api_key' in payload) {
++    const key = String(payload.api_key || '').trim();
++    if (key && !key.includes('*') && key !== '来自环境变量') next.api_key = key;
++  }
++  if (!next.config_name) throw new Error('请填写配置名称');
++  if (!next.base_url) throw new Error('请填写 API 地址');
++  if (!next.model) throw new Error('请填写模型');
++  return next;
++}
++
++async function createModel(payload, operator) {
++  await ensureAiConfig();
++  const next = readPayload(payload, null);
++  const result = await query(
++    `INSERT INTO sys_ai_model
++      (config_name, enabled, provider, base_url, api_key, model, temperature, timeout_sec, ssl_verify, modules_json, update_name)
++     VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
++    [
++      next.config_name.slice(0, 64),
++      next.provider,
++      next.base_url,
++      next.api_key,
++      next.model,
++      next.temperature,
++      next.timeout_sec,
++      next.ssl_verify ? 1 : 0,
++      JSON.stringify(DEFAULT_MODULES),
++      operator || 'STP',
++    ],
++  );
++  const created = await getModelRaw(result.insertId);
++  return toPublic(created);
++}
++
++async function updateModel(id, payload, operator) {
++  const current = await getModelRaw(id);
++  if (!current) throw new Error('模型配置不存在');
++  const next = readPayload(payload, current);
++  if (current.enabled) assertUsable({ ...next, api_key: next.api_key });
++  await query(
++    `UPDATE sys_ai_model
++     SET config_name = ?, provider = ?, base_url = ?, api_key = ?, model = ?, temperature = ?,
++         timeout_sec = ?, ssl_verify = ?, update_name = ?
++     WHERE id = ? AND deleted = 0`,
++    [
++      next.config_name.slice(0, 64),
++      next.provider,
++      next.base_url,
++      next.api_key,
++      next.model,
++      next.temperature,
++      next.timeout_sec,
++      next.ssl_verify ? 1 : 0,
++      operator || 'STP',
++      Number(id),
++    ],
++  );
++  return toPublic(await getModelRaw(id));
++}
++
++async function setModelStatus(id, enabled, operator) {
++  const current = await getModelRaw(id);
++  if (!current) throw new Error('模型配置不存在');
++  if (enabled) {
++    assertUsable(current);
++    await withTransaction(async (conn) => {
++      await conn.query('UPDATE sys_ai_model SET enabled = 0 WHERE deleted = 0');
++      await conn.query(
++        'UPDATE sys_ai_model SET enabled = 1, update_name = ? WHERE id = ? AND deleted = 0',
++        [operator || 'STP', Number(id)],
++      );
++    });
++  } else {
++    await query(
++      'UPDATE sys_ai_model SET enabled = 0, update_name = ? WHERE id = ? AND deleted = 0',
++      [operator || 'STP', Number(id)],
++    );
++  }
++  return toPublic(await getModelRaw(id));
++}
++
++async function removeModel(id) {
++  const current = await getModelRaw(id);
++  if (!current) throw new Error('模型配置不存在');
++  if (current.enabled) throw new Error('当前使用中的模型不能删除，请先停用');
++  await query('UPDATE sys_ai_model SET deleted = 1 WHERE id = ?', [Number(id)]);
++}
++
++function aiReady(cfg) {
++  return Boolean(
++    cfg.enabled
++    && cfg.base_url
++    && cfg.model
++    && (String(cfg.api_key || '').trim() || cfg.provider === 'ollama'),
++  );
++}
++
++module.exports = {
++  ensureAiConfig,
++  getAiConfigRaw,
++  getModelRaw,
++  getAiConfigPublic,
++  getAiMeta,
++  listModels,
++  createModel,
++  updateModel,
++  setModelStatus,
++  removeModel,
++  aiReady,
++};
++
+diff --git a/backend/src/services/ai/help.js b/backend/src/services/ai/help.js
+new file mode 100644
+index 0000000..14b2ba9
+--- /dev/null
++++ b/backend/src/services/ai/help.js
+@@ -0,0 +1,137 @@
++/** STP 功能说明。回答「怎么用」时只引用这里的菜单和步骤，不让模型编路径。 */
++const FEATURE_DOCS = [
++  {
++    id: 'dispatch',
++    keywords: ['派单', '发运任务', '改派', '取消派单', '批量派单', '待派单'],
++    title: '发运任务如何派单',
++    href: '/tasks',
++    summary: '发运任务由 CRM 下发。待派单可以派给承运商；已派单可以取消派单或改派。',
++    steps: [
++      '打开运输调度 → 发运任务（/tasks）。',
++      '筛选状态为「待派单」，在行内点派单，或勾选多条后批量派单。',
++      '已派单、承运商尚未接单时，可以取消派单或改派到另一家承运商。',
++      '承运商接单并分配司机后，后续由提车、出库、在途、到达、完结逐步流转。',
++    ],
++    tips: ['取消派单会回到待派单。CRM 取消只允许待派单。'],
++  },
++  {
++    id: 'tracking',
++    keywords: ['运输监控', '在途', '轨迹', '位置', '监控'],
++    title: '运输监控如何查看',
++    href: '/tracking',
++    summary: '在途和历史运单在同一列表，可看进度、节点和位置回传。',
++    steps: [
++      '打开运输调度 → 运输监控（/tracking）。',
++      '在途单看最新位置；长时间没有回传时，到该运单详情核对轨迹。',
++    ],
++    tips: ['位置回传只记轨迹，不改变任务状态。'],
++  },
++  {
++    id: 'freight',
++    keywords: ['运费', '对账', '结算'],
++    title: '结算对账如何使用',
++    href: '/freight',
++    summary: '司机到达后生成运费单，状态为待对账。确认对账后变为已对账。',
++    steps: [
++      '打开应付运费 → 结算管理（/freight）。',
++      '可按条件筛选，查看费用明细；修改运费需要填写原因。',
++      '核对后点确认对账。',
++    ],
++    tips: ['本版 AI 只查询待对账，不直接改金额。'],
++  },
++  {
++    id: 'esign',
++    keywords: ['电子签', '签署', '待签署'],
++    title: '电子签台账如何查看',
++    href: '/esigns',
++    summary: '电子签由外部系统同步，状态为待签署、已签署或已取消。',
++    steps: [
++      '打开电子签章 → 电子签台账（/esigns）。',
++      '可按状态筛选，并从记录跳到对应发运任务。',
++    ],
++    tips: [],
++  },
++  {
++    id: 'carrier',
++    keywords: ['承运商', '运力'],
++    title: '承运商如何维护',
++    href: '/carriers',
++    summary: '承运商维护编码、名称和启用状态。停用后不再参与派单。',
++    steps: ['打开基础数据 → 承运商管理（/carriers），新增或编辑后可启用、停用。'],
++    tips: [],
++  },
++  {
++    id: 'driver',
++    keywords: ['司机', '驾驶证'],
++    title: '司机如何维护',
++    href: '/drivers',
++    summary: '司机归属一家承运商。停用后不能再被分派，不影响已经在途的运单。',
++    steps: ['打开基础数据 → 司机管理（/drivers），维护手机号、身份证和驾驶证有效期。'],
++    tips: [],
++  },
++  {
++    id: 'factory',
++    keywords: ['工厂', '发运地点', '提车点'],
++    title: '工厂和发运地点',
++    href: '/factories',
++    summary: '工厂和发运地点是基础数据，发运任务上的发运地点来自 CRM。',
++    steps: [
++      '基础数据 → 工厂管理（/factories）。',
++      '基础数据 → 发运地点管理（/pickup-points）。',
++    ],
++    tips: [],
++  },
++  {
++    id: 'ai',
++    keywords: ['AI', '助手', '简报', '模型', '配置'],
++    title: 'AI 助手如何使用',
++    href: '/ai',
++    summary: 'AI 助手包含今日态势和对话。未配置模型时，简报和一部分固定问法仍然可用。',
++    steps: [
++      '系统管理 → AI 配置：填写供应商、Base URL、API Key、模型，可关闭证书校验。',
++      '工作台旁的 AI 助手：看今日态势，或直接提问。',
++      '本版只查询发运、在途、运费、电子签和运力，不执行派单。',
++    ],
++    tips: ['本地 Ollama 可不填 API Key。'],
++  },
++];
++
++const ALLOWED_HREFS = ['/dashboard', '/tasks', '/tracking', '/freight', '/esigns', '/carriers', '/drivers', '/factories', '/pickup-points', '/ai', '/ai-config'];
++
++function matchFeatureDocs(query, limit = 3) {
++  const text = query || '';
++  const q = text.trim().toLowerCase();
++  if (!q) return [];
++  const scored = [];
++  for (const doc of FEATURE_DOCS) {
++    let score = 0;
++    for (const keyword of doc.keywords) {
++      if (q.includes(keyword.toLowerCase()) || text.includes(keyword)) score += Math.max(2, Math.min(8, keyword.length));
++    }
++    if (text.includes(doc.title)) score += 12;
++    if (score) scored.push([score, doc]);
++  }
++  scored.sort((a, b) => b[0] - a[0]);
++  return scored.slice(0, limit).map((item) => item[1]);
++}
++
++function isHowtoQuestion(query) {
++  return ['如何', '怎么', '怎样', '在哪里', '入口', '功能说明'].some((mark) => (query || '').includes(mark));
++}
++
++function formatFeatureHelp(docs) {
++  if (!docs.length) return '没有匹配到功能说明。可以问派单、运输监控、对账或电子签怎么用。';
++  return docs.map((doc) => {
++    const steps = (doc.steps || []).map((step, index) => `${index + 1}. ${step}`).join('\n');
++    const tips = (doc.tips || []).map((tip) => `- ${tip}`).join('\n');
++    return [`【${doc.title}】`, doc.summary, steps, tips].filter(Boolean).join('\n');
++  }).join('\n\n');
++}
++
++module.exports = {
++  FEATURE_DOCS,
++  ALLOWED_HREFS,
++  matchFeatureDocs,
++  isHowtoQuestion,
++  formatFeatureHelp,
++};
+diff --git a/backend/src/services/ai/llm.js b/backend/src/services/ai/llm.js
+new file mode 100644
+index 0000000..d221ea9
+--- /dev/null
++++ b/backend/src/services/ai/llm.js
+@@ -0,0 +1,130 @@
++/**
++ * OpenAI 兼容 Chat Completions。证书校验可关，方便本地代理环境联调。
++ */
++const http = require('http');
++const https = require('https');
++
++function chatUrl(baseUrl) {
++  const base = String(baseUrl || '').replace(/\/$/, '');
++  if (base.endsWith('/chat/completions')) return base;
++  return `${base}/chat/completions`;
++}
++
++function callChat(messages, cfg) {
++  if (!cfg?.enabled && !cfg?.force) {
++    return Promise.reject(new Error('AI 未启用，请先在「系统管理 → AI 配置」中开启'));
++  }
++  const baseUrl = String(cfg.base_url || '').trim();
++  const model = String(cfg.model || '').trim();
++  if (!baseUrl || !model) return Promise.reject(new Error('请完善 API Base URL 与模型名称'));
++
++  const url = new URL(chatUrl(baseUrl));
++  const body = JSON.stringify({
++    model,
++    messages,
++    temperature: Number(cfg.temperature ?? 0.3),
++  });
++  const headers = {
++    'Content-Type': 'application/json',
++    'Content-Length': Buffer.byteLength(body),
++    'User-Agent': 'STP-AI/1.0',
++  };
++  const apiKey = String(cfg.api_key || '').trim();
++  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
++  const lib = url.protocol === 'http:' ? http : https;
++  const timeoutMs = Math.max(5, Number(cfg.timeout_sec) || 45) * 1000;
++
++  return new Promise((resolve, reject) => {
++    const req = lib.request({
++      protocol: url.protocol,
++      hostname: url.hostname,
++      port: url.port || (url.protocol === 'http:' ? 80 : 443),
++      path: `${url.pathname}${url.search}`,
++      method: 'POST',
++      headers,
++      timeout: timeoutMs,
++      rejectUnauthorized: cfg.ssl_verify !== false,
++    }, (res) => {
++      const chunks = [];
++      res.on('data', (chunk) => chunks.push(chunk));
++      res.on('end', () => {
++        const text = Buffer.concat(chunks).toString('utf8');
++        if (res.statusCode < 200 || res.statusCode >= 300) {
++          reject(new Error(`模型接口 HTTP ${res.statusCode}：${text.slice(0, 400) || res.statusMessage}`));
++          return;
++        }
++        let payload;
++        try {
++          payload = JSON.parse(text);
++        } catch {
++          reject(new Error('模型返回不是合法 JSON'));
++          return;
++        }
++        const choice = (payload.choices || [])[0] || {};
++        const msg = choice.message || {};
++        const content = String(
++          msg.content
++          || msg.reasoning_content
++          || msg.reasoning
++          || choice.text
++          || '',
++        ).trim();
++        if (!content) reject(new Error('模型未返回有效文本，请检查模型是否支持 chat/completions'));
++        else resolve(content);
++      });
++    });
++    req.on('timeout', () => {
++      req.destroy();
++      reject(new Error('模型接口请求超时，请检查网络或增大超时时间'));
++    });
++    req.on('error', (error) => {
++      const reason = error.message || String(error);
++      if (/CERTIFICATE|SSL|UNABLE_TO_VERIFY/i.test(reason)) {
++        reject(new Error(`无法连接模型接口（SSL 证书校验失败）。若处在公司代理环境，请关闭「校验证书」后重试。详情：${reason}`));
++        return;
++      }
++      reject(new Error(`无法连接模型接口：${reason}`));
++    });
++    req.write(body);
++    req.end();
++  });
++}
++
++async function testConnection(payload) {
++  const { getModelRaw } = require('./config');
++  const { DEFAULT_AI_CONFIG } = require('./providers');
++  let cfg = {
++    enabled: true,
++    force: true,
++    provider: DEFAULT_AI_CONFIG.provider,
++    base_url: '',
++    api_key: '',
++    model: '',
++    temperature: DEFAULT_AI_CONFIG.temperature,
++    timeout_sec: DEFAULT_AI_CONFIG.timeout_sec,
++    ssl_verify: true,
++  };
++  if (payload?.id) {
++    const saved = await getModelRaw(payload.id);
++    if (!saved) throw new Error('模型配置不存在');
++    cfg = { ...saved, enabled: true, force: true };
++  }
++  if (payload) {
++    for (const key of ['provider', 'base_url', 'model', 'temperature', 'timeout_sec']) {
++      if (payload[key] !== undefined && payload[key] !== '') cfg[key] = payload[key];
++    }
++    if ('ssl_verify' in payload) cfg.ssl_verify = Boolean(payload.ssl_verify);
++    const key = String(payload.api_key || '').trim();
++    if (key && !key.includes('*') && key !== '来自环境变量') cfg.api_key = key;
++  }
++  if (!String(cfg.api_key || '').trim() && cfg.provider !== 'ollama') {
++    throw new Error('请先填写并保存 API Key 后再测试连接');
++  }
++  const text = await callChat([
++    { role: 'system', content: '你是运输管理系统助手。只回复四个字：连接成功' },
++    { role: 'user', content: '请确认连接' },
++  ], cfg);
++  return { message: text.slice(0, 80), model: cfg.model, provider: cfg.provider };
++}
++
++module.exports = { callChat, testConnection };
+diff --git a/backend/src/services/ai/providers.js b/backend/src/services/ai/providers.js
+new file mode 100644
+index 0000000..ec2969b
+--- /dev/null
++++ b/backend/src/services/ai/providers.js
+@@ -0,0 +1,74 @@
++/** OpenAI 兼容供应商预设。页面改供应商时带出 Base URL 和默认模型。 */
++const PROVIDER_PRESETS = [
++  {
++    id: 'deepseek',
++    label: 'DeepSeek',
++    base_url: 'https://api.deepseek.com/v1',
++    models: ['deepseek-chat', 'deepseek-reasoner'],
++  },
++  {
++    id: 'openai',
++    label: 'OpenAI',
++    base_url: 'https://api.openai.com/v1',
++    models: ['gpt-4o-mini', 'gpt-4o'],
++  },
++  {
++    id: 'moonshot',
++    label: 'Moonshot (Kimi)',
++    base_url: 'https://api.moonshot.cn/v1',
++    models: ['moonshot-v1-8k', 'moonshot-v1-32k'],
++  },
++  {
++    id: 'dashscope',
++    label: '通义千问（兼容模式）',
++    base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
++    models: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
++  },
++  {
++    id: 'zhipu',
++    label: '智谱 GLM',
++    base_url: 'https://open.bigmodel.cn/api/paas/v4',
++    models: ['glm-4-flash', 'glm-4-air'],
++  },
++  {
++    id: 'ollama',
++    label: 'Ollama 本地',
++    base_url: 'http://127.0.0.1:11434/v1',
++    models: ['qwen2.5', 'llama3.2', 'deepseek-r1'],
++  },
++  {
++    id: 'custom',
++    label: '自定义 OpenAI 兼容',
++    base_url: '',
++    models: [],
++  },
++];
++
++const DEFAULT_MODULES = {
++  dashboard_brief: true,
++  chat_assistant: true,
++};
++
++const MODULE_LABELS = {
++  dashboard_brief: '今日态势简报',
++  chat_assistant: '对话助手',
++};
++
++const DEFAULT_AI_CONFIG = {
++  enabled: false,
++  provider: 'deepseek',
++  base_url: 'https://api.deepseek.com/v1',
++  api_key: '',
++  model: 'deepseek-chat',
++  temperature: 0.3,
++  timeout_sec: 45,
++  ssl_verify: true,
++  modules: { ...DEFAULT_MODULES },
++};
++
++module.exports = {
++  PROVIDER_PRESETS,
++  DEFAULT_MODULES,
++  MODULE_LABELS,
++  DEFAULT_AI_CONFIG,
++};
+diff --git a/backend/src/services/ai/tools.js b/backend/src/services/ai/tools.js
+new file mode 100644
+index 0000000..48b3d1a
+--- /dev/null
++++ b/backend/src/services/ai/tools.js
+@@ -0,0 +1,311 @@
++/** 只读工具。模型只能点名这里的查询，不能自己写 SQL，也不能改任务状态。 */
++const { query } = require('../../db');
++const { STATUS_LABEL, collectSnapshot, ruleBrief } = require('./brief');
++const { matchFeatureDocs, formatFeatureHelp, isHowtoQuestion } = require('./help');
++
++const TOOL_DEFS = [
++  {
++    name: 'ops_brief',
++    desc: '今日发运态势：待派单、在途、待对账、待签署',
++    args: {},
++  },
++  {
++    name: 'query_tasks',
++    desc: '查询发运任务',
++    args: { status: 'WAIT_DISPATCH/DISPATCHED/CARRIER_ACCEPTED/PICKED/OUTBOUND/IN_TRANSIT/ARRIVED/FINISHED/CANCELLED，可空', keyword: '单号、客户、发运地关键字，可空', limit: '默认10，最大30' },
++  },
++  {
++    name: 'query_tracking',
++    desc: '查询在途运单，可只看超过若干小时没有新位置的单',
++    args: { stale_hours: '超过多少小时没有位置，0 表示全部在途，默认3', limit: '默认10' },
++  },
++  {
++    name: 'query_freight',
++    desc: '查询待对账运费单',
++    args: { limit: '默认10' },
++  },
++  {
++    name: 'query_esign',
++    desc: '查询待签署电子签',
++    args: { limit: '默认10' },
++  },
++  {
++    name: 'query_fleet',
++    desc: '按承运商（供应商）逐行列出司机数量，不要只返回合计',
++    args: { keyword: '承运商名称，可空；问全部时留空', limit: '默认30，最大30' },
++  },
++  {
++    name: 'feature_help',
++    desc: '功能说明：派单、监控、对账、电子签、承运商、司机、AI 配置怎么用',
++    args: { query: '用户原话' },
++  },
++];
++
++function limitOf(value, fallback = 10) {
++  const n = Number(value || fallback);
++  if (!Number.isFinite(n)) return fallback;
++  return Math.max(1, Math.min(30, Math.trunc(n)));
++}
++
++function table(columns, rows) {
++  return { kind: 'table', columns, rows };
++}
++
++async function toolOpsBrief() {
++  const snap = await collectSnapshot();
++  const brief = ruleBrief(snap);
++  return {
++    ok: true,
++    reply: brief.summary,
++    result: { highlights: brief.highlights, suggestions: brief.suggestions, snapshot: snap },
++    data: table(
++      ['事项', '数量'],
++      [
++        ['待派单', snap.wait_dispatch],
++        ['已派未接', snap.dispatched],
++        ['在途', snap.in_transit],
++        ['在途超3小时无位置', snap.stale_transit],
++        ['待对账笔数', snap.freight_pending_count],
++        ['待对账金额', snap.freight_pending_amount],
++        ['待签署电子签', snap.esign_wait],
++        ['今日新增', snap.today_new],
++      ],
++    ),
++  };
++}
++
++async function toolQueryTasks(args) {
++  const status = String(args.status || '').trim();
++  const keyword = String(args.keyword || '').trim();
++  const limit = limitOf(args.limit);
++  const where = ['t.deleted = 0'];
++  const params = [];
++  if (status && STATUS_LABEL[status]) {
++    where.push('t.status = ?');
++    params.push(status);
++  }
++  if (keyword) {
++    where.push('(t.task_no LIKE ? OR t.order_no LIKE ? OR t.customer_name LIKE ? OR t.ship_location LIKE ?)');
++    params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
++  }
++  const rows = await query(
++    `SELECT t.task_no, t.customer_name, t.status, t.ship_location, t.delivery_area, c.carrier_name, d.driver_name
++     FROM shipping_task t
++     LEFT JOIN carrier c ON c.id = t.carrier_id
++     LEFT JOIN driver d ON d.id = t.driver_id
++     WHERE ${where.join(' AND ')}
++     ORDER BY t.id DESC
++     LIMIT ${limit}`,
++    params,
++  );
++  const label = status && STATUS_LABEL[status] ? STATUS_LABEL[status] : '全部状态';
++  return {
++    ok: true,
++    reply: `发运任务（${label}${keyword ? `，关键字「${keyword}」` : ''}）${rows.length} 条。`,
++    data: table(
++      ['任务单号', '客户', '状态', '发运地', '交付地区', '承运商', '司机'],
++      rows.map((row) => [
++        row.task_no,
++        row.customer_name,
++        STATUS_LABEL[row.status] || row.status,
++        row.ship_location || '—',
++        row.delivery_area || '—',
++        row.carrier_name || '—',
++        row.driver_name || '—',
++      ]),
++    ),
++    result: { count: rows.length },
++  };
++}
++
++async function toolQueryTracking(args) {
++  const hours = Math.max(0, Math.min(72, Number(args.stale_hours ?? 3) || 0));
++  const limit = limitOf(args.limit);
++  const staleSql = hours > 0
++    ? 'AND (latest.report_time IS NULL OR latest.report_time < DATE_SUB(NOW(), INTERVAL ? HOUR))'
++    : '';
++  const params = hours > 0 ? [hours] : [];
++  const rows = await query(
++    `SELECT t.task_no, t.customer_name, c.carrier_name, d.driver_name, latest.report_time, latest.location_desc
++     FROM shipping_task t
++     LEFT JOIN carrier c ON c.id = t.carrier_id
++     LEFT JOIN driver d ON d.id = t.driver_id
++     LEFT JOIN (
++       SELECT tr.task_id, tr.report_time, tr.location_desc
++       FROM transport_track tr
++       INNER JOIN (
++         SELECT task_id, MAX(report_time) AS report_time
++         FROM transport_track WHERE deleted = 0 GROUP BY task_id
++       ) m ON m.task_id = tr.task_id AND m.report_time = tr.report_time
++       WHERE tr.deleted = 0
++     ) latest ON latest.task_id = t.id
++     WHERE t.deleted = 0 AND t.status = 'IN_TRANSIT' ${staleSql}
++     ORDER BY latest.report_time IS NULL DESC, latest.report_time ASC
++     LIMIT ${limit}`,
++    params,
++  );
++  const scope = hours > 0 ? `超过 ${hours} 小时没有新位置` : '全部在途';
++  return {
++    ok: true,
++    reply: `在途运单（${scope}）${rows.length} 条。`,
++    data: table(
++      ['任务单号', '客户', '承运商', '司机', '最近上报', '位置'],
++      rows.map((row) => [
++        row.task_no,
++        row.customer_name,
++        row.carrier_name || '—',
++        row.driver_name || '—',
++        row.report_time ? String(row.report_time).replace('T', ' ').slice(0, 19) : '无回传',
++        row.location_desc || '—',
++      ]),
++    ),
++    result: { count: rows.length, stale_hours: hours },
++  };
++}
++
++async function toolQueryFreight(args) {
++  const limit = limitOf(args.limit);
++  const rows = await query(
++    `SELECT b.freight_no, b.task_no, c.carrier_name, b.mileage, b.actual_freight
++     FROM freight_bill b
++     LEFT JOIN carrier c ON c.id = b.carrier_id
++     WHERE b.deleted = 0 AND b.reconcile_status = 0
++     ORDER BY b.id DESC
++     LIMIT ${limit}`,
++  );
++  const amount = rows.reduce((sum, row) => sum + Number(row.actual_freight || 0), 0);
++  return {
++    ok: true,
++    reply: `待对账运费 ${rows.length} 笔，本页金额合计 ${amount.toFixed(2)}。`,
++    data: table(
++      ['运费单号', '任务单号', '承运商', '里程', '实际运费'],
++      rows.map((row) => [row.freight_no, row.task_no, row.carrier_name || '—', row.mileage ?? '—', row.actual_freight ?? '—']),
++    ),
++    result: { count: rows.length, amount },
++  };
++}
++
++async function toolQueryEsign(args) {
++  const limit = limitOf(args.limit);
++  const rows = await query(
++    `SELECT esign_id, task_no, vin, sign_party, initiate_time
++     FROM esign_record
++     WHERE deleted = 0 AND sign_status = 'WAIT_SIGN'
++     ORDER BY id DESC
++     LIMIT ${limit}`,
++  );
++  return {
++    ok: true,
++    reply: `待签署电子签 ${rows.length} 条。`,
++    data: table(
++      ['电子签', '任务单号', 'VIN', '签署方', '发起时间'],
++      rows.map((row) => [
++        row.esign_id,
++        row.task_no || '—',
++        row.vin || '—',
++        row.sign_party || '—',
++        row.initiate_time ? String(row.initiate_time).replace('T', ' ').slice(0, 19) : '—',
++      ]),
++    ),
++    result: { count: rows.length },
++  };
++}
++
++async function toolQueryFleet(args) {
++  const keyword = String(args.keyword || '').trim();
++  const limit = limitOf(args.limit, 30);
++  const where = ['c.deleted = 0'];
++  const params = [];
++  if (keyword) {
++    where.push('c.carrier_name LIKE ?');
++    params.push(`%${keyword}%`);
++  }
++  const rows = await query(
++    `SELECT c.carrier_name, c.status,
++            SUM(CASE WHEN d.id IS NOT NULL AND d.deleted = 0 AND d.status = 1 THEN 1 ELSE 0 END) AS enabled_drivers,
++            SUM(CASE WHEN d.id IS NOT NULL AND d.deleted = 0 THEN 1 ELSE 0 END) AS driver_count
++     FROM carrier c
++     LEFT JOIN driver d ON d.carrier_id = c.id
++     WHERE ${where.join(' AND ')}
++     GROUP BY c.id, c.carrier_name, c.status
++     ORDER BY driver_count DESC, c.id DESC
++     LIMIT ${limit}`,
++    params,
++  );
++  const enabled = rows.reduce((sum, row) => sum + Number(row.enabled_drivers), 0);
++  const total = rows.reduce((sum, row) => sum + Number(row.driver_count), 0);
++  const scope = keyword ? `名称含「${keyword}」` : '全部';
++  return {
++    ok: true,
++    reply: `${scope}承运商 ${rows.length} 家，司机 ${total} 人，其中启用 ${enabled} 人。下表按承运商分行，不是只给合计。`,
++    data: table(
++      ['承运商', '状态', '司机数量', '启用司机'],
++      rows.map((row) => [
++        row.carrier_name,
++        Number(row.status) === 1 ? '合作中' : '已停用',
++        Number(row.driver_count),
++        Number(row.enabled_drivers),
++      ]),
++    ),
++    result: { count: rows.length, drivers: total, enabled_drivers: enabled },
++  };
++}
++
++function toolFeatureHelp(args) {
++  const text = String(args.query || '').trim();
++  const docs = matchFeatureDocs(text, 2);
++  return {
++    ok: true,
++    reply: formatFeatureHelp(docs),
++    result: { matched: docs.map((doc) => ({ id: doc.id, title: doc.title, href: doc.href })) },
++  };
++}
++
++const HANDLERS = {
++  ops_brief: toolOpsBrief,
++  query_tasks: toolQueryTasks,
++  query_tracking: toolQueryTracking,
++  query_freight: toolQueryFreight,
++  query_esign: toolQueryEsign,
++  query_fleet: toolQueryFleet,
++  feature_help: toolFeatureHelp,
++};
++
++async function runTool(name, args) {
++  const handler = HANDLERS[name];
++  if (!handler) throw new Error(`未知工具：${name}`);
++  return handler(args || {});
++}
++
++function ruleIntent(message) {
++  const text = message.trim();
++  if ((isHowtoQuestion(text) || /功能|使用说明|操作说明|入口/.test(text)) && matchFeatureDocs(text).length) {
++    return ['feature_help', { query: text }];
++  }
++  if (/简报|今天重点|今日概况|今日态势|运营态势|优先处理|先处理/.test(text)) return ['ops_brief', {}];
++  if (/电子签|待签署/.test(text)) return ['query_esign', {}];
++  if (/运费|对账|结算/.test(text)) return ['query_freight', {}];
++  if (/在途|轨迹|位置|没回传|没有回传/.test(text)) {
++    const hours = /没有|没回传|超时|超过/.test(text) ? 3 : 0;
++    return ['query_tracking', { stale_hours: hours }];
++  }
++  if (/承运商|供应商|司机|运力/.test(text) && !/派单|任务/.test(text)) return ['query_fleet', { limit: 30 }];
++  if (/任务|派单|运单|发运/.test(text)) {
++    const statusMap = [
++      ['待派', 'WAIT_DISPATCH'],
++      ['已派', 'DISPATCHED'],
++      ['接单', 'CARRIER_ACCEPTED'],
++      ['提车', 'PICKED'],
++      ['出库', 'OUTBOUND'],
++      ['在途', 'IN_TRANSIT'],
++      ['到达', 'ARRIVED'],
++      ['完结', 'FINISHED'],
++      ['取消', 'CANCELLED'],
++    ];
++    const hit = statusMap.find(([word]) => text.includes(word));
++    return ['query_tasks', { status: hit ? hit[1] : '' }];
++  }
++  return null;
++}
++
++module.exports = { TOOL_DEFS, runTool, ruleIntent };
+diff --git a/database/migrations/20261102_ai_config.sql b/database/migrations/20261102_ai_config.sql
+new file mode 100644
+index 0000000..32f59e5
+--- /dev/null
++++ b/database/migrations/20261102_ai_config.sql
+@@ -0,0 +1,19 @@
++-- 本地已有库时由后端启动自动建表，并把旧单行 sys_ai_config 迁入一次。
++CREATE TABLE IF NOT EXISTS `sys_ai_model` (
++  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
++  `config_name` VARCHAR(64) NOT NULL COMMENT '配置名称',
++  `enabled` TINYINT NOT NULL DEFAULT 0 COMMENT '1 当前使用',
++  `provider` VARCHAR(32) NOT NULL DEFAULT 'deepseek',
++  `base_url` VARCHAR(255) NOT NULL DEFAULT '',
++  `api_key` VARCHAR(512) NOT NULL DEFAULT '',
++  `model` VARCHAR(64) NOT NULL DEFAULT '',
++  `temperature` DECIMAL(4,2) NOT NULL DEFAULT 0.30,
++  `timeout_sec` INT NOT NULL DEFAULT 45,
++  `ssl_verify` TINYINT NOT NULL DEFAULT 1,
++  `modules_json` VARCHAR(512) NOT NULL,
++  `update_name` VARCHAR(64) DEFAULT NULL,
++  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
++  `deleted` TINYINT NOT NULL DEFAULT 0,
++  PRIMARY KEY (`id`),
++  KEY `idx_enabled` (`enabled`, `deleted`)
++) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 模型配置';
+diff --git a/database/schema.sql b/database/schema.sql
+index a7ee38e..18bebef 100644
+--- a/database/schema.sql
++++ b/database/schema.sql
+@@ -524,4 +524,27 @@ CREATE TABLE `sys_sequences` (
+   UNIQUE KEY `uk_seq_key` (`seq_key`)
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单据序列号表';
+ 
++-- ---------------------------------------------------------------------
++-- 17. sys_ai_model AI 模型配置（多行，同一时间只启用一行）
++-- 启动时也会自动建表，并把旧单行表 sys_ai_config 迁入一次。
++-- ---------------------------------------------------------------------
++CREATE TABLE IF NOT EXISTS `sys_ai_model` (
++  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
++  `config_name` VARCHAR(64) NOT NULL COMMENT '配置名称',
++  `enabled` TINYINT NOT NULL DEFAULT 0 COMMENT '1 当前使用，同时只允许一行',
++  `provider` VARCHAR(32) NOT NULL DEFAULT 'deepseek' COMMENT '供应商',
++  `base_url` VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'OpenAI 兼容 Base URL',
++  `api_key` VARCHAR(512) NOT NULL DEFAULT '' COMMENT 'API Key，接口不回传明文',
++  `model` VARCHAR(64) NOT NULL DEFAULT '' COMMENT '模型名',
++  `temperature` DECIMAL(4,2) NOT NULL DEFAULT 0.30,
++  `timeout_sec` INT NOT NULL DEFAULT 45,
++  `ssl_verify` TINYINT NOT NULL DEFAULT 1 COMMENT '是否校验 HTTPS 证书',
++  `modules_json` VARCHAR(512) NOT NULL COMMENT '模块开关 JSON',
++  `update_name` VARCHAR(64) DEFAULT NULL,
++  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
++  `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '0 未删除 1 已删除',
++  PRIMARY KEY (`id`),
++  KEY `idx_enabled` (`enabled`, `deleted`)
++) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 模型配置';
++
+ SET FOREIGN_KEY_CHECKS = 1;
+diff --git a/frontend/src/layouts/BasicLayout.vue b/frontend/src/layouts/BasicLayout.vue
+index ada1882..ad1165f 100644
+--- a/frontend/src/layouts/BasicLayout.vue
++++ b/frontend/src/layouts/BasicLayout.vue
+@@ -42,6 +42,12 @@ const USER_ICON = '<circle cx="12" cy="8" r="3"/><path d="M5 19c.7-3.2 3.2-5 7-5
+ const DB_ICON = '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/>'
+ 
+ const HOME_ITEM: MenuLeaf = { path: '/dashboard', title: '工作台', perm: 'dashboard:view', icon: DASH_ICON }
++const AI_ITEM: MenuLeaf = {
++  path: '/ai',
++  title: 'AI 助手',
++  perm: 'ai:view',
++  icon: '<path d="M12 3l1.6 4.2L18 9l-4.4 1.8L12 15l-1.6-4.2L6 9l4.4-1.8z"/><path d="M18 14l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
++}
+ const BASE_GROUPS: MenuGroup[] = [
+   {
+     group: '基础数据',
+@@ -137,6 +143,12 @@ const SYSTEM_GROUPS: MenuGroup[] = [
+         perm: 'operationLogs:view',
+         icon: '<path d="M7 3h10v4H7z"/><path d="M5 5H3v16h18V5h-2M8 12h8M8 16h6"/>',
+       },
++      {
++        path: '/ai-config',
++        title: 'AI 配置',
++        perm: 'ai:config',
++        icon: '<circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
++      },
+     ],
+   },
+ ]
+@@ -214,6 +226,9 @@ const menu = computed(() => {
+   if (allowed(HOME_ITEM, granted)) {
+     nodes.push({ kind: 'link', key: HOME_ITEM.path, title: HOME_ITEM.title, icon: HOME_ITEM.icon, path: HOME_ITEM.path })
+   }
++  if (allowed(AI_ITEM, granted)) {
++    nodes.push({ kind: 'link', key: AI_ITEM.path, title: AI_ITEM.title, icon: AI_ITEM.icon, path: AI_ITEM.path })
++  }
+   const vehicle = moduleNode('vehicle', '整车运输', TRUCK_ICON, groupNodes(VEHICLE_GROUPS, granted, 'vehicle'))
+   if (vehicle) nodes.push(vehicle)
+   nodes.push({
+diff --git a/frontend/src/router/index.ts b/frontend/src/router/index.ts
+index 9126f46..6f04006 100644
+--- a/frontend/src/router/index.ts
++++ b/frontend/src/router/index.ts
+@@ -23,6 +23,12 @@ const routes: RouteRecordRaw[] = [
+         component: () => import('@/views/dashboard/index.vue'),
+         meta: { title: '工作台', group: '工作台' },
+       },
++      {
++        path: 'ai',
++        name: 'ai',
++        component: () => import('@/views/ai/index.vue'),
++        meta: { title: 'AI 助手', group: '工作台' },
++      },
+       {
+         path: 'carriers',
+         name: 'carriers',
+@@ -92,6 +98,12 @@ const routes: RouteRecordRaw[] = [
+         component: () => import('@/views/system/logs/index.vue'),
+         meta: { title: '操作日志', group: '系统管理' },
+       },
++      {
++        path: 'ai-config',
++        name: 'ai-config',
++        component: () => import('@/views/system/ai-config/index.vue'),
++        meta: { title: 'AI 配置', group: '系统管理' },
++      },
+     ],
+   },
+   {
+@@ -211,6 +223,8 @@ router.beforeEach((to) => {
+     return true
+   }
+   if (profile.type === 'CARRIER') return '/portal/carrier/tasks'
++  if (to.path === '/ai' && profile.permissions && !profile.permissions.includes('ai:view')) return '/dashboard'
++  if (to.path === '/ai-config' && profile.permissions && !profile.permissions.includes('ai:config')) return '/dashboard'
+   return true
+ })
+ 
+diff --git a/frontend/src/services/ai.ts b/frontend/src/services/ai.ts
+new file mode 100644
+index 0000000..08b41a1
+--- /dev/null
++++ b/frontend/src/services/ai.ts
+@@ -0,0 +1,178 @@
++/**
++ * AI 配置、简报与对话。对话超时按模型超时放宽，避免 15 秒被前端先掐断。
++ */
++import type { PageResult } from '@/types/api'
++import { get, post, put, request } from './http'
++
++export interface AiProvider {
++  id: string
++  label: string
++  base_url: string
++  models: string[]
++}
++
++export interface AiModules {
++  dashboard_brief: boolean
++  chat_assistant: boolean
++}
++
++export interface AiConfig {
++  enabled: boolean
++  provider: string
++  base_url: string
++  model: string
++  temperature: number
++  timeout_sec: number
++  ssl_verify: boolean
++  modules: AiModules
++  has_api_key: boolean
++  api_key_masked: string
++  key_from_env: boolean
++}
++
++export interface AiMeta {
++  providers: AiProvider[]
++  module_labels: Record<string, string>
++}
++
++export interface AiSuggestion {
++  title: string
++  detail: string
++  href: string
++  priority: 'high' | 'medium' | 'low' | string
++}
++
++export interface AiBrief {
++  summary: string
++  focus: string
++  highlights: string[]
++  suggestions: AiSuggestion[]
++  mode: string
++  model?: string
++  ai_error?: string
++}
++
++export interface AiSnapshot {
++  generated_at: string
++  today_new: number
++  wait_dispatch: number
++  dispatched: number
++  in_transit: number
++  stale_transit: number
++  freight_pending_count: number
++  freight_pending_amount: number
++  esign_wait: number
++  carriers: number
++  drivers: number
++}
++
++export interface AiTable {
++  kind: 'table'
++  columns: string[]
++  rows: Array<Array<string | number | null>>
++}
++
++export interface AiChatResult {
++  reply: string
++  mode: string
++  tool?: string | null
++  tools?: string[]
++  data?: AiTable | null
++  display?: {
++    lead?: string
++    facts?: Array<{ label?: string; value?: string; note?: string }>
++    table?: AiTable | null
++    actions?: Array<{ title?: string; detail?: string; href?: string }>
++  } | null
++  suggestions: string[]
++}
++
++export function getAiMeta() {
++  return get<AiMeta>('/ai/meta')
++}
++
++export interface AiModel {
++  id: number
++  config_name: string
++  enabled: 0 | 1
++  provider: string
++  provider_label: string
++  base_url: string
++  model: string
++  temperature: number
++  timeout_sec: number
++  ssl_verify: boolean
++  has_api_key: boolean
++  api_key_masked: string
++  key_from_env: boolean
++  update_time: string | null
++}
++
++export interface AiModelQuery {
++  keyword?: string
++  provider?: string
++  enabled?: 0 | 1
++  page?: number
++  size?: number
++}
++
++export interface AiModelPayload {
++  config_name: string
++  provider: string
++  base_url: string
++  model: string
++  api_key?: string
++  temperature: number
++  timeout_sec: number
++  ssl_verify: boolean
++}
++
++export function getAiConfig() {
++  return get<{ config: AiConfig }>('/ai/config')
++}
++
++export function listAiModels(query: AiModelQuery = {}) {
++  return get<PageResult<AiModel>>('/ai/models', query as Record<string, unknown>)
++}
++
++export function createAiModel(payload: AiModelPayload) {
++  return post<{ model: AiModel }>('/ai/models', payload)
++}
++
++export function updateAiModel(id: number, payload: AiModelPayload) {
++  return put<{ model: AiModel }>(`/ai/models/${id}`, payload)
++}
++
++export function updateAiModelStatus(id: number, enabled: 0 | 1) {
++  return put<{ model: AiModel }>(`/ai/models/${id}/status`, { enabled })
++}
++
++export function removeAiModel(id: number) {
++  return request<null>({ url: `/ai/models/${id}`, method: 'DELETE' })
++}
++
++export function testAi(payload: Record<string, unknown>) {
++  return post<{ message: string; model: string; provider: string }>('/ai/test', payload, { timeout: 90000 })
++}
++
++export function getAiBrief(forceRule = false) {
++  return get<{ brief: AiBrief; snapshot: AiSnapshot; ai_enabled: boolean; module_enabled: boolean }>(
++    '/ai/brief',
++    forceRule ? { force_rule: '1' } : {},
++  )
++}
++
++export function getAiAssistantMeta() {
++  return get<{
++    suggestions: string[]
++    ai_ready: boolean
++    mode: string
++    provider: string
++    model: string
++    enabled: boolean
++  }>('/ai/assistant/meta')
++}
++
++export function sendAiChat(message: string, history: Array<{ role: 'user' | 'assistant'; content: string }>) {
++  return post<AiChatResult>('/ai/chat', { message, history }, { timeout: 120000 })
++}
+diff --git a/frontend/src/views/ai/index.vue b/frontend/src/views/ai/index.vue
+new file mode 100644
+index 0000000..2e968db
+--- /dev/null
++++ b/frontend/src/views/ai/index.vue
+@@ -0,0 +1,594 @@
++<script setup lang="ts">
++/**
++ * 调度助手：态势条负责判断先做什么，对话负责追问，表格只作为回答的依据。
++ */
++import { computed, h, nextTick, onMounted, ref } from 'vue'
++import { useRouter } from 'vue-router'
++import type { DataTableColumns } from 'naive-ui'
++import { NButton, useMessage } from 'naive-ui'
++import { getAiAssistantMeta, getAiBrief, sendAiChat } from '@/services/ai'
++import type { AiBrief, AiSnapshot, AiSuggestion, AiTable } from '@/services/ai'
++import { presentTurn, tableTitle } from './present'
++import type { AiAction, AiDisplay, AiFact, AiView } from './present'
++
++interface Turn {
++  id: number
++  question: string
++  reply: string
++  mode: string
++  data: AiTable | null
++  display: AiDisplay | null
++}
++
++const router = useRouter()
++const message = useMessage()
++const loadingBrief = ref(true)
++const sending = ref(false)
++const aiReady = ref(false)
++const modelName = ref('')
++const brief = ref<AiBrief | null>(null)
++const snapshot = ref<AiSnapshot | null>(null)
++const suggestions = ref<string[]>([
++  '今天应先处理什么',
++  '列出待派单',
++  '在途超过 3 小时没有位置的运单',
++  '待对账运费单',
++  '未签署的电子签',
++  '派单在哪里操作',
++])
++const draft = ref('')
++const turns = ref<Turn[]>([])
++const threadRef = ref<HTMLElement | null>(null)
++
++const metrics = computed(() => {
++  const snap = snapshot.value
++  if (!snap) return []
++  return [
++    { label: '待派单', value: snap.wait_dispatch, ask: '列出待派单', warn: snap.wait_dispatch > 0 },
++    { label: '已派未接', value: snap.dispatched, ask: '已派单还没接单的有哪些', warn: false },
++    { label: '在途', value: snap.in_transit, ask: '当前在途运单', warn: false },
++    { label: '位置超时', value: snap.stale_transit, ask: '在途超过 3 小时没有位置的运单', warn: snap.stale_transit > 0 },
++    { label: '待对账', value: snap.freight_pending_count, ask: '待对账运费单', warn: false },
++    { label: '待签署', value: snap.esign_wait, ask: '未签署的电子签', warn: false },
++  ]
++})
++
++function modeLabel(mode: string) {
++  if (mode === 'agent') return '模型归纳，数字来自查询'
++  if (mode === 'rule_help' || mode === 'error') return '未命中可查询的问题'
++  return '直接查询'
++}
++
++function viewOf(turn: Turn) {
++  return presentTurn({ reply: turn.reply, display: turn.display, data: turn.data })
++}
++
++function statusClass(text: string) {
++  if (/超时|取消|失败|停用|超期/.test(text)) return 'status-text status-text--red'
++  if (/待派|待对账|待签署|已到达/.test(text)) return 'status-text status-text--orange'
++  if (/完结|已签署|合作中/.test(text)) return 'status-text status-text--green'
++  if (/在途|已派|接单|提车|出库/.test(text)) return 'status-text status-text--blue'
++  return ''
++}
++
++function textCell(value: string) {
++  const text = value || '—'
++  const color = statusClass(text)
++  return color ? h('span', { class: color }, text) : text
++}
++
++const indexColumn = {
++  title: '序号',
++  key: '__index',
++  width: 60,
++  align: 'center' as const,
++  render: (_row: unknown, index: number) => index + 1,
++}
++
++function factColumns(): DataTableColumns<AiFact & { id: number }> {
++  return [
++    indexColumn,
++    { title: '事项', key: 'label', width: 120 },
++    {
++      title: '数量',
++      key: 'value',
++      width: 120,
++      render: (row) => textCell(row.value),
++    },
++    {
++      title: '说明',
++      key: 'note',
++      ellipsis: { tooltip: true },
++      render: (row) => row.note || '—',
++    },
++  ]
++}
++
++function factRows(view: AiView) {
++  return view.facts.map((fact, index) => ({ ...fact, id: index + 1 }))
++}
++
++function detailColumns(table: AiTable): DataTableColumns<Record<string, string | number>> {
++  return [
++    indexColumn,
++    ...table.columns.map((title, index) => ({
++      title,
++      key: `c${index}`,
++      ellipsis: { tooltip: true as const },
++      render: (row: Record<string, string | number>) => textCell(String(row[`c${index}`] ?? '—')),
++    })),
++  ]
++}
++
++function detailRows(table: AiTable) {
++  return table.rows.map((row, index) => {
++    const record: Record<string, string | number> = { id: index + 1 }
++    row.forEach((cell, cellIndex) => {
++      record[`c${cellIndex}`] = cell == null || cell === '' ? '—' : String(cell)
++    })
++    return record
++  })
++}
++
++function actionColumns(): DataTableColumns<AiAction & { id: number }> {
++  return [
++    indexColumn,
++    { title: '建议', key: 'title', width: 160, ellipsis: { tooltip: true } },
++    { title: '说明', key: 'detail', ellipsis: { tooltip: true } },
++    {
++      title: '操作',
++      key: '__actions',
++      width: 70,
++      fixed: 'right',
++      render: (row) => (row.href
++        ? h(NButton, {
++          text: true,
++          type: 'primary',
++          size: 'tiny',
++          onClick: () => router.push(row.href),
++        }, { default: () => '详情' })
++        : '—'),
++    },
++  ]
++}
++
++function actionRows(view: AiView) {
++  return view.actions.map((action, index) => ({ ...action, id: index + 1 }))
++}
++
++const tablePage = {
++  pageSize: 10,
++  showSizePicker: true,
++  pageSizes: [10, 20, 50, 100],
++}
++
++function openHref(item: AiSuggestion) {
++  if (item.href?.startsWith('/')) router.push(item.href)
++}
++
++async function scrollDown() {
++  await nextTick()
++  const el = threadRef.value
++  if (el) el.scrollTop = el.scrollHeight
++}
++
++async function loadBrief() {
++  loadingBrief.value = true
++  try {
++    const [meta, result] = await Promise.all([getAiAssistantMeta(), getAiBrief()])
++    aiReady.value = meta.ai_ready
++    modelName.value = meta.model || ''
++    if (meta.suggestions?.length) suggestions.value = meta.suggestions
++    brief.value = result.brief
++    snapshot.value = result.snapshot
++  } catch (error) {
++    message.error(error instanceof Error ? error.message : '态势加载失败')
++  } finally {
++    loadingBrief.value = false
++  }
++}
++
++async function ask(text: string) {
++  const content = text.trim()
++  if (!content || sending.value) return
++  const history = turns.value.slice(-6).flatMap((turn) => [
++    { role: 'user' as const, content: turn.question },
++    { role: 'assistant' as const, content: turn.reply },
++  ])
++  draft.value = ''
++  sending.value = true
++  await scrollDown()
++  try {
++    const result = await sendAiChat(content, history)
++    turns.value.push({
++      id: Date.now(),
++      question: content,
++      reply: result.reply,
++      mode: result.mode,
++      data: result.data?.kind === 'table' ? result.data : null,
++      display: result.display || null,
++    })
++    if (result.suggestions?.length) suggestions.value = result.suggestions
++  } catch (error) {
++    turns.value.push({
++      id: Date.now(),
++      question: content,
++      reply: error instanceof Error ? error.message : '查询失败',
++      mode: 'error',
++      data: null,
++      display: null,
++    })
++  } finally {
++    sending.value = false
++    await scrollDown()
++  }
++}
++
++function onKeydown(event: KeyboardEvent) {
++  if (event.key === 'Enter' && !event.shiftKey) {
++    event.preventDefault()
++    ask(draft.value)
++  }
++}
++
++onMounted(loadBrief)
++</script>
++
++<template>
++  <div class="copilot">
++    <section class="brief">
++      <div class="brief__top">
++        <div>
++          <p class="brief__kicker">今日态势</p>
++          <p class="brief__summary">{{ brief?.summary || (loadingBrief ? '正在汇总发运数据' : '暂无态势') }}</p>
++          <p v-if="brief?.focus" class="brief__focus">建议先做：{{ brief.focus }}</p>
++        </div>
++        <div class="brief__side">
++          <span class="brief__state">{{ aiReady ? `模型 ${modelName || '已启用'}` : '未启用模型' }}</span>
++          <button type="button" class="brief__refresh" @click="loadBrief">刷新</button>
++        </div>
++      </div>
++      <div class="metrics">
++        <button
++          v-for="item in metrics"
++          :key="item.label"
++          type="button"
++          class="metric"
++          :disabled="sending"
++          @click="ask(item.ask)"
++        >
++          <span class="metric__text">
++            <strong :class="{ 'is-warn': item.warn }">{{ item.value }}</strong>
++            <em>{{ item.label }}</em>
++          </span>
++        </button>
++      </div>
++      <div v-if="brief?.suggestions?.length" class="brief__links">
++        <button
++          v-for="item in brief.suggestions"
++          :key="item.title"
++          type="button"
++          class="link"
++          @click="openHref(item)"
++        >
++          {{ item.title }}
++        </button>
++      </div>
++      <p v-if="brief?.ai_error" class="brief__error">模型未返回简报，已改用统计结果。{{ brief.ai_error }}</p>
++    </section>
++
++    <section ref="threadRef" class="thread">
++      <p v-if="!turns.length" class="thread__empty">
++        点上方数字，或直接提问。回答里的名单来自当前库，本页不派单、不改运费。
++      </p>
++      <article v-for="turn in turns" :key="turn.id" class="turn">
++        <p class="turn__q">{{ turn.question }}</p>
++        <div class="turn__a">
++          <template v-for="view in [viewOf(turn)]" :key="turn.id">
++            <p v-if="view.lead" class="turn__lead">{{ view.lead }}</p>
++            <div v-if="view.facts.length" class="block">
++              <div class="block__title">数量</div>
++              <n-data-table
++                size="small"
++                :bordered="false"
++                :columns="factColumns()"
++                :data="factRows(view)"
++                :pagination="false"
++              />
++            </div>
++            <div v-for="(table, tableIndex) in view.tables" :key="tableIndex" class="block">
++              <div class="block__title">{{ tableTitle(table) }}</div>
++              <n-data-table
++                size="small"
++                :bordered="false"
++                :columns="detailColumns(table)"
++                :data="detailRows(table)"
++                :pagination="table.rows.length > 10 ? tablePage : false"
++              />
++            </div>
++            <div v-if="view.actions.length" class="block">
++              <div class="block__title">建议</div>
++              <n-data-table
++                size="small"
++                :bordered="false"
++                :columns="actionColumns()"
++                :data="actionRows(view)"
++                :pagination="false"
++              />
++            </div>
++          </template>
++          <p class="turn__meta">{{ modeLabel(turn.mode) }}</p>
++        </div>
++      </article>
++      <p v-if="sending" class="thread__wait">正在查询发运数据</p>
++    </section>
++
++    <footer class="dock">
++      <div class="dock__prompts">
++        <button
++          v-for="item in suggestions"
++          :key="item"
++          type="button"
++          :disabled="sending"
++          @click="ask(item)"
++        >
++          {{ item }}
++        </button>
++      </div>
++      <div class="dock__row">
++        <n-input
++          v-model:value="draft"
++          type="textarea"
++          :autosize="{ minRows: 1, maxRows: 4 }"
++          placeholder="问待派、在途、对账或某个功能在哪里"
++          @keydown="onKeydown"
++        />
++        <n-button type="primary" :loading="sending" :disabled="!draft.trim()" @click="ask(draft)">发送</n-button>
++      </div>
++    </footer>
++  </div>
++</template>
++
++<style scoped>
++.copilot {
++  height: 100%;
++  min-height: 0;
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  padding: 12px 16px 16px;
++  box-sizing: border-box;
++  background: #f5f6fb;
++}
++
++.brief,
++.turn__a,
++.dock {
++  background: #ffffff;
++  border: 1px solid #eeeeee;
++  border-radius: 4px;
++}
++
++.brief {
++  flex: none;
++  padding: 14px 16px 12px;
++}
++
++.brief__top {
++  display: flex;
++  justify-content: space-between;
++  gap: 16px;
++}
++
++.brief__kicker {
++  margin: 0;
++  color: #999999;
++  font-size: 12px;
++}
++
++.brief__summary {
++  margin: 4px 0 0;
++  color: #2d3033;
++  font-size: 15px;
++  line-height: 1.6;
++  font-weight: 600;
++}
++
++.brief__focus,
++.brief__error {
++  margin: 4px 0 0;
++  color: #666666;
++  font-size: 13px;
++}
++
++.brief__error {
++  color: #d03050;
++}
++
++.brief__side {
++  flex: none;
++  display: flex;
++  align-items: center;
++  gap: 12px;
++  color: #666666;
++  font-size: 12px;
++}
++
++.brief__refresh,
++.link,
++.dock__prompts button {
++  border: 0;
++  background: transparent;
++  color: #1890ff;
++  cursor: pointer;
++  padding: 0;
++  font-size: 13px;
++}
++
++.brief__refresh:hover,
++.link:hover,
++.dock__prompts button:hover {
++  color: #087ae3;
++}
++
++.metrics {
++  display: grid;
++  grid-template-columns: repeat(6, minmax(0, 1fr));
++  gap: 8px;
++  margin-top: 12px;
++}
++
++.metric {
++  text-align: left;
++  border: 0;
++  background: #f5f6fb;
++  border-radius: 4px;
++  padding: 8px 10px;
++  cursor: pointer;
++}
++
++.metric:hover {
++  background: #e8f3ff;
++}
++
++.metric__text {
++  min-width: 0;
++}
++
++.metric__text em {
++  display: block;
++  color: #666666;
++  font-size: 12px;
++  font-style: normal;
++}
++
++.metric__text strong {
++  display: block;
++  color: #2d3033;
++  font-size: 18px;
++  font-weight: 600;
++  font-variant-numeric: tabular-nums;
++  line-height: 1.2;
++}
++
++.metric__text strong.is-warn {
++  color: #d03050;
++}
++
++.brief__links {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 16px;
++  margin-top: 10px;
++}
++
++.thread {
++  flex: 1;
++  min-height: 0;
++  overflow: auto;
++  display: flex;
++  flex-direction: column;
++  gap: 14px;
++  padding-right: 2px;
++}
++
++.thread__empty,
++.thread__wait {
++  margin: 8px 0 0;
++  color: #999999;
++  font-size: 13px;
++}
++
++.turn__q {
++  margin: 0 0 6px;
++  color: #666666;
++  font-size: 13px;
++}
++
++.turn__q::before {
++  content: '问';
++  display: inline-block;
++  margin-right: 8px;
++  color: #999999;
++}
++
++.turn__a {
++  padding: 12px 14px;
++}
++
++.turn__a pre,
++.turn__lead {
++  margin: 0 0 10px;
++  white-space: pre-wrap;
++  font-family: inherit;
++  font-size: 14px;
++  line-height: 1.6;
++  color: #2d3033;
++}
++
++.block {
++  margin-top: 12px;
++}
++
++.block__title {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  margin-bottom: 8px;
++  font-size: 14px;
++  font-weight: 900;
++  color: #2d3033;
++}
++
++.block__title::before {
++  content: '';
++  width: 4px;
++  height: 16px;
++  border-radius: 2px;
++  background: #1890ff;
++}
++
++.status-text--blue { color: #1890ff; }
++.status-text--green { color: #18a058; }
++.status-text--orange { color: #f0a020; }
++.status-text--red { color: #d03050; }
++
++.turn__meta {
++  margin: 8px 0 0;
++  color: #999999;
++  font-size: 12px;
++}
++
++.dock {
++  flex: none;
++  padding: 10px 12px 12px;
++}
++
++.dock__prompts {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px 16px;
++  margin-bottom: 8px;
++}
++
++.dock__prompts button:disabled {
++  color: #999999;
++  cursor: default;
++}
++
++.dock__row {
++  display: flex;
++  gap: 8px;
++  align-items: flex-end;
++}
++
++.dock__row .n-button {
++  height: 34px;
++}
++
++@media (max-width: 1100px) {
++  .metrics {
++    grid-template-columns: repeat(3, minmax(0, 1fr));
++  }
++}
++</style>
+diff --git a/frontend/src/views/ai/present.ts b/frontend/src/views/ai/present.ts
+new file mode 100644
+index 0000000..7b9879c
+--- /dev/null
++++ b/frontend/src/views/ai/present.ts
+@@ -0,0 +1,215 @@
++/**
++ * 把模型的长文或结构化结果收成「图标 + 表」。
++ * 图标在文字前面；计数进事实表，名单进明细表，建议进操作表。
++ */
++import type { AiTable } from '@/services/ai'
++
++export interface AiFact {
++  label: string
++  value: string
++  note: string
++  icon: IconName
++}
++
++export interface AiAction {
++  title: string
++  detail: string
++  href: string
++  icon: IconName
++}
++
++export interface AiView {
++  lead: string
++  facts: AiFact[]
++  tables: AiTable[]
++  actions: AiAction[]
++}
++
++export type IconName = 'task' | 'truck' | 'route' | 'alert' | 'bill' | 'sign' | 'fleet' | 'pin' | 'dot'
++
++export interface AiDisplay {
++  lead?: string
++  facts?: Array<{ label?: string; value?: string; note?: string }>
++  table?: AiTable | null
++  actions?: Array<{ title?: string; detail?: string; href?: string }>
++}
++
++const ICONS: Record<IconName, string> = {
++  task: '<path d="M7 3.5h7l3.5 3.5V20H7z"/><path d="M14 3.5V7h3.5"/><path d="M10 12h5M10 16h4"/>',
++  truck: '<path d="M3 7h10v8H3z"/><path d="M13 10h3.2L19 13v2h-6"/><circle cx="7" cy="17.5" r="1.4"/><circle cx="16" cy="17.5" r="1.4"/>',
++  route: '<circle cx="6" cy="6" r="2"/><circle cx="17" cy="17" r="2"/><path d="M8 7.5c4 0 4 8 8 8"/>',
++  alert: '<path d="M12 4.5 20 19H4z"/><path d="M12 10v4"/><path d="M12 16.5h.01"/>',
++  bill: '<rect x="5" y="3.5" width="14" height="17" rx="1.5"/><path d="M8 8h8M8 12h8M8 16h5"/>',
++  sign: '<path d="M14 4.5l5 5"/><path d="M13 5.5 5 13.5V19h5.5L19 10.5"/>',
++  fleet: '<circle cx="9" cy="8" r="2.2"/><path d="M4.5 17c.5-2.4 2.3-3.6 4.5-3.6S13 14.6 13.5 17"/><circle cx="16" cy="8.5" r="1.7"/><path d="M14.5 17c.3-1.6 1.4-2.6 2.8-2.6 1.3 0 2.3.8 2.7 2.2"/>',
++  pin: '<path d="M12 21s6-5.2 6-10a6 6 0 1 0-12 0c0 4.8 6 10 6 10z"/><circle cx="12" cy="11" r="1.8"/>',
++  dot: '<circle cx="12" cy="12" r="3"/>',
++}
++
++export function iconSvg(name: IconName) {
++  const body = ICONS[name] || ICONS.dot
++  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`
++}
++
++export function iconFor(text: string): IconName {
++  const value = text || ''
++  if (/电子签|签署/.test(value)) return 'sign'
++  if (/运费|对账|结算|金额/.test(value)) return 'bill'
++  if (/超时|没有位置|无位置|超期/.test(value)) return 'alert'
++  if (/在途|监控|位置|轨迹/.test(value)) return 'route'
++  if (/到达/.test(value)) return 'pin'
++  if (/承运商|司机|运力|基础数据/.test(value)) return 'fleet'
++  if (/已派|接单/.test(value)) return 'truck'
++  if (/派单|发运|待派|任务/.test(value)) return 'task'
++  return 'dot'
++}
++
++function hrefFor(text: string) {
++  if (/运输监控|在途|位置/.test(text)) return '/tracking'
++  if (/结算|对账|运费/.test(text)) return '/freight'
++  if (/电子签/.test(text)) return '/esigns'
++  if (/承运商/.test(text)) return '/carriers'
++  if (/司机/.test(text)) return '/drivers'
++  if (/发运|派单|任务/.test(text)) return '/tasks'
++  return ''
++}
++
++function splitFact(line: string): AiFact | AiFact[] | null {
++  const parts = line.split(/[；;]/).map((item) => item.trim()).filter(Boolean)
++  if (parts.length > 1 && parts.every((item) => /[：:]/.test(item))) {
++    return parts.flatMap((item) => {
++      const fact = splitFact(item)
++      return fact ? (Array.isArray(fact) ? fact : [fact]) : []
++    })
++  }
++  const matched = line.match(/^(.+?)[：:]\s*(.+)$/)
++  if (!matched) return null
++  const label = matched[1].replace(/^[-*]\s*/, '').trim()
++  const rest = matched[2].trim()
++  const detail = rest.match(/^([^，,]{1,16})[，,]\s*(.+)$/)
++  return {
++    label,
++    value: detail ? detail[1] : rest,
++    note: detail ? detail[2] : '',
++    icon: iconFor(`${label}${rest}`),
++  }
++}
++
++function cleanLine(line: string) {
++  return line
++    .replace(/\p{Extended_Pictographic}/gu, '')
++    .replace(/\uFE0F/g, '')
++    .replace(/\*\*/g, '')
++    .replace(/^#{1,3}\s*/, '')
++    .replace(/^[-*]\s+/, '')
++    .replace(/\s{2,}/g, ' ')
++    .trim()
++}
++
++/** 模型若仍返回星号列表，按行收成事实表和建议表。 */
++export function parseProse(raw: string): AiView {
++  const lines = String(raw || '')
++    .replace(/\r/g, '')
++    .split('\n')
++    .map(cleanLine)
++    .filter(Boolean)
++  const facts: AiFact[] = []
++  const actions: AiAction[] = []
++  const prose: string[] = []
++  let section: 'facts' | 'actions' | 'prose' = 'prose'
++  for (const line of lines) {
++    if (/建议|下一步|可执行/.test(line) && line.length < 24) {
++      section = 'actions'
++      continue
++    }
++    if (/依据|快照|概况|数据/.test(line) && line.length < 40 && !/[：:]/.test(line)) {
++      section = 'facts'
++      continue
++    }
++    const numbered = line.match(/^\d+[.、]\s*(.+)$/)
++    if (numbered || section === 'actions') {
++      const text = numbered ? numbered[1] : line
++      const cut = text.split(/[，,。]/)[0]?.trim() || text
++      actions.push({
++        title: cut.slice(0, 18),
++        detail: text,
++        href: hrefFor(text),
++        icon: iconFor(text),
++      })
++      section = 'actions'
++      continue
++    }
++    const fact = splitFact(line)
++    if (fact) {
++      facts.push(...(Array.isArray(fact) ? fact : [fact]))
++      section = 'facts'
++      continue
++    }
++    prose.push(line)
++  }
++  return {
++    lead: prose[0] || '',
++    facts: facts.slice(0, 8),
++    tables: [],
++    actions: actions.slice(0, 4),
++  }
++}
++
++function tableKey(table: AiTable) {
++  const columns = (table.columns || []).map((item) => String(item).trim()).join('|')
++  const rows = (table.rows || [])
++    .map((row) => row.map((cell) => String(cell ?? '').trim()).join('|'))
++    .join('\n')
++  return `${columns}\n${rows}`
++}
++
++/** 名单表的标题按列来，承运商名单不再叫「单据」。 */
++export function tableTitle(table: AiTable) {
++  const columns = (table.columns || []).join('')
++  if (/承运商|司机/.test(columns)) return '承运商'
++  if (/电子签/.test(columns)) return '电子签'
++  if (/运费/.test(columns)) return '运费'
++  if (/位置|上报/.test(columns)) return '在途位置'
++  if (/任务|运单|客户/.test(columns)) return '运单'
++  return '明细'
++}
++
++export function presentTurn(input: {
++  reply: string
++  display?: AiDisplay | null
++  data?: AiTable | null
++}): AiView {
++  const display = input.display
++  if (display && (display.facts?.length || display.actions?.length || display.table?.rows?.length || display.lead)) {
++    const facts = (display.facts || []).map((item) => ({
++      label: item.label || '',
++      value: item.value || '',
++      note: item.note || '',
++      icon: iconFor(`${item.label || ''}${item.note || ''}`),
++    })).filter((item) => item.label || item.value)
++    const tables: AiTable[] = []
++    const seen = new Set<string>()
++    for (const table of [display.table, input.data]) {
++      if (!table?.rows?.length) continue
++      const key = tableKey(table)
++      if (seen.has(key)) continue
++      seen.add(key)
++      tables.push(table)
++    }
++    return {
++      lead: display.lead || '',
++      facts,
++      tables,
++      actions: (display.actions || []).map((item) => ({
++        title: item.title || '',
++        detail: item.detail || '',
++        href: item.href || '',
++        icon: iconFor(`${item.title || ''}${item.detail || ''}`),
++      })).filter((item) => item.title),
++    }
++  }
++  const parsed = parseProse(input.reply)
++  if (input.data?.rows?.length) parsed.tables.push(input.data)
++  if (!parsed.lead && !parsed.facts.length && !parsed.actions.length) parsed.lead = input.reply
++  return parsed
++}
+diff --git a/frontend/src/views/system/ai-config/index.vue b/frontend/src/views/system/ai-config/index.vue
+new file mode 100644
+index 0000000..492df01
+--- /dev/null
++++ b/frontend/src/views/system/ai-config/index.vue
+@@ -0,0 +1,527 @@
++<script setup lang="ts">
++/**
++ * 系统管理 - AI 配置
++ * 模型以列表维护。同一时间只启用一行，助手和简报使用这一行。
++ */
++import { computed, h, onMounted, reactive, ref } from 'vue'
++import type { DataTableColumns, DropdownOption, FormInst, FormRules, SelectOption } from 'naive-ui'
++import { NButton, NDropdown, useMessage } from 'naive-ui'
++import PageTable from '@/components/PageTable.vue'
++import QueryBar from '@/components/QueryBar.vue'
++import QueryField from '@/components/QueryField.vue'
++import StatusTag from '@/components/StatusTag.vue'
++import ConfirmAction from '@/components/ConfirmAction.vue'
++import DetailSection from '@/components/DetailSection.vue'
++import {
++  createAiModel,
++  getAiMeta,
++  listAiModels,
++  removeAiModel,
++  testAi,
++  updateAiModel,
++  updateAiModelStatus,
++} from '@/services/ai'
++import type { AiModel, AiModelPayload, AiProvider } from '@/services/ai'
++import { datetime } from '@/utils/format'
++
++interface PageTableHandle {
++  reload: () => Promise<void>
++  refresh: () => Promise<void>
++}
++
++const message = useMessage()
++const tableRef = ref<PageTableHandle | null>(null)
++const providers = ref<AiProvider[]>([])
++
++const filter = reactive({
++  keyword: '',
++  provider: null as string | null,
++  enabled: null as number | null,
++})
++
++const statusOptions: SelectOption[] = [
++  { label: '启用', value: 1 },
++  { label: '停用', value: 0 },
++]
++
++type AppliedQuery = {
++  keyword?: string
++  provider?: string
++  enabled?: 0 | 1
++  _t: number
++}
++const applied = ref<AppliedQuery>({ _t: 0 })
++
++const providerOptions = computed<SelectOption[]>(() =>
++  providers.value.map((item) => ({ label: item.label, value: item.id })),
++)
++
++function handleSearch() {
++  applied.value = {
++    keyword: filter.keyword.trim() || undefined,
++    provider: filter.provider || undefined,
++    enabled: filter.enabled === 0 || filter.enabled === 1 ? filter.enabled : undefined,
++    _t: Date.now(),
++  }
++}
++
++function handleReset() {
++  filter.keyword = ''
++  filter.provider = null
++  filter.enabled = null
++  handleSearch()
++}
++
++function fetchModels({ page, pageSize }: { page: number; pageSize: number }) {
++  return listAiModels({
++    page,
++    size: pageSize,
++    keyword: applied.value.keyword,
++    provider: applied.value.provider,
++    enabled: applied.value.enabled,
++  }).then((data) => ({ list: data.list, total: data.total }))
++}
++
++const columns: DataTableColumns<AiModel> = [
++  {
++    title: '配置名称',
++    key: 'config_name',
++    width: 160,
++    ellipsis: { tooltip: true },
++  },
++  {
++    title: '供应商',
++    key: 'provider_label',
++    width: 150,
++    ellipsis: { tooltip: true },
++  },
++  {
++    title: '模型',
++    key: 'model',
++    width: 160,
++    ellipsis: { tooltip: true },
++  },
++  {
++    title: 'API 地址',
++    key: 'base_url',
++    minWidth: 220,
++    ellipsis: { tooltip: true },
++  },
++  {
++    title: '密钥',
++    key: 'api_key_masked',
++    width: 160,
++    ellipsis: { tooltip: true },
++    render: (row) => row.api_key_masked || '未配置',
++  },
++  {
++    title: '状态',
++    key: 'enabled',
++    width: 90,
++    render: (row) => h(StatusTag, { type: 'enable', value: row.enabled }),
++  },
++  {
++    title: '更新时间',
++    key: 'update_time',
++    width: 170,
++    render: (row) => datetime(row.update_time),
++  },
++  {
++    title: '操作',
++    key: 'actions',
++    width: 180,
++    align: 'center',
++    fixed: 'right',
++    render: (row) => {
++      const more: DropdownOption[] = [
++        { label: row.enabled === 1 ? '停用' : '启用', key: 'status' },
++      ]
++      if (row.enabled !== 1) more.push({ label: '删除', key: 'delete' })
++      return h('div', { class: 'action-buttons' }, [
++        h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) }, { default: () => '详情' }),
++        h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openForm(row) }, { default: () => '修改' }),
++        h(
++          NDropdown,
++          {
++            trigger: 'click',
++            placement: 'bottom-end',
++            options: more,
++            onSelect: (key: string | number) => {
++              if (key === 'status') openStatusConfirm(row)
++              if (key === 'delete') openDeleteConfirm(row)
++            },
++          },
++          { default: () => h(NButton, { size: 'small', quaternary: true, type: 'primary' }, { default: () => '更多' }) },
++        ),
++      ])
++    },
++  },
++]
++
++const showDetail = ref(false)
++const detailRow = ref<AiModel | null>(null)
++
++function openDetail(row: AiModel) {
++  detailRow.value = row
++  showDetail.value = true
++}
++
++const showForm = ref(false)
++const submitting = ref(false)
++const testing = ref(false)
++const keyReady = ref(false)
++const formRef = ref<FormInst | null>(null)
++const editing = ref<AiModel | null>(null)
++const form = reactive({
++  config_name: '',
++  provider: 'deepseek',
++  base_url: '',
++  model: '',
++  api_key: '',
++  temperature: 0.3,
++  timeout_sec: 45,
++  ssl_verify: true,
++})
++
++const formRules: FormRules = {
++  config_name: { required: true, message: '请填写配置名称', trigger: ['blur', 'input'] },
++  base_url: { required: true, message: '请填写 API 地址', trigger: ['blur', 'input'] },
++  model: { required: true, message: '请填写模型', trigger: ['blur', 'change'] },
++}
++
++const modelOptions = computed<SelectOption[]>(() => {
++  const preset = providers.value.find((item) => item.id === form.provider)
++  const models = preset?.models || []
++  const options = models.map((item) => ({ label: item, value: item }))
++  if (form.model && !models.includes(form.model)) options.unshift({ label: form.model, value: form.model })
++  return options
++})
++
++function applyPreset(providerId: string) {
++  const preset = providers.value.find((item) => item.id === providerId)
++  form.provider = providerId
++  form.base_url = preset?.base_url || ''
++  form.model = preset?.models[0] || ''
++}
++
++function openForm(row: AiModel | null) {
++  keyReady.value = false
++  editing.value = row
++  if (row) {
++    form.config_name = row.config_name
++    form.provider = row.provider
++    form.base_url = row.base_url
++    form.model = row.model
++    form.api_key = ''
++    form.temperature = Number(row.temperature)
++    form.timeout_sec = Number(row.timeout_sec)
++    form.ssl_verify = row.ssl_verify !== false
++  } else {
++    form.config_name = ''
++    form.api_key = ''
++    form.temperature = 0.3
++    form.timeout_sec = 45
++    form.ssl_verify = true
++    applyPreset(providers.value[0]?.id || 'deepseek')
++  }
++  showForm.value = true
++}
++
++function payload(): AiModelPayload {
++  return {
++    config_name: form.config_name.trim(),
++    provider: form.provider,
++    base_url: form.base_url.trim(),
++    model: form.model.trim(),
++    api_key: form.api_key.trim(),
++    temperature: Number(form.temperature),
++    timeout_sec: Number(form.timeout_sec),
++    ssl_verify: form.ssl_verify,
++  }
++}
++
++async function submitForm() {
++  await formRef.value?.validate()
++  submitting.value = true
++  try {
++    if (editing.value) {
++      await updateAiModel(editing.value.id, payload())
++      message.success('模型配置已保存')
++    } else {
++      await createAiModel(payload())
++      message.success('已新增，默认停用。启用后助手才会使用它')
++    }
++    showForm.value = false
++    tableRef.value?.refresh()
++  } catch (err) {
++    if (Array.isArray(err)) return
++    message.error(err instanceof Error ? err.message : '保存失败，请稍后重试')
++  } finally {
++    submitting.value = false
++  }
++}
++
++async function handleTest() {
++  testing.value = true
++  try {
++    const result = await testAi({
++      id: editing.value?.id,
++      ...payload(),
++    })
++    message.success(result.message || '连接成功')
++  } catch (err) {
++    message.error(err instanceof Error ? err.message : '连接失败')
++  } finally {
++    testing.value = false
++  }
++}
++
++const showStatusConfirm = ref(false)
++const statusTarget = ref<AiModel | null>(null)
++const statusSubmitting = ref(false)
++
++function openStatusConfirm(row: AiModel) {
++  statusTarget.value = row
++  showStatusConfirm.value = true
++}
++
++const statusConfirmTitle = computed(() =>
++  statusTarget.value?.enabled === 1 ? '确认停用该模型？' : '确认启用该模型？',
++)
++
++const statusConfirmContent = computed(() => {
++  const row = statusTarget.value
++  if (!row) return ''
++  if (row.enabled === 1) {
++    return `停用后「${row.config_name}」不再被使用，助手和简报改走规则回复。`
++  }
++  return `启用「${row.config_name}」后，其他模型会自动停用。对话和今日简报都改用这一条。`
++})
++
++async function confirmStatusChange() {
++  const row = statusTarget.value
++  if (!row) return
++  const next: 0 | 1 = row.enabled === 1 ? 0 : 1
++  statusSubmitting.value = true
++  try {
++    await updateAiModelStatus(row.id, next)
++    message.success(next === 1 ? `「${row.config_name}」已启用，其他模型已停用` : `「${row.config_name}」已停用`)
++    showStatusConfirm.value = false
++    tableRef.value?.refresh()
++  } catch (err) {
++    message.error(err instanceof Error ? err.message : '操作失败，请稍后重试')
++  } finally {
++    statusSubmitting.value = false
++  }
++}
++
++const showDeleteConfirm = ref(false)
++const deleteTarget = ref<AiModel | null>(null)
++const deleteSubmitting = ref(false)
++
++function openDeleteConfirm(row: AiModel) {
++  deleteTarget.value = row
++  showDeleteConfirm.value = true
++}
++
++async function confirmDelete() {
++  const row = deleteTarget.value
++  if (!row) return
++  deleteSubmitting.value = true
++  try {
++    await removeAiModel(row.id)
++    message.success(`「${row.config_name}」已删除`)
++    showDeleteConfirm.value = false
++    tableRef.value?.refresh()
++  } catch (err) {
++    message.error(err instanceof Error ? err.message : '删除失败，请稍后重试')
++  } finally {
++    deleteSubmitting.value = false
++  }
++}
++
++onMounted(async () => {
++  try {
++    const meta = await getAiMeta()
++    providers.value = meta.providers || []
++  } catch (err) {
++    message.error(err instanceof Error ? err.message : '供应商列表加载失败')
++  }
++})
++</script>
++
++<template>
++  <div class="stp-page">
++    <n-card class="query-card" :bordered="false">
++      <QueryBar>
++        <QueryField label="配置名称">
++          <n-input
++            v-model:value="filter.keyword"
++            clearable
++            placeholder="名称、模型或地址"
++            @keydown.enter="handleSearch"
++          />
++        </QueryField>
++        <QueryField label="供应商">
++          <n-select
++            v-model:value="filter.provider"
++            clearable
++            placeholder="请选择供应商"
++            :options="providerOptions"
++          />
++        </QueryField>
++        <QueryField label="状态">
++          <n-select v-model:value="filter.enabled" clearable placeholder="请选择状态" :options="statusOptions" />
++        </QueryField>
++        <template #actions>
++          <n-button @click="handleReset">重置</n-button>
++          <n-button type="primary" @click="handleSearch">查询</n-button>
++        </template>
++      </QueryBar>
++    </n-card>
++
++    <n-card class="table-card" :bordered="false">
++      <div class="table-toolbar">
++        <span class="table-toolbar__hint">同一时间只能启用一个模型。启用后，对话和今日简报都使用该模型；全部停用时走规则回复。写操作仍然关闭。</span>
++        <div class="table-toolbar__actions">
++          <n-button type="primary" @click="openForm(null)">新增模型</n-button>
++        </div>
++      </div>
++      <PageTable
++        ref="tableRef"
++        :columns="columns"
++        :remote="fetchModels"
++        :query="applied"
++        :scroll-x="1360"
++      />
++    </n-card>
++
++    <n-drawer v-model:show="showDetail" :width="'min(720px, 94vw)'" placement="right">
++      <n-drawer-content title="模型详情" closable :native-scrollbar="false">
++        <DetailSection v-if="detailRow" title="连接信息" :column="1">
++          <n-descriptions-item label="配置名称">{{ detailRow.config_name }}</n-descriptions-item>
++          <n-descriptions-item label="供应商">{{ detailRow.provider_label }}</n-descriptions-item>
++          <n-descriptions-item label="模型">{{ detailRow.model }}</n-descriptions-item>
++          <n-descriptions-item label="API 地址">{{ detailRow.base_url }}</n-descriptions-item>
++          <n-descriptions-item label="密钥">{{ detailRow.api_key_masked || '未配置' }}</n-descriptions-item>
++          <n-descriptions-item label="温度">{{ detailRow.temperature }}</n-descriptions-item>
++          <n-descriptions-item label="超时">{{ detailRow.timeout_sec }} 秒</n-descriptions-item>
++          <n-descriptions-item label="校验证书">{{ detailRow.ssl_verify ? '校验' : '不校验' }}</n-descriptions-item>
++          <n-descriptions-item label="状态">
++            <StatusTag type="enable" :value="detailRow.enabled" />
++          </n-descriptions-item>
++          <n-descriptions-item label="更新时间">{{ datetime(detailRow.update_time) }}</n-descriptions-item>
++        </DetailSection>
++      </n-drawer-content>
++    </n-drawer>
++
++    <n-modal
++      v-model:show="showForm"
++      preset="card"
++      :bordered="false"
++      :title="editing ? '修改模型' : '新增模型'"
++      class="form-modal"
++      :style="{ width: '800px', maxWidth: '94vw' }"
++      :mask-closable="!submitting"
++      :closable="!submitting && !testing"
++    >
++      <n-form
++        ref="formRef"
++        :model="form"
++        :rules="formRules"
++        label-placement="left"
++        label-width="100"
++        require-mark-placement="left"
++        autocomplete="off"
++      >
++        <input class="autofill-trap" type="text" tabindex="-1" autocomplete="username" />
++        <input class="autofill-trap" type="password" tabindex="-1" autocomplete="current-password" />
++        <n-form-item label="配置名称" path="config_name">
++          <n-input v-model:value="form.config_name" maxlength="64" clearable placeholder="如：生产 DeepSeek" />
++        </n-form-item>
++        <n-form-item label="供应商" path="provider">
++          <n-select :value="form.provider" :options="providerOptions" @update:value="applyPreset" />
++        </n-form-item>
++        <n-form-item label="模型" path="model">
++          <n-select
++            v-model:value="form.model"
++            filterable
++            tag
++            :options="modelOptions"
++            placeholder="选择或输入模型名称"
++          />
++        </n-form-item>
++        <n-form-item label="API 地址" path="base_url">
++          <n-input
++            v-model:value="form.base_url"
++            clearable
++            placeholder="请输入 API 地址"
++            autocomplete="off"
++            :input-props="{ autocomplete: 'off', name: 'stp-ai-base-url' }"
++          />
++        </n-form-item>
++        <n-form-item label="API Key" path="api_key">
++          <n-input
++            v-model:value="form.api_key"
++            type="password"
++            show-password-on="click"
++            autocomplete="new-password"
++            :readonly="!keyReady"
++            placeholder="请输入 API Key"
++            :input-props="{ autocomplete: 'new-password', name: 'stp-ai-secret' }"
++            @focus="keyReady = true"
++          />
++        </n-form-item>
++        <n-form-item label="温度" path="temperature">
++          <n-input-number v-model:value="form.temperature" :min="0" :max="2" :step="0.1" style="width: 160px" />
++        </n-form-item>
++        <n-form-item label="超时(秒)" path="timeout_sec">
++          <n-input-number v-model:value="form.timeout_sec" :min="5" :max="180" :step="5" style="width: 160px" />
++        </n-form-item>
++        <n-form-item label="校验证书" path="ssl_verify">
++          <n-switch v-model:value="form.ssl_verify" />
++        </n-form-item>
++      </n-form>
++      <template #footer>
++        <div class="modal-footer">
++          <n-button :loading="testing" :disabled="submitting" @click="handleTest">测试连接</n-button>
++          <n-button type="primary" :loading="submitting" :disabled="testing" @click="submitForm">确认</n-button>
++          <n-button :disabled="submitting || testing" @click="showForm = false">取消</n-button>
++        </div>
++      </template>
++    </n-modal>
++
++    <ConfirmAction
++      v-model:show="showStatusConfirm"
++      :type="statusTarget?.enabled === 1 ? 'error' : 'default'"
++      :title="statusConfirmTitle"
++      :content="statusConfirmContent"
++      :loading="statusSubmitting"
++      :auto-close="false"
++      @confirm="confirmStatusChange"
++    />
++
++    <ConfirmAction
++      v-model:show="showDeleteConfirm"
++      type="error"
++      title="确认删除该模型？"
++      :content="deleteTarget ? `删除后「${deleteTarget.config_name}」不可恢复。当前启用中的模型请先停用。` : ''"
++      :loading="deleteSubmitting"
++      :auto-close="false"
++      @confirm="confirmDelete"
++    />
++  </div>
++</template>
++
++<style scoped>
++.autofill-trap {
++  position: absolute;
++  width: 0;
++  height: 0;
++  padding: 0;
++  margin: 0;
++  border: 0;
++  opacity: 0;
++  pointer-events: none;
++}
++</style>
