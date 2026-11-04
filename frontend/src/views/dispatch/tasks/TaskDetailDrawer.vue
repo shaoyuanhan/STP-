@@ -4,10 +4,10 @@
  *
  * 分区：基础信息（含 CRM 备注）/ 物料明细（一车一单单车明细 + 仓库库位 + 运费）/
  *       发运信息（未回传节点显示「待回传」灰字）/ 承运信息（派单备注 + 取消记录）/
- *       运输时间轴（status_log）/ 轨迹记录（若有）
+ *       运输日志轴（status_log）
  *
  * 说明：基础信息/发运信息/承运信息用公共 DetailSection；
- *       车辆信息/时间轴/轨迹含表格或时间轴组件，
+ *       车辆信息含表格，运输日志轴单独组件，
  *       采用与 DetailSection 一致的分区头样式承载（NDescriptions 插槽仅接受 NDescriptionsItem）。
  */
 import { computed, h, ref, watch } from 'vue'
@@ -16,6 +16,7 @@ import { useMessage } from 'naive-ui'
 import DetailSection from '@/components/DetailSection.vue'
 import MoneyText from '@/components/MoneyText.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import TransportLogAxis from './TransportLogAxis.vue'
 import { getShippingTask } from '@/services/tasks'
 import {dateOnly, datetime, formatPhone} from '@/utils/format'
 import type {
@@ -159,50 +160,6 @@ const vehicleColumns: DataTableColumns<ShippingTaskVehicle> = [
   },
 ]
 
-// ---------------- 运输时间轴（status_log 数据驱动，节点名对齐 PRD） ----------------
-/** 时间轴折叠（默认展开） */
-const timelineCollapsed = ref(false)
-
-const PHOTO_URL_RE = /https?:\/\/[^\s；;，,]+/g
-const IMG_EXT_RE = /\.(?:jpe?g|png|webp|gif|bmp)(?:\?\S*)?$/i
-
-/** 提车照片：优先取结构化 photos 字段，历史数据兜底从 remark 提取完整图片链接 */
-function logPhotos(log: TaskStatusLog): string[] {
-  if (log.photos) {
-    try {
-      const parsed = JSON.parse(log.photos)
-      if (Array.isArray(parsed)) {
-        return parsed.map((url) => String(url)).filter((url) => url.startsWith('/static/') || /^https?:\/\//i.test(url))
-      }
-    } catch {
-      // 非 JSON 时走 remark 兜底
-    }
-  }
-  if (!log.remark) return []
-  return (log.remark.match(PHOTO_URL_RE) ?? []).filter((url) => IMG_EXT_RE.test(url))
-}
-
-function timelineContent(log: TaskStatusLog): string {
-  const parts: string[] = []
-  // 照片单独以缩略图呈现，正文剥离 remark 中的照片 URL 串，避免撑开节点
-  const remark = logPhotos(log).length
-    ? (log.remark ?? '').replace(/[；;]\s*提车照片[:：][\s\S]*$/, '')
-    : log.remark
-  if (remark) parts.push(remark)
-  const sourceLabels: Record<string, string> = {
-    STP: 'STP 系统', CRM: 'CRM 系统', SQ: '狮桥物流', CARRIER: '承运商', WMS: 'WMS 系统',
-  }
-  const meta: string[] = []
-  if (log.operator) meta.push(`操作人：${log.operator}`)
-  if (log.source) meta.push(`来源：${sourceLabels[log.source] ?? log.source}`)
-  if (meta.length) parts.push(meta.join(' · '))
-  return parts.join('\n')
-}
-
-function timelineType(log: TaskStatusLog): 'success' | 'error' {
-  return log.to_status === 'CANCELLED' ? 'error' : 'success'
-}
-
 </script>
 
 <template>
@@ -342,50 +299,7 @@ function timelineType(log: TaskStatusLog): 'success' | 'error' {
             </n-descriptions-item>
           </DetailSection>
 
-          <!-- 运输时间轴 -->
-          <section class="drawer-section">
-            <div class="drawer-section__header">
-              <h3 class="stp-section-title drawer-section__title">运输时间轴</h3>
-              <button
-                v-if="statusLogs.length"
-                type="button"
-                class="drawer-section__toggle"
-                @click="timelineCollapsed = !timelineCollapsed"
-              >
-                {{ timelineCollapsed ? '展开' : '收起' }}
-                <span class="drawer-section__arrow" :class="{ 'is-collapsed': timelineCollapsed }">▾</span>
-              </button>
-            </div>
-            <div v-show="!timelineCollapsed">
-              <n-timeline v-if="statusLogs.length" class="drawer-section__timeline">
-                <n-timeline-item
-                  v-for="(log, index) in statusLogs"
-                  :key="log.id ?? index"
-                  :type="timelineType(log)"
-                  :title="log.to_status_name || log.to_status"
-                  :time="log.create_time ? datetime(log.create_time) : undefined"
-                >
-                  <div class="tl-body">
-                    <div class="tl-text">{{ timelineContent(log) }}</div>
-                    <n-image-group v-if="logPhotos(log).length">
-                      <div class="tl-photos" :class="{ 'tl-photos--compact': logPhotos(log).length >= 4 }">
-                        <n-image
-                          v-for="(url, photoIndex) in logPhotos(log)"
-                          :key="photoIndex"
-                          :src="url"
-                          :width="logPhotos(log).length >= 4 ? 56 : 76"
-                          :height="logPhotos(log).length >= 4 ? 56 : 76"
-                          object-fit="cover"
-                          class="tl-photo"
-                        />
-                      </div>
-                    </n-image-group>
-                  </div>
-                </n-timeline-item>
-              </n-timeline>
-              <div v-else class="drawer-section__empty">暂无执行节点</div>
-            </div>
-          </section>
+          <TransportLogAxis :logs="statusLogs" />
 
         </div>
       </n-spin>
@@ -418,90 +332,9 @@ function timelineType(log: TaskStatusLog): 'success' | 'error' {
   overflow-wrap: anywhere;
 }
 
-.drawer-section {
-  margin-bottom: 20px;
-}
-
-.drawer-section__header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.drawer-section__title {
-  margin: 0;
-}
-
 .drawer-section__table {
   min-width: 0;
   margin: -8px 0 20px;
-}
-
-.drawer-section__timeline {
-  padding: 4px 2px 0;
-}
-
-.drawer-section__toggle {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0;
-  border: none;
-  background: none;
-  font-size: 14px;
-  color: #666666;
-  cursor: pointer;
-}
-
-.drawer-section__toggle:hover {
-  color: #1890ff;
-}
-
-.drawer-section__arrow {
-  display: inline-block;
-  font-size: 12px;
-  line-height: 1;
-  transition: transform 0.2s;
-}
-
-.drawer-section__arrow.is-collapsed {
-  transform: rotate(-90deg);
-}
-
-.tl-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tl-text {
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-  font-size: 14px;
-  line-height: 1.6;
-  color: #666666;
-}
-
-.tl-photos {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.tl-photo {
-  border-radius: 4px;
-  overflow: hidden;
-  border: 1px solid #eeeeee;
-  background: #fafafa;
-}
-
-.drawer-section__empty {
-  padding: 12px 0;
-  font-size: 14px;
-  color: #999999;
 }
 
 .cancel-records {
