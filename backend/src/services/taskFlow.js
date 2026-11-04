@@ -350,22 +350,29 @@ async function devWmsOutbound({ taskId }) {
   });
 }
 
+/** CRM 下发发运申请这类入站生成待派单，不进入运输日志轴 */
+function isInboundTrigger(log) {
+  const from = log.from_status == null ? '' : String(log.from_status).trim();
+  if (from) return false;
+  if (log.to_status === 'WAIT_DISPATCH' || log.to_status === 'PENDING') return true;
+  return /下发发运申请|接收\s*CRM\s*发运申请/.test(String(log.remark || ''));
+}
+
+/** 日志轴标题用结果态，不再用「调度派单 / 司机提车发运」这类动作名 */
 function statusLogName(log) {
-  if (log.to_status === 'WAIT_DISPATCH') {
-    return log.from_status ? '取消派单，回退待派单' : 'CRM 下发发运申请';
-  }
+  if (isInboundTrigger(log)) return 'CRM 下发发运申请';
   const names = {
-    PENDING: 'CRM 下发发运申请',
-    DISPATCHED: log.from_status === 'CARRIER_ACCEPTED' ? '承运商取消接单' : '调度派单',
-    CARRIER_ACCEPTED: '承运商接单 / 分配司机',
-    PICKED: '司机提车发运',
-    OUTBOUND: 'WMS 出库',
-    IN_TRANSIT: '在途运输',
-    ARRIVED: '司机到达',
-    FINISHED: '任务完成',
-    CANCELLED: 'CRM 取消',
-    FINISH_BY_CARRIER: '承运商结单',
-    FINISH_AFTER_NO_ESIGN: 'WMS 手动结单（无电子签）',
+    WAIT_DISPATCH: '待派单',
+    DISPATCHED: '已派单',
+    CARRIER_ACCEPTED: '承运商已接单',
+    PICKED: '已提车',
+    OUTBOUND: '已出库',
+    IN_TRANSIT: '在途',
+    ARRIVED: '已到达',
+    FINISHED: '已完结',
+    CANCELLED: '已取消',
+    FINISH_BY_CARRIER: '承运商已结单',
+    FINISH_AFTER_NO_ESIGN: '已结单',
   };
   return names[log.to_status] || log.to_status;
 }
@@ -388,7 +395,7 @@ function statusFromName(status) {
 }
 
 function withStatusLogNames(logs) {
-  return logs.map((log) => ({
+  return logs.filter((log) => !isInboundTrigger(log)).map((log) => ({
     ...log,
     from_status_name: statusFromName(log.from_status),
     to_status_name: statusLogName(log),

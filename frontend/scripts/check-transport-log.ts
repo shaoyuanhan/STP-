@@ -161,4 +161,73 @@ for (const item of entries) {
 const onlyInbound = buildTransportLogs([logs[0]])
 assert(onlyInbound.length === 0, '仅有入站节点时日志轴为空')
 
+// 测试环境任务 FY202610230002 的真实流水（截图仍是旧时间轴）
+const tested = buildTransportLogs([
+  {
+    id: 11,
+    from_status: null,
+    to_status: 'WAIT_DISPATCH',
+    to_status_name: 'CRM 下发发运申请',
+    source: 'CRM',
+    operator: 'CRM-张三',
+    remark: '接收CRM发运申请，生成待派单任务（VIN LZXBCGH48P1D30002，订单号 SO20261023-002）',
+    create_time: '2026-10-23 08:50:56',
+  },
+  {
+    id: 12,
+    from_status: 'WAIT_DISPATCH',
+    to_status: 'DISPATCHED',
+    to_status_name: '调度派单',
+    source: 'STP',
+    operator: '系统管理员',
+    remark: '派单至承运商：顺丰整车物流',
+    create_time: '2026-10-23 14:19:30',
+  },
+  {
+    id: 13,
+    from_status: 'DISPATCHED',
+    to_status: 'CARRIER_ACCEPTED',
+    to_status_name: '承运商接单 / 分配司机',
+    source: 'CARRIER',
+    operator: '系统管理员',
+    remark: '承运商确认接单，指派司机：吴春雷（+861391110008）',
+    create_time: '2026-10-23 14:20:14',
+  },
+  {
+    id: 14,
+    from_status: 'CARRIER_ACCEPTED',
+    to_status: 'PICKED',
+    to_status_name: '司机提车发运',
+    source: 'DRIVER',
+    operator: '吴春雷',
+    remark: '司机确认提车，上传 4 张照片',
+    create_time: '2026-10-23 14:20:34',
+  },
+  {
+    id: 15,
+    from_status: 'PICKED',
+    to_status: 'OUTBOUND',
+    to_status_name: 'WMS 出库',
+    source: 'WMS',
+    operator: 'WMS 系统',
+    remark: 'WMS出库回传，车辆已出库',
+    create_time: '2026-10-23 14:21:04',
+  },
+  {
+    id: 16,
+    from_status: 'OUTBOUND',
+    to_status: 'IN_TRANSIT',
+    to_status_name: '在途运输',
+    source: 'WMS',
+    operator: 'WMS 系统',
+    remark: '出库完成，车辆已进入在途运输',
+    create_time: '2026-10-23 14:21:04',
+  },
+])
+assert(tested.length === 5, `FY202610230002 应去掉 CRM 入站，实际 ${tested.length} 条`)
+assert(tested.map((item) => item.title).join(' / ') === '已派单 / 承运商已接单 / 已提车 / 已出库 / 在途', tested.map((item) => item.title).join(' / '))
+assert(tested[0].meta === '来源：STP · 操作人：系统管理员' && tested[0].description === '派单至：顺丰整车物流', '派单行顺序或描述不对')
+assert(tested[2].meta === '来源：司机 · 操作人：吴春雷', `司机来源应显示为司机，实际 ${tested[2].meta}`)
+assert(tested.every((item) => item.meta.startsWith('来源：') && !item.description.includes('操作人：')), '来源在前，描述不含操作人行')
+
 console.log(`transport log axis checks passed (${entries.length} entries)`)
