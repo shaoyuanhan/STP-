@@ -325,7 +325,7 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     render: (row) => (row.plan_pickup_date ? dateOnly(row.plan_pickup_date) : '-'),
   },
   {
-    title: '发运时间',
+    title: '司机提车时间',
     key: 'ship_time',
     width: 180,
     render: (row) => (row.ship_time ? datetime(row.ship_time) : '-'),

@@ -121,36 +121,26 @@ function money(value: string | number | null | undefined, fallback: string) {
             <n-descriptions-item label="发运申请单号">{{ detail.task.apply_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="客户名称">{{ detail.task.customer_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="承运商">{{ detail.task.carrier_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="司机">
-              <span v-if="detail.task.driver_name">{{ detail.task.driver_name }}</span>
-              <span v-else class="muted">待指派</span>
-            </n-descriptions-item>
+            <n-descriptions-item label="司机">{{ detail.task.driver_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="司机电话">{{ detail.task.driver_phone || '-' }}</n-descriptions-item>
             <n-descriptions-item label="计划提车日期">{{ detail.task.plan_pickup_date || '-' }}</n-descriptions-item>
             <n-descriptions-item label="创建时间">
               {{ detail.task.create_time ? datetime(detail.task.create_time) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="发运时间">
-              <span v-if="detail.task.ship_time">{{ datetime(detail.task.ship_time) }}</span>
-              <span v-else class="muted">待回传</span>
+            <n-descriptions-item label="司机提车时间">
+              {{ detail.task.ship_time ? datetime(detail.task.ship_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="出库时间">
-              <span v-if="detail.task.outbound_date">{{ datetime(detail.task.outbound_date) }}</span>
-              <span v-else class="muted">待回传</span>
+              {{ detail.task.outbound_date ? datetime(detail.task.outbound_date) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="到达时间">
-              <span v-if="detail.task.arrive_time">{{ datetime(detail.task.arrive_time) }}</span>
-              <span v-else class="muted">待回传</span>
+              {{ detail.task.arrive_time ? datetime(detail.task.arrive_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="里程">
-              <span v-if="detail.task.mileage != null">{{ detail.task.mileage }} km</span>
-              <span v-else class="muted">-</span>
+              {{ detail.task.mileage != null ? `${detail.task.mileage} km` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="计划运费">{{ money(detail.task.plan_freight, '-') }}</n-descriptions-item>
-            <n-descriptions-item label="实际运费">
-              <span v-if="detail.task.actual_freight != null">{{ money(detail.task.actual_freight, '-') }}</span>
-              <span v-else class="muted">司机到达后回填</span>
-            </n-descriptions-item>
+            <n-descriptions-item label="实际运费">{{ money(detail.task.actual_freight, '-') }}</n-descriptions-item>
             <n-descriptions-item label="交付地址" :span="3">
               {{ detail.task.delivery_address || detail.task.delivery_area || '-' }}
             </n-descriptions-item>
@@ -256,9 +246,6 @@ function money(value: string | number | null | undefined, fallback: string) {
 </template>
 
 <style scoped>
-.muted {
-  color: #999999;
-}
 .drawer-head {
   display: flex;
   align-items: center;

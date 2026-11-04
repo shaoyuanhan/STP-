@@ -3,7 +3,7 @@
  * 任务详情抽屉（契约 5.4 / PRD 3.③⑦）
  *
  * 分区：基础信息（含 CRM 备注）/ 物料明细（一车一单单车明细 + 运费）/
- *       发运信息（未回传节点显示「待回传」灰字）/ 承运信息（派单备注 + 取消记录）/
+ *       发运信息 / 承运信息（派单备注 + 取消记录）/
  *       运输日志轴（status_log）
  *
  * 说明：基础信息/物料明细/发运信息/承运信息用公共 DetailSection；
@@ -16,7 +16,9 @@ import MoneyText from '@/components/MoneyText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import TransportLogAxis from './TransportLogAxis.vue'
 import { getShippingTask } from '@/services/tasks'
-import {dateOnly, datetime, formatPhone} from '@/utils/format'
+import { loadAmap } from '@/lib/amap'
+import type { AMapNamespace } from '@/lib/amap'
+import { dateOnly, datetime, formatPhone, parseDate } from '@/utils/format'
 import type {
   ShippingTask,
   ShippingTaskDetail,
@@ -31,6 +33,9 @@ import { describeApiError } from './shared'
  */
 interface TaskHeadExt extends ShippingTask {
   carrier_code?: string | null
+  /** 终点坐标（后端详情返回 t.*，公共类型未声明） */
+  end_longitude?: number | string | null
+  end_latitude?: number | string | null
 }
 
 const props = defineProps<{
@@ -60,6 +65,7 @@ async function loadDetail() {
     const data = await getShippingTask(id)
     if (current !== reqId) return
     detail.value = data
+    void loadRemainingRoute()
   } catch (error) {
     if (current !== reqId) return
     detail.value = null
@@ -84,6 +90,105 @@ function close() {
 const task = computed<TaskHeadExt | null>(() => (detail.value?.task ?? null) as TaskHeadExt | null)
 const vehicles = computed<ShippingTaskVehicle[]>(() => detail.value?.vehicles ?? [])
 const statusLogs = computed<TaskStatusLog[]>(() => detail.value?.statusLogs ?? [])
+
+/** 金额/里程等数值字段的空值判断（DECIMAL 可能以字符串返回） */
+function hasValue(value: unknown): boolean {
+  return value !== null && value !== undefined && value !== ''
+}
+
+/**
+ * 预测到达时间：运单同步（任务创建）+ 24h 视作出库转在途，再按司机日均 500km 折算在途时长
+ * 预测到达 = 运单同步时间 + 24h + 里程 / 500 * 24h
+ */
+const TRANSIT_START_HOURS = 24
+const DAILY_MILEAGE = 500
+const HOUR_MS = 60 * 60 * 1000
+
+const predictedArriveTime = computed<Date | null>(() => {
+  const base = parseDate(task.value?.create_time)
+  const mileage = Number(task.value?.mileage)
+  if (!base || !Number.isFinite(mileage) || mileage <= 0) return null
+  const hours = TRANSIT_START_HOURS + (mileage / DAILY_MILEAGE) * 24
+  const arrival = new Date(base.getTime() + hours * HOUR_MS)
+  arrival.setSeconds(0, 0)
+  return arrival
+})
+
+/**
+ * 预计剩余时间：最近一次上报点位 → 终点的驾车导航距离（非直线距离），
+ * 再按司机日均 500km 折算；无轨迹点、取不到终点或已完结时为 -
+ */
+const tracks = computed(() => detail.value?.tracks ?? [])
+const lastTrack = computed(() => (tracks.value.length ? tracks.value[tracks.value.length - 1] : null))
+const remainingKm = ref<number | null>(null)
+
+/** 剩余时长文案：按日均里程折算，超过 1 天显示「X 天 Y 小时」 */
+const remainingTimeText = computed(() => {
+  if (remainingKm.value === null) return null
+  const totalMinutes = Math.max(0, Math.round((remainingKm.value / DAILY_MILEAGE) * 24 * 60))
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  if (days > 0) return `约 ${days} 天 ${hours} 小时`
+  if (hours > 0) return `约 ${hours} 小时 ${minutes} 分`
+  return `约 ${minutes} 分`
+})
+
+let routeReqId = 0
+
+/** 终点坐标：优先用 CRM 下发的终点经纬度，缺失时按交付详细地址地理编码 */
+async function resolveDestination(AMap: AMapNamespace, t: TaskHeadExt): Promise<[number, number] | null> {
+  const lng = Number(t.end_longitude)
+  const lat = Number(t.end_latitude)
+  if (Number.isFinite(lng) && Number.isFinite(lat)) return [lng, lat]
+
+  const address = String(t.delivery_address || t.delivery_area || '').trim()
+  const Geocoder = AMap.Geocoder
+  if (!address || !Geocoder) return null
+  return new Promise((resolve) => {
+    new Geocoder({ city: '全国' }).getLocation(address, (status, result) => {
+      const location = status === 'complete' ? result?.geocodes?.[0]?.location : null
+      resolve(location ? [location.lng, location.lat] : null)
+    })
+  })
+}
+
+/** 调用高德驾车路线算剩余导航距离；失败时保持 -，不影响详情其它内容 */
+async function loadRemainingRoute() {
+  const current = ++routeReqId
+  remainingKm.value = null
+  const t = task.value
+  const track = lastTrack.value
+  if (!t || !track || t.status === 'FINISHED') return
+
+  const origin: [number, number] = [Number(track.longitude), Number(track.latitude)]
+  if (!origin.every((n) => Number.isFinite(n))) return
+
+  try {
+    const AMap = await loadAmap()
+    if (current !== routeReqId) return
+    await new Promise<void>((resolve) => {
+      if (!AMap.plugin) return resolve()
+      AMap.plugin(['AMap.Driving', 'AMap.Geocoder'], () => resolve())
+    })
+    if (current !== routeReqId) return
+
+    const destination = await resolveDestination(AMap, t)
+    if (current !== routeReqId || !destination) return
+
+    const Driving = AMap.Driving
+    if (!Driving) return
+    new Driving({ hideMarkers: true }).search(origin, destination, (status, result) => {
+      if (current !== routeReqId || status !== 'complete') return
+      const distance = result?.routes?.[0]?.distance
+      if (typeof distance === 'number' && Number.isFinite(distance)) {
+        remainingKm.value = distance / 1000
+      }
+    })
+  } catch {
+    /* 地图服务不可用时保持 - */
+  }
+}
 
 /** 派单备注：取最近一次派单/改派记录的 remark（契约：派单备注存 dispatch_record.remark） */
 const dispatchRemark = computed(() => {
@@ -150,8 +255,11 @@ const cancelRecords = computed<string[]>(() => {
               {{ task.sales_phone ? formatPhone(task.sales_phone) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="创建人">{{ task.create_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="创建日期">
-              {{ task.create_time ? dateOnly(task.create_time) : '-' }}
+            <n-descriptions-item label="创建时间">
+              {{ task.create_time ? datetime(task.create_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="客户预计提车时间">
+              {{ task.customer_expected_pickup_time ? dateOnly(task.customer_expected_pickup_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="备注" :span="3">
               <span class="pre-wrap">{{ task.remark || '-' }}</span>
@@ -171,17 +279,6 @@ const cancelRecords = computed<string[]>(() => {
             <n-descriptions-item label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运地点">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="计划运费">
-              <MoneyText :value="vehicle.plan_freight" prefix="¥" />
-            </n-descriptions-item>
-            <n-descriptions-item label="实际运费">
-              <MoneyText
-                v-if="vehicle.actual_freight !== null && vehicle.actual_freight !== undefined && vehicle.actual_freight !== ''"
-                :value="vehicle.actual_freight"
-                prefix="¥"
-              />
-              <span v-else class="muted">到达后回填</span>
-            </n-descriptions-item>
           </DetailSection>
           <DetailSection v-if="!vehicles.length" title="物料明细">
             <n-descriptions-item label="物料信息" :span="3">
@@ -189,53 +286,50 @@ const cancelRecords = computed<string[]>(() => {
             </n-descriptions-item>
           </DetailSection>
 
-          <!-- 发运信息：未回传节点显示「待回传」灰字 -->
+          <!-- 发运信息 -->
           <DetailSection title="发运信息">
             <n-descriptions-item label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="存放地点">{{ task.storage_location || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="发运地点">{{ task.storage_location || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="提车地区">{{ task.pickup_area || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="提车联系人">{{ task.pickup_contact || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="提车联系电话">
+              {{ task.pickup_phone ? formatPhone(task.pickup_phone) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="提车详细地址" :span="3">
+              {{ task.pickup_address || '-' }}
+            </n-descriptions-item>
             <n-descriptions-item label="交付地区">{{ task.delivery_area || '-' }}</n-descriptions-item>
             <n-descriptions-item label="接车联系人">{{ task.receiver_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="接车联系人电话">
               {{ task.receiver_phone ? formatPhone(task.receiver_phone) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="交付地址" :span="3">
+            <n-descriptions-item label="交付详细地址" :span="3">
               {{ task.delivery_address || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="客户预计提车时间">
-              <span v-if="task.customer_expected_pickup_time">{{ datetime(task.customer_expected_pickup_time) }}</span>
-              <span v-else class="muted">CRM 未下发</span>
+            <n-descriptions-item label="预测到达时间">
+              {{ predictedArriveTime ? datetime(predictedArriveTime) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="计划提车日期">
-              <span v-if="task.plan_pickup_date">{{ dateOnly(task.plan_pickup_date) }}</span>
-              <span v-else class="muted">待回传</span>
+            <n-descriptions-item label="预计剩余时间">
+              {{ remainingTimeText || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="发运时间">
-              <span v-if="task.ship_time">{{ datetime(task.ship_time) }}</span>
-              <span v-else class="muted">待回传</span>
+            <n-descriptions-item label="司机提车时间">
+              {{ task.ship_time ? datetime(task.ship_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="出库时间">
-              <span v-if="task.outbound_date">{{ datetime(task.outbound_date) }}</span>
-              <span v-else class="muted">待回传</span>
+              {{ task.outbound_date ? datetime(task.outbound_date) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="到达时间">
-              <span v-if="task.arrive_time">{{ datetime(task.arrive_time) }}</span>
-              <span v-else class="muted">待回传</span>
+              {{ task.arrive_time ? datetime(task.arrive_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="里程">
-              <span v-if="task.mileage !== null && task.mileage !== undefined && task.mileage !== ''">
-                {{ task.mileage }} km
-              </span>
-              <span v-else class="muted">CRM 未下发</span>
+              {{ hasValue(task.mileage) ? `${task.mileage} km` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="计划运费">
               <MoneyText :value="task.plan_freight" prefix="¥" bold />
             </n-descriptions-item>
             <n-descriptions-item label="实际运费">
-              <span v-if="task.actual_freight !== null && task.actual_freight !== undefined && task.actual_freight !== ''">
-                <MoneyText :value="task.actual_freight" prefix="¥" bold />
-              </span>
-              <span v-else class="muted">司机到达后回填</span>
+              <MoneyText :value="task.actual_freight" prefix="¥" bold />
             </n-descriptions-item>
           </DetailSection>
 
@@ -245,17 +339,17 @@ const cancelRecords = computed<string[]>(() => {
               <span v-if="task.carrier_name">
                 {{ task.carrier_name }}<template v-if="task.carrier_code">（{{ task.carrier_code }}）</template>
               </span>
-              <span v-else class="muted">待派单</span>
+              <span v-else>-</span>
             </n-descriptions-item>
-            <n-descriptions-item label="司机">
-              <span v-if="task.driver_name">{{ task.driver_name }}</span>
-              <span v-else class="muted">承运商接单后分配</span>
-            </n-descriptions-item>
+            <n-descriptions-item label="司机">{{ task.driver_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="司机电话">
               {{ task.driver_phone ? formatPhone(task.driver_phone) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="承运单号">{{ task.transport_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="预计到达时间">
+            <n-descriptions-item label="计划提车日期">
+              {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="承运商预计到达时间">
               {{ task.estimated_arrive_time ? datetime(task.estimated_arrive_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="派单备注" :span="3">

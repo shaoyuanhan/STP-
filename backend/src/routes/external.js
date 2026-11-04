@@ -32,6 +32,14 @@ const router = Router();
 
 /* ======================= 通用辅助 ======================= */
 
+/** 地区统一为「省|市|区」格式，兼容 / ／ > ＞ 、 等分隔符 */
+function normalizeRegion(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const parts = text.split(/[|｜/／>＞、]+/).map((part) => part.trim()).filter(Boolean);
+  return cutStr(parts.join('|'), 128) || null;
+}
+
 /**
  * 外部回调统一定位任务（非事务版）：优先 orderNo（一车一单唯一标识），其次 taskNo，兼容 applyNo（须唯一对应单任务）。
  */
@@ -173,6 +181,10 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
   if (!factory) throw errParam('生产工厂 factory 必填');
   const storageLocation = String(b.storageLocation ?? '').trim();
   if (!storageLocation) throw errParam('存放地点 storageLocation 必填');
+  const pickupArea = normalizeRegion(b.pickupArea);
+  const pickupAddress = cutStr(String(b.pickupAddress ?? '').trim(), 255) || null;
+  const pickupContact = cutStr(String(b.pickupContact ?? '').trim(), 64) || null;
+  const pickupPhone = assertPhone(b.pickupPhone, { label: '提车联系电话 pickupPhone', required: false });
   const headShipLocation = String(b.shipLocation ?? '').trim();
   vehicles.forEach((vehicle, index) => {
     if (!String(vehicle.shipLocation ?? '').trim() && !headShipLocation) {
@@ -242,18 +254,22 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
         const [inserted] = await conn.query(
           `INSERT INTO shipping_task
             (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
-             receiver_name, receiver_phone, factory, storage_location, ship_method, ship_location,
-             start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
+             receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
+             ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
              plan_freight, mileage, status, remark, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?, ?,
+                   'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
           [taskNo, applyNo, vehicle.orderNo, cutStr(customerName, 128),
             cutStr(String(b.region ?? '').trim(), 64) || null,
             cutStr(String(b.salesPerson ?? '').trim(), 64) || null,
             salesPhone,
-            cutStr(String(b.deliveryArea ?? '').trim(), 128) || null,
+            normalizeRegion(b.deliveryArea),
             cutStr(deliveryAddress, 255), receiverName, receiverPhone,
             cutStr(factory, 128), cutStr(storageLocation, 128),
-            cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车', shipLocation,
+            cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车',
+            pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
             startLongitude, startLatitude, endLongitude, endLatitude, customerExpectedPickupTime,
             planFreight, vehicleMileages[index], cutStr(String(b.remark ?? '').trim(), 500) || null]
         );

@@ -72,7 +72,7 @@ const sorted = computed(() =>
   background: rgba(15, 23, 42, 0.42);
 }
 .sheet__panel {
-  width: min(480px, 100%);
+  width: min(390px, 100%);
   padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
   border-radius: 12px 12px 0 0;
   background: #fff;

@@ -22,7 +22,7 @@ export function money(
 }
 
 /** 解析时间：兼容 Date / 时间戳 / 'YYYY-MM-DD HH:mm:ss' / ISO 字符串 */
-function parseDate(value: unknown): Date | null {
+export function parseDate(value: unknown): Date | null {
   if (value === null || value === undefined || value === '') return null
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
   if (typeof value === 'number') {

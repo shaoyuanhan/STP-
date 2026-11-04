@@ -285,14 +285,17 @@ async function main() {
       const [taskResult] = await conn.query(
         `INSERT INTO shipping_task
         (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
-         receiver_name, receiver_phone, factory, storage_location, ship_method, ship_location, plan_pickup_date, outbound_date,
+         receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
+         ship_location, plan_pickup_date, outbound_date,
          ship_time, arrive_time, finish_time, carrier_id, driver_id, plan_freight, mileage, actual_freight, status,
          remark, create_name, create_time)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           taskNo, applyNo, orderNo, CUSTOMERS[i % CUSTOMERS.length], region, salesPerson, salesPhone,
           deliveryArea, destAddr, RECEIVERS[i % RECEIVERS.length], `+86139${pad(50000000 + i * 137, 8)}`,
-          '合肥工厂', '合肥成品库', '送车', from.addr,
+          '合肥工厂', '合肥成品库', '送车',
+          '安徽省|合肥市|蜀山区', '安徽省合肥市蜀山区锦绣社区江淮重卡厂', '刘海滨', '+8617755101872',
+          from.addr,
           planPickup, fmt(outboundTime), fmt(shipTime), arriveTime ? fmt(arriveTime) : null,
           finishTime ? fmt(finishTime) : null, carrierId, driverId, planFreight.toFixed(2), km.toFixed(2),
           isFinished ? Math.max(0, planFreight - ((i * 37) % 400)).toFixed(2) : null, status,

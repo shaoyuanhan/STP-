@@ -818,8 +818,8 @@ onMounted(load)
   position: relative;
   width: 100%;
   max-width: 440px;
-  max-height: calc(100vh - 48px);
-  max-height: calc(100dvh - 48px);
+  /* 弹层已按手机框定位（见 DriverLayout .driver 的 transform），高度跟随框内可视区 */
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   background: #fff;

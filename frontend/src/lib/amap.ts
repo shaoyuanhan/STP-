@@ -16,6 +16,33 @@ export interface AMapNamespace {
   plugin?: (names: string[], cb: () => void) => void
   ToolBar?: new (opts: Record<string, unknown>) => unknown
   Scale?: new (opts?: Record<string, unknown>) => unknown
+  Driving?: new (opts?: Record<string, unknown>) => AMapDriving
+  Geocoder?: new (opts?: Record<string, unknown>) => AMapGeocoder
+}
+
+export interface AMapGeocoder {
+  getLocation: (
+    address: string,
+    callback: (
+      status: string,
+      result: { geocodes?: { location?: { lng: number; lat: number } }[] },
+    ) => void,
+  ) => void
+}
+
+export interface AMapDrivingRoute {
+  /** 驾车导航距离（米） */
+  distance?: number
+  /** 预计耗时（秒） */
+  time?: number
+}
+
+export interface AMapDriving {
+  search: (
+    origin: [number, number],
+    destination: [number, number],
+    callback: (status: string, result: { routes?: AMapDrivingRoute[] }) => void,
+  ) => void
 }
 
 export interface AMapInstance {

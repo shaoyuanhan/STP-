@@ -85,6 +85,8 @@ const props = withDefaults(
     provincesHL?: string[]
     mode?: 'transit' | 'history'
     fit?: boolean
+    /** 适配视野时避让区域 [上, 下, 左, 右]，用于避开浮层面板 */
+    fitAvoid?: number[] | null
     heat?: Record<string, number> | null
     bubbles?: MapBubble[]
     tags?: MapTag[]
@@ -108,6 +110,7 @@ const props = withDefaults(
     provincesHL: () => [],
     mode: 'transit',
     fit: true,
+    fitAvoid: null,
     heat: null,
     bubbles: () => [],
     tags: () => [],
@@ -619,8 +622,9 @@ function labeledDot(color: string, label: string, place: 'top' | 'bottom'): stri
 
 function syncView() {
   if (!map) return
+  const avoid = (props.fitAvoid ?? [36, 36, 36, 48]).join(',')
   const key = props.fit
-    ? `d:${props.routeAlert}:${props.stops?.length ?? 0}:${props.origin?.text ?? ''}:${props.dest?.text ?? ''}`
+    ? `d:${avoid}:${props.routeAlert}:${props.stops?.length ?? 0}:${props.origin?.text ?? ''}:${props.dest?.text ?? ''}`
     : `o:${props.links.map((link) => `${link.id}:${link.alert ? 1 : 0}`).join(',')}:${props.bubbles.map((item) => item.key).join(',')}`
   if (key === viewKey) return
   viewKey = key
@@ -628,7 +632,7 @@ function syncView() {
   map.setPitch?.(props.fit ? 0 : 42, true)
   map.setRotation?.(0, true)
   if (props.fit || props.links.length || props.bubbles.length) {
-    map.setFitView(null, false, [36, 36, 36, 48], props.fit ? 11 : 6.5)
+    map.setFitView(null, false, props.fitAvoid ?? [36, 36, 36, 48], props.fit ? 11 : 6.5)
   } else {
     map.setZoomAndCenter(4.4, [104.2, 36.2], true)
   }
@@ -802,6 +806,7 @@ watch(
     props.provincesHL,
     props.mode,
     props.fit,
+    props.fitAvoid,
     props.heat,
     props.bubbles,
     props.tags,

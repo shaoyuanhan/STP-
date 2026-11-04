@@ -2428,7 +2428,7 @@
                   },
                   "deliveryArea": {
                     "type": "string",
-                    "description": "交付地区",
+                    "description": "交付地区，格式：省|市|区（如 天津市|天津市|河东区）",
                     "title": "交付地区"
                   },
                   "deliveryAddress": {
@@ -2460,6 +2460,26 @@
                     "type": "string",
                     "description": "发运方式（送车）",
                     "title": "发运方式"
+                  },
+                  "pickupArea": {
+                    "type": "string",
+                    "description": "提车地区，格式：省|市|区（如 天津市|天津市|河东区），可选，CRM 下发",
+                    "title": "提车地区"
+                  },
+                  "pickupAddress": {
+                    "type": "string",
+                    "description": "提车详细地址，可选，CRM 下发",
+                    "title": "提车详细地址"
+                  },
+                  "pickupContact": {
+                    "type": "string",
+                    "description": "提车联系人，可选，CRM 下发",
+                    "title": "提车联系人"
+                  },
+                  "pickupPhone": {
+                    "type": "string",
+                    "description": "提车联系电话，可选，CRM 下发",
+                    "title": "提车联系电话"
                   },
                   "shipLocation": {
                     "type": "string",
@@ -2577,13 +2597,17 @@
                 "region": "华东",
                 "salesPerson": "吴敏",
                 "salesPhone": "13700001111",
-                "deliveryArea": "江苏省苏州市",
+                "deliveryArea": "江苏省|苏州市|相城区",
                 "deliveryAddress": "苏州市相城区太阳路国际汽车城",
                 "receiverName": "王建国",
                 "receiverPhone": "13612340001",
                 "factory": "深向科技合肥工厂",
                 "storageLocation": "合肥整车库",
                 "shipMethod": "送车",
+                "pickupArea": "安徽省|合肥市|包河区",
+                "pickupAddress": "合肥市包河区上海路88号",
+                "pickupContact": "刘海滨",
+                "pickupPhone": "17755501872",
                 "shipLocation": "合肥市包河区上海路88号",
                 "customerExpectedPickupTime": "2026-10-21 09:00:00",
                 "mileage": 385,

@@ -483,6 +483,14 @@ export interface ShippingTask extends ShippingTaskListItem {
   factory?: string | null
   storage_location?: string | null
   ship_method?: string | null
+  /** 提车地区（CRM 发运申请下发，格式：省|市|区） */
+  pickup_area?: string | null
+  /** 提车详细地址（CRM 发运申请下发） */
+  pickup_address?: string | null
+  /** 提车联系人（CRM 发运申请下发） */
+  pickup_contact?: string | null
+  /** 提车联系电话（CRM 发运申请下发） */
+  pickup_phone?: string | null
   ship_location?: string | null
   carrier_id?: number | null
   driver_id?: number | null
@@ -676,6 +684,10 @@ export interface TrackingQuery extends PageQuery {
   scope?: 'transit' | 'history'
   task_no?: string
   transport_no?: string
+  apply_no?: string
+  customer_name?: string
+  vin?: string
+  carrier_id?: number
 }
 
 /** 全国态势行：列表字段 + 轨迹折线（经纬度对，已降采样） */

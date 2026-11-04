@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * 司机端布局（H5，移动优先）
- * 480px 居中；底部「任务 / 消息」两个 Tab
- * 顶部显示当前承运商，多承运商司机可在此切换（换 token 后整页重载）
+ * 与司机登录页（MiniLogin）保持同一手机尺寸：390×780 居中，灰底 + 投影
+ * 底部「任务 / 消息」两个 Tab；顶部显示当前承运商，多承运商司机可在此切换（换 token 后整页重载）
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -72,58 +72,68 @@ async function onPickCarrier(carrierId: number) {
 </script>
 
 <template>
-  <div class="driver">
-    <header class="driver__header">
-      <div class="driver__who">
-        <div class="driver__brand">深向</div>
-        <div class="driver__hello">{{ profile?.driver_name || profile?.name || '司机' }}，您好</div>
-        <div v-if="profile?.carrier_name" class="driver__carrier">{{ profile.carrier_name }}</div>
-      </div>
-      <div class="driver__actions">
-        <button v-if="canSwitch" type="button" class="driver__logout" @click="showSheet = true">切换承运商</button>
-        <button type="button" class="driver__logout" @click="logout">退出</button>
-      </div>
-    </header>
+  <div class="driver-shell">
+    <div class="driver">
+      <header class="driver__header">
+        <div class="driver__who">
+          <div class="driver__brand">深向</div>
+          <div class="driver__hello">{{ profile?.driver_name || profile?.name || '司机' }}，您好</div>
+          <div v-if="profile?.carrier_name" class="driver__carrier">{{ profile.carrier_name }}</div>
+        </div>
+        <div class="driver__actions">
+          <button v-if="canSwitch" type="button" class="driver__logout" @click="showSheet = true">切换承运商</button>
+          <button type="button" class="driver__logout" @click="logout">退出</button>
+        </div>
+      </header>
 
-    <main class="driver__main">
-      <router-view />
-    </main>
+      <main class="driver__main">
+        <router-view />
+      </main>
 
-    <nav v-if="!hideTabbar" class="driver__tabbar">
-      <router-link
-        v-for="tab in tabs"
-        :key="tab.path"
-        :to="tab.path"
-        class="driver__tab"
-        :class="{ 'driver__tab--active': activePath === tab.path }"
-      >
-        <span class="driver__tab-icon">{{ tab.icon }}</span>
-        <span>{{ tab.label }}</span>
-      </router-link>
-    </nav>
+      <nav v-if="!hideTabbar" class="driver__tabbar">
+        <router-link
+          v-for="tab in tabs"
+          :key="tab.path"
+          :to="tab.path"
+          class="driver__tab"
+          :class="{ 'driver__tab--active': activePath === tab.path }"
+        >
+          <span class="driver__tab-icon">{{ tab.icon }}</span>
+          <span>{{ tab.label }}</span>
+        </router-link>
+      </nav>
 
-    <CarrierSheet
-      :show="showSheet"
-      :carriers="carriers"
-      :current="profile?.carrier_id ?? null"
-      :loading="switching"
-      title="切换承运商"
-      @select="onPickCarrier"
-      @close="showSheet = false"
-    />
+      <CarrierSheet
+        :show="showSheet"
+        :carriers="carriers"
+        :current="profile?.carrier_id ?? null"
+        :loading="switching"
+        title="切换承运商"
+        @select="onPickCarrier"
+        @close="showSheet = false"
+      />
+    </div>
   </div>
 </template>
 
 <style scoped>
+.driver-shell {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #eeeeee;
+}
 .driver {
-  min-height: 100%;
-  height: 100%;
-  max-width: 480px;
-  margin: 0 auto;
+  width: min(390px, 100%);
+  height: min(780px, 100%);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: #f5f6fb;
-  box-shadow: 0 0 0 1px #eeeeee;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.12);
+  /* 让页面内 position:fixed 的弹层（承运商面板等）以手机框为定位容器，而不是整个浏览器窗口 */
+  transform: translateZ(0);
 }
 .driver__header {
   flex: none;
