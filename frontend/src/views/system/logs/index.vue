@@ -7,18 +7,13 @@ import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import DetailSection from '@/components/DetailSection.vue'
 import {
-  getCarrierOperationLog,
   getOperationLog,
-  listCarrierOperationLogs,
-  listCarrierOperationOperators,
   listOperationLogs,
   listOperationOperators,
   retryOperationLog,
 } from '@/services/operationLogs'
 import type { OperationLog, OperationLogOperator, OperationLogQuery } from '@/types/api'
 import { datetime } from '@/utils/format'
-
-const props = withDefaults(defineProps<{ portal?: boolean }>(), { portal: false })
 
 interface PageTableHandle {
   refresh: () => Promise<void>
@@ -134,7 +129,7 @@ const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<OperationLog | null>(null)
 const retrying = ref(false)
-const canRetry = computed(() => !props.portal && detail.value?.can_retry === true)
+const canRetry = computed(() => detail.value?.can_retry === true)
 
 function businessLabel(value?: string | null) {
   return value ? BUSINESS_LABELS[value] || value : '-'
@@ -237,7 +232,7 @@ async function openDetail(row: OperationLog) {
   detailLoading.value = true
   detail.value = row
   try {
-    detail.value = props.portal ? await getCarrierOperationLog(row.id) : await getOperationLog(row.id)
+    detail.value = await getOperationLog(row.id)
   } finally {
     detailLoading.value = false
   }
@@ -264,7 +259,7 @@ function confirmRetry() {
         }
         await Promise.all([
           tableRef.value?.refresh(),
-          (props.portal ? getCarrierOperationLog(log.id) : getOperationLog(log.id)).then((updated) => { detail.value = updated }),
+          getOperationLog(log.id).then((updated) => { detail.value = updated }),
         ])
       } catch (error) {
         message.error(error instanceof Error ? error.message : '重新发起失败，请稍后重试')
@@ -377,8 +372,7 @@ const columns: DataTableColumns<OperationLog> = [
 ]
 
 onMounted(() => {
-  const request = props.portal ? listCarrierOperationOperators() : listOperationOperators()
-  request.then((rows) => { operatorRows.value = rows }).catch(() => {})
+  listOperationOperators().then((rows) => { operatorRows.value = rows }).catch(() => {})
 })
 </script>
 
@@ -453,9 +447,7 @@ onMounted(() => {
       :columns="columns"
       :remote="({ page, pageSize }) => {
         const { _t, ...query } = applied
-        return props.portal
-          ? listCarrierOperationLogs({ ...query, page, size: pageSize })
-          : listOperationLogs({ ...query, page, size: pageSize })
+        return listOperationLogs({ ...query, page, size: pageSize })
       }"
       :query="applied"
       :scroll-x="1740"

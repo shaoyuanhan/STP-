@@ -26,6 +26,7 @@ const loading = ref(false)
 const submitting = ref(false)
 const drivers = ref<PortalDriver[]>([])
 const driverId = ref<number | null>(null)
+const planPickupDate = ref<string | null>(null)
 
 function today() {
   const d = new Date()
@@ -55,6 +56,7 @@ watch(
   async (visible) => {
     if (!visible) return
     driverId.value = null
+    planPickupDate.value = null
     loading.value = true
     try {
       drivers.value = await fetchCarrierDrivers({ carrier_id: props.carrierId })
@@ -76,10 +78,15 @@ async function submit() {
     message.warning('请选择司机')
     return
   }
+  if (!planPickupDate.value) {
+    message.warning('请选择计划提车日期')
+    return
+  }
   submitting.value = true
   try {
     const res = await assignCarrierTask(props.taskId, {
       driver_id: driverId.value,
+      plan_pickup_date: planPickupDate.value,
       version: Number(props.version ?? 0),
     })
     message.success(`接单成功，已指派 ${res.driver_name}`)
@@ -104,6 +111,14 @@ async function submit() {
   >
     <n-spin :show="loading">
       <div class="assign">
+        <n-date-picker
+          v-model:formatted-value="planPickupDate"
+          type="date"
+          value-format="yyyy-MM-dd"
+          placeholder="请选择计划提车日期（承运商回传）"
+          clearable
+          style="width: 100%"
+        />
         <n-select
           v-model:value="driverId"
           :options="options"

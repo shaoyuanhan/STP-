@@ -35,7 +35,7 @@ async function onSubmit() {
     return
   }
   if (!account.value.trim()) {
-    message.warning('请输入账号')
+    message.warning('请输入登录账号或手机号')
     return
   }
   if (!password.value) {
@@ -76,7 +76,7 @@ async function onSubmit() {
       </div>
       <label class="login__field">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5.5 19.2c.8-3.2 3.2-5 6.5-5s5.7 1.8 6.5 5"/></svg>
-        <input v-model="account" autocomplete="username" placeholder="请输入账号" />
+        <input v-model="account" autocomplete="username" placeholder="请输入登录账号或手机号" />
       </label>
       <label class="login__field">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="10" width="12" height="9" rx="1.4"/><path d="M8.5 10V8.2a3.5 3.5 0 0 1 7 0V10"/></svg>

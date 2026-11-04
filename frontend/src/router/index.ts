@@ -125,13 +125,6 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/portal/carrier/Messages.vue'),
         meta: { title: '消息中心', group: '消息中心' },
       },
-      {
-        path: 'logs',
-        name: 'portal-carrier-logs',
-        component: () => import('@/views/system/logs/index.vue'),
-        props: { portal: true },
-        meta: { title: '操作日志', group: '系统管理' },
-      },
     ],
   },
   { path: '/portal/driver', redirect: '/m/tasks' },
@@ -225,7 +218,6 @@ function portalPermOf(path: string) {
   if (path.startsWith('/portal/carrier/tasks')) return 'portal.tasks:view'
   if (path.startsWith('/portal/carrier/drivers')) return 'portal.drivers:view'
   if (path.startsWith('/portal/carrier/messages')) return 'portal.messages:view'
-  if (path.startsWith('/portal/carrier/logs')) return 'portal.operationLogs:view'
   if (path.startsWith('/portal/carrier/dashboard')) return 'portal.dashboard:view'
   return ''
 }

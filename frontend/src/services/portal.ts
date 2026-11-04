@@ -331,7 +331,7 @@ export function fetchCarrierTask(id: number): Promise<PortalTaskDetail> {
 
 export function assignCarrierTask(
   id: number,
-  payload: { driver_id: number; version: number }
+  payload: { driver_id: number; plan_pickup_date: string; version: number }
 ): Promise<{ status: string; version: number; driver_name: string }> {
   return post(`/portal/carrier/tasks/${id}/assign`, payload)
 }
@@ -514,7 +514,10 @@ export interface RoleRow {
   remark?: string | null
   status: number
   builtin: number
+  create_time?: string
+  create_name?: string | null
   update_time?: string
+  update_name?: string | null
   permissions?: string[]
   carrier_ids?: number[]
   carrier_all?: boolean
@@ -543,11 +546,11 @@ export function getRole(id: number): Promise<RoleRow> {
   return get(`/portal/roles/${id}`)
 }
 
-export function roleCatalog(roleKind?: string): Promise<{
+export function roleCatalog(): Promise<{
   modules: PermModule[]
   carriers: Array<{ id: number; carrier_name: string }>
 }> {
-  return get('/portal/roles/catalog', roleKind ? { role_kind: roleKind } : {})
+  return get('/portal/roles/catalog')
 }
 
 export function createRole(payload: Record<string, unknown>): Promise<{ id: number }> {

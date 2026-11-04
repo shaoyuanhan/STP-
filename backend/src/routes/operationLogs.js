@@ -7,7 +7,6 @@ const { requireAuth } = require('../services/security');
 const { loadAccess } = require('../services/access');
 
 const router = Router();
-const carrierRouter = Router();
 const retryingLogs = new Set();
 const retryableHttpStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const terminalRetryStatuses = new Set(['RETRY_SUCCESS', 'RETRY_EXISTING']);
@@ -23,8 +22,6 @@ function requireLogPermission(permission) {
 
 router.use(requireAuth(['ADMIN']));
 router.use(requireLogPermission('operationLogs:view'));
-carrierRouter.use(requireAuth(['CARRIER']));
-carrierRouter.use(requireLogPermission('portal.operationLogs:view'));
 
 function hasValue(value) {
   return value !== undefined && value !== null && String(value).trim() !== '';
@@ -388,7 +385,6 @@ function registerReadRoutes(target) {
 }
 
 registerReadRoutes(router);
-registerReadRoutes(carrierRouter);
 
 router.post('/:id/retry', requireAuth(['ADMIN']), wrap(async (req, res) => {
   const id = Number(req.params.id);
@@ -493,5 +489,4 @@ router.post('/:id/retry', requireAuth(['ADMIN']), wrap(async (req, res) => {
 }));
 
 module.exports = router;
-module.exports.carrierRouter = carrierRouter;
 module.exports.recordOperation = recordOperation;

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="430" viewBox="0 0 1240 430" fill="none" role="img" aria-label="电子签签署流程">
+  <style>
+    text { font-family: 'PingFang SC','Hiragino Sans GB','Microsoft YaHei',system-ui,-apple-system,sans-serif; }
+  </style>
+  <defs>
+    <filter id="cardShadow" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.07"/>
+    </filter>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0L8 4L0 8V0Z" fill="#CBD5E1"/>
+    </marker>
+  </defs>
+
+  <rect width="1240" height="430" fill="#FFFFFF"/>
+
+  <!-- ① 发起签署 -->
+  <rect x="81" y="64" width="118" height="26" rx="13" fill="#EFF6FF"/>
+  <text x="140" y="81" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1D4ED8">TMS → e签宝</text>
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="110" width="200" height="132" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  </g>
+  <circle cx="76" cy="140" r="15" fill="#2563EB"/>
+  <text x="76" y="145" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">1</text>
+  <text x="100" y="146" font-size="16.5" font-weight="700" fill="#0F172A">发起签署</text>
+  <text x="60" y="188" font-size="12.5" fill="#475569">上传合同、签署方与签署区</text>
+  <text x="60" y="210" font-size="12.5" fill="#475569">并携带 notifyUrl</text>
+  <rect x="60" y="262" width="50" height="22" rx="11" fill="#EFF6FF"/>
+  <text x="85" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#1D4ED8">同步</text>
+
+  <!-- ② 通知签署 -->
+  <rect x="321" y="64" width="118" height="26" rx="13" fill="#FFFBEB"/>
+  <text x="380" y="81" text-anchor="middle" font-size="11.5" font-weight="600" fill="#B45309">e签宝 → 企业</text>
+  <g filter="url(#cardShadow)">
+    <rect x="280" y="110" width="200" height="132" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  </g>
+  <circle cx="316" cy="140" r="15" fill="#D97706"/>
+  <text x="316" y="145" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">2</text>
+  <text x="340" y="146" font-size="16.5" font-weight="700" fill="#0F172A">通知签署</text>
+  <text x="300" y="188" font-size="12.5" fill="#475569">短信 / 邮件发送签署链接</text>
+  <text x="300" y="210" font-size="12.5" fill="#475569">企业无需对接系统</text>
+  <rect x="300" y="262" width="50" height="22" rx="11" fill="#FFFBEB"/>
+  <text x="325" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#B45309">异步</text>
+
+  <!-- ③ 企业签署 -->
+  <rect x="561" y="64" width="118" height="26" rx="13" fill="#FFFBEB"/>
+  <text x="620" y="81" text-anchor="middle" font-size="11.5" font-weight="600" fill="#B45309">企业 → e签宝</text>
+  <g filter="url(#cardShadow)">
+    <rect x="520" y="110" width="200" height="132" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  </g>
+  <circle cx="556" cy="140" r="15" fill="#D97706"/>
+  <text x="556" y="145" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">3</text>
+  <text x="580" y="146" font-size="16.5" font-weight="700" fill="#0F172A">企业签署</text>
+  <text x="540" y="188" font-size="12.5" fill="#475569">实名认证 + 意愿认证</text>
+  <text x="540" y="210" font-size="12.5" fill="#475569">加盖企业电子章</text>
+  <rect x="540" y="262" width="50" height="22" rx="11" fill="#FFFBEB"/>
+  <text x="565" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#B45309">异步</text>
+
+  <!-- ④ 状态回调 -->
+  <rect x="801" y="64" width="118" height="26" rx="13" fill="#F0FDFA"/>
+  <text x="860" y="81" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F766E">e签宝 → TMS</text>
+  <g filter="url(#cardShadow)">
+    <rect x="760" y="110" width="200" height="132" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  </g>
+  <circle cx="796" cy="140" r="15" fill="#0D9488"/>
+  <text x="796" y="145" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">4</text>
+  <text x="820" y="146" font-size="16.5" font-weight="700" fill="#0F172A">状态回调</text>
+  <text x="780" y="188" font-size="12.5" fill="#475569">事件推送至 notifyUrl</text>
+  <text x="780" y="210" font-size="12.5" fill="#475569">验签、幂等、更新状态</text>
+  <rect x="780" y="262" width="50" height="22" rx="11" fill="#FFFBEB"/>
+  <text x="805" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#B45309">异步</text>
+
+  <!-- ⑤ 下载归档 -->
+  <rect x="1041" y="64" width="118" height="26" rx="13" fill="#EFF6FF"/>
+  <text x="1100" y="81" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1D4ED8">TMS → e签宝</text>
+  <g filter="url(#cardShadow)">
+    <rect x="1000" y="110" width="200" height="132" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  </g>
+  <circle cx="1036" cy="140" r="15" fill="#2563EB"/>
+  <text x="1036" y="145" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">5</text>
+  <text x="1060" y="146" font-size="16.5" font-weight="700" fill="#0F172A">下载归档</text>
+  <text x="1020" y="188" font-size="12.5" fill="#475569">查询状态并下载文件</text>
+  <text x="1020" y="210" font-size="12.5" fill="#475569">PDF 与签署报告入库</text>
+  <rect x="1020" y="262" width="50" height="22" rx="11" fill="#EFF6FF"/>
+  <text x="1045" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#1D4ED8">同步</text>
+
+  <!-- 流程箭头 -->
+  <path d="M244 176H272" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M484 176H512" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M724 176H752" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M964 176H992" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- 关键点 -->
+  <rect x="40" y="318" width="1160" height="76" rx="14" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="70" y="346" font-size="13.5" font-weight="700" fill="#0F172A">关键点</text>
+  <text x="70" y="371" font-size="12.5" fill="#475569">TMS 只在 ① 发起 和 ⑤ 取件 时主动调用 e签宝；②③④ 发生在企业与 e签宝之间，TMS 只负责接收回调。</text>
+</svg>

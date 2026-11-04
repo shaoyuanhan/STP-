@@ -108,7 +108,6 @@ app.use('/api/app', require('./routes/cities'));
 app.use('/api/portal/auth', portalAuthRoutes);
 app.use('/api/portal/accounts', accountRoutes);
 app.use('/api/portal/roles', roleRoutes);
-app.use('/api/portal/carrier/logs', operationLogRoutes.carrierRouter);
 app.use('/api/portal/carrier', portalCarrierRoutes);
 app.use('/api/portal/driver', portalDriverRoutes);
 app.use('/api/portal', portalCommonRoutes);

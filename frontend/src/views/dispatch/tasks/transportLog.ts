@@ -143,24 +143,34 @@ export function logTitle(log: TransportLogInput): string {
 }
 
 /** 来源在前，操作人在后 */
-export function logMeta(log: TransportLogInput): string {
-  const parts: string[] = []
+export function logMeta(log: TransportLogInput, carrierName?: string | null): string {
   const source = clean(log.source)
-  if (source) parts.push(`来源：${SOURCE_LABELS[source] ?? source}`)
   const operator = clean(log.operator)
+  if (log.to_status === 'CARRIER_ACCEPTED') {
+    const carrier = operator && operator !== '系统管理员' && operator !== '承运商'
+      ? operator
+      : clean(carrierName)
+    if (carrier) return `来源：${carrier} · 操作人：${carrier}`
+  }
+  if (source === 'DRIVER') {
+    const carrier = clean(carrierName)
+    if (carrier) return `来源：${carrier} · 操作人：${carrier}`
+  }
+  const parts: string[] = []
+  if (source) parts.push(`来源：${SOURCE_LABELS[source] ?? source}`)
   if (operator) parts.push(`操作人：${operator}`)
   return parts.join(' · ')
 }
 
 /** 保持接口返回的时间先后（详情接口 create_time 升序），只去掉入站触发 */
-export function buildTransportLogs(logs: TransportLogInput[]): TransportLogEntry[] {
+export function buildTransportLogs(logs: TransportLogInput[], carrierName?: string | null): TransportLogEntry[] {
   const entries: TransportLogEntry[] = []
   logs.forEach((log, index) => {
     if (isInboundTriggerLog(log)) return
     entries.push({
       key: log.id != null ? String(log.id) : `log-${index}`,
       title: logTitle(log),
-      meta: logMeta(log),
+      meta: logMeta(log, carrierName),
       description: logDescription(log),
       photos: logPhotoUrls(log),
       timeRaw: log.create_time,

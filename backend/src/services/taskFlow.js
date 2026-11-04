@@ -67,7 +67,12 @@ async function saveFiles(conn, { task, bizType, photos, uploaderType, uploaderId
 }
 
 /** 承运商接单并指派司机 */
-async function assignDriver({ taskId, carrierId, carrierName, driverId, version, operator, operatorName }) {
+async function assignDriver({ taskId, carrierId, carrierName, driverId, planPickupDate, version, operator, operatorName }) {
+  const pickupDate = String(planPickupDate ?? '').trim();
+  const parsedPickupDate = new Date(`${pickupDate}T00:00:00`);
+  if (!pickupDate || Number.isNaN(parsedPickupDate.getTime()) || localDateStr(parsedPickupDate) !== pickupDate) {
+    throw errParam('请选择有效的计划提车日期');
+  }
   const result = await withTransaction(async (conn) => {
     const task = await lockTask(conn, taskId);
     assertVersion(task, version);
@@ -87,9 +92,9 @@ async function assignDriver({ taskId, carrierId, carrierName, driverId, version,
 
     await conn.query(
       `UPDATE shipping_task
-         SET status = 'CARRIER_ACCEPTED', driver_id = ?, version = version + 1, update_name = ?
+         SET status = 'CARRIER_ACCEPTED', driver_id = ?, plan_pickup_date = ?, version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
-      [driver.id, operatorName, task.id, task.version]
+      [driver.id, pickupDate, operatorName, task.id, task.version]
     );
     await conn.query(
       `INSERT INTO dispatch_record
@@ -103,7 +108,7 @@ async function assignDriver({ taskId, carrierId, carrierName, driverId, version,
     await writeStatusLog(conn, {
       taskId: task.id, taskNo: task.task_no,
       fromStatus: 'DISPATCHED', toStatus: 'CARRIER_ACCEPTED',
-      source: 'CARRIER', operator: operatorName,
+      source: 'CARRIER', operator: carrierName,
       remark: `承运商确认接单，指派司机：${driver.driver_name}（${driver.phone}）`,
     });
 

@@ -27,14 +27,10 @@ const session = useSessionStore()
 const tableRef = ref<PageTableHandle | null>(null)
 const filters = reactive({
   role_name: '',
-  role_code: '',
-  role_kind: null as string | null,
   status: null as number | null,
 })
 const applied = ref({
   role_name: '',
-  role_code: '',
-  role_kind: null as string | null,
   status: null as number | null,
   _t: 0,
 })
@@ -42,29 +38,29 @@ const show = ref(false)
 const saving = ref(false)
 const formRef = ref<FormInst | null>(null)
 const editingId = ref<number | null>(null)
+const editingOriginalName = ref('')
 const form = reactive({
-  role_code: '',
   role_name: '',
-  role_kind: 'PLATFORM' as 'SUPER' | 'PLATFORM' | 'CARRIER' | 'DRIVER',
   remark: '',
   status: 1,
 })
 const rules: FormRules = {
-  role_name: { required: true, message: '请填写角色名称', trigger: 'blur' },
+  role_name: [
+    { required: true, message: '请填写角色名称', trigger: 'blur' },
+    {
+      validator: async (_rule, value: string) => {
+        const roleName = String(value ?? '').trim()
+        if (!roleName || (editingId.value && roleName === editingOriginalName.value)) return
+        const result = await listRoles({ page: 1, size: 100, role_name: roleName })
+        const duplicated = result.list.some((role) =>
+          role.role_name.trim() === roleName && role.id !== editingId.value,
+        )
+        if (duplicated) throw new Error('角色名称已存在，请更换')
+      },
+      trigger: 'blur',
+    },
+  ],
 }
-const kindOptions = [
-  { label: '超级管理员', value: 'SUPER' },
-  { label: '平台后台', value: 'PLATFORM' },
-  { label: '承运商后台', value: 'CARRIER' },
-  { label: '司机小程序', value: 'DRIVER' },
-]
-const kindText: Record<string, string> = {
-  SUPER: '超级管理员',
-  PLATFORM: '平台后台',
-  CARRIER: '承运商后台',
-  DRIVER: '司机小程序',
-}
-
 const permOpen = ref(false)
 const permRole = ref<RoleRow | null>(null)
 const modules = ref<PermModule[]>([])
@@ -160,8 +156,6 @@ function checkAll(on: boolean) {
 function search() {
   applied.value = {
     role_name: filters.role_name.trim(),
-    role_code: filters.role_code.trim(),
-    role_kind: filters.role_kind,
     status: filters.status,
     _t: Date.now(),
   }
@@ -169,17 +163,14 @@ function search() {
 
 function reset() {
   filters.role_name = ''
-  filters.role_code = ''
-  filters.role_kind = null
   filters.status = null
   search()
 }
 
 function openCreate() {
   editingId.value = null
-  form.role_code = ''
+  editingOriginalName.value = ''
   form.role_name = ''
-  form.role_kind = 'PLATFORM'
   form.remark = ''
   form.status = 1
   show.value = true
@@ -187,9 +178,8 @@ function openCreate() {
 
 function openEdit(row: RoleRow) {
   editingId.value = row.id
-  form.role_code = row.role_code
+  editingOriginalName.value = row.role_name
   form.role_name = row.role_name
-  form.role_kind = row.role_kind
   form.remark = row.remark || ''
   form.status = Number(row.status) === 1 ? 1 : 0
   show.value = true
@@ -205,7 +195,6 @@ async function save() {
   try {
     const payload = {
       role_name: form.role_name.trim(),
-      role_kind: form.role_kind,
       remark: form.remark.trim(),
       status: form.status,
     }
@@ -226,7 +215,7 @@ async function openDetail(row: RoleRow) {
   detailOpen.value = true
   detailLoading.value = true
   try {
-    const [catalog, detail] = await Promise.all([roleCatalog(row.role_kind), getRole(row.id)])
+    const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
     detailModules.value = catalog.modules
     detailCarriers.value = catalog.carriers
     detailRole.value = detail
@@ -262,7 +251,6 @@ async function confirmStatusChange() {
   try {
     await updateRole(row.id, {
       role_name: row.role_name,
-      role_kind: row.role_kind,
       remark: row.remark || '',
       status: next,
     })
@@ -280,7 +268,7 @@ async function openPerm(row: RoleRow) {
   permRole.value = row
   permOpen.value = true
   try {
-    const [catalog, detail] = await Promise.all([roleCatalog(row.role_kind), getRole(row.id)])
+    const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
     modules.value = catalog.modules
     const allowedCodes = new Set(catalog.modules.flatMap((module) => module.actions.map((action) => action.code)))
     checked.value = (detail.permissions || []).filter((code) => allowedCodes.has(code))
@@ -316,7 +304,7 @@ async function openDataPerm(row: RoleRow) {
   dataRole.value = row
   dataOpen.value = true
   try {
-    const [catalog, detail] = await Promise.all([roleCatalog(row.role_kind), getRole(row.id)])
+    const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
     carrierOptions.value = catalog.carriers.map((item) => ({ label: item.carrier_name, value: item.id }))
     carrierAll.value = Boolean(detail.carrier_all)
     carrierIds.value = detail.carrier_ids || []
@@ -355,21 +343,16 @@ function handleMoreAction(key: string | number, row: RoleRow) {
 
 const columns: DataTableColumns<RoleRow> = [
   { title: '角色名称', key: 'role_name', width: 160, ellipsis: { tooltip: true } },
-  {
-    title: '编码',
-    key: 'role_code',
-    width: 180,
-    ellipsis: { tooltip: true },
-    render: (row) => h('span', { class: 'roles-code' }, row.role_code),
-  },
-  { title: '类型', key: 'role_kind', width: 120, render: (row) => kindText[row.role_kind] || row.role_kind },
-  { title: '说明', key: 'remark', minWidth: 220, ellipsis: { tooltip: true }, render: (row) => row.remark || '-' },
+  { title: '说明', key: 'remark', minWidth: 200, ellipsis: { tooltip: true }, render: (row) => row.remark || '-' },
   {
     title: '状态',
     key: 'status',
     width: 100,
     render: (row) => h(StatusTag, { type: 'enable', value: row.status }),
   },
+  { title: '创建人', key: 'create_name', width: 120, render: (row) => row.create_name || '-' },
+  { title: '创建时间', key: 'create_time', width: 180, render: (row) => (row.create_time ? datetime(row.create_time) : '-') },
+  { title: '更新人', key: 'update_name', width: 120, render: (row) => row.update_name || '-' },
   { title: '更新时间', key: 'update_time', width: 180, render: (row) => (row.update_time ? datetime(row.update_time) : '-') },
   {
     title: '操作',
@@ -405,8 +388,6 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
     page,
     size: pageSize,
     role_name: applied.value.role_name || undefined,
-    role_code: applied.value.role_code || undefined,
-    role_kind: applied.value.role_kind || undefined,
     status: applied.value.status,
   })
 }
@@ -419,12 +400,6 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
       <QueryBar>
         <QueryField label="角色名称">
           <n-input v-model:value="filters.role_name" clearable placeholder="请输入角色名称" @keydown.enter="search" />
-        </QueryField>
-        <QueryField label="角色编码">
-          <n-input v-model:value="filters.role_code" clearable placeholder="如 CARRIER003" @keydown.enter="search" />
-        </QueryField>
-        <QueryField label="类型">
-          <n-select v-model:value="filters.role_kind" placeholder="请选择类型" clearable :options="kindOptions" />
         </QueryField>
         <QueryField label="状态">
           <n-select
@@ -449,7 +424,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
         </span>
         <n-button type="primary" @click="openCreate">新增角色</n-button>
       </div>
-      <PageTable ref="tableRef" :columns="columns" :remote="remote" :query="applied" :scroll-x="1150" />
+      <PageTable ref="tableRef" :columns="columns" :remote="remote" :query="applied" :scroll-x="1380" />
     </n-card>
 
     <n-drawer v-model:show="detailOpen" :width="'min(760px, 94vw)'" placement="right">
@@ -458,13 +433,16 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
           <template v-if="detailRole">
             <DetailSection title="角色信息" :column="2">
               <n-descriptions-item label="角色名称">{{ detailRole.role_name }}</n-descriptions-item>
-              <n-descriptions-item label="角色编码">{{ detailRole.role_code }}</n-descriptions-item>
-              <n-descriptions-item label="类型">{{ kindText[detailRole.role_kind] }}</n-descriptions-item>
               <n-descriptions-item label="状态">
                 <StatusTag type="enable" :value="detailRole.status" />
               </n-descriptions-item>
               <n-descriptions-item label="说明" :span="2">{{ detailRole.remark || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="更新时间" :span="2">
+              <n-descriptions-item label="创建人">{{ detailRole.create_name || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="创建时间">
+                {{ detailRole.create_time ? datetime(detailRole.create_time) : '-' }}
+              </n-descriptions-item>
+              <n-descriptions-item label="更新人">{{ detailRole.update_name || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="更新时间">
                 {{ detailRole.update_time ? datetime(detailRole.update_time) : '-' }}
               </n-descriptions-item>
             </DetailSection>
@@ -491,16 +469,6 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
         <n-form-item label="角色名称" path="role_name">
           <n-input v-model:value="form.role_name" />
         </n-form-item>
-        <n-form-item label="角色编码">
-          <n-input
-            :value="editingId ? form.role_code : ''"
-            disabled
-            placeholder="保存后按类型自动生成，如 CARRIER003"
-          />
-        </n-form-item>
-        <n-form-item label="类型">
-          <n-select v-model:value="form.role_kind" :options="kindOptions" :disabled="Boolean(editingId)" />
-        </n-form-item>
         <n-form-item label="说明">
           <n-input v-model:value="form.remark" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
         </n-form-item>
@@ -513,20 +481,23 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
       </template>
     </n-modal>
 
-    <n-drawer v-model:show="permOpen" :width="640" placement="right">
-      <n-drawer-content closable>
-        <template #header>
-          <div class="perm-head">
-            <span class="perm-head__title">功能权限</span>
-            <template v-if="permRole">
-              <n-divider vertical />
-              <span class="perm-head__role">{{ permRole.role_name }}</span>
-              <n-tag size="small" :bordered="false" type="info">{{ kindText[permRole.role_kind] }}</n-tag>
-            </template>
-          </div>
-        </template>
+    <n-modal
+      v-model:show="permOpen"
+      preset="card"
+      style="width: min(760px, 94vw)"
+      :mask-closable="!permSaving"
+    >
+      <template #header>
+        <div class="perm-head">
+          <span class="perm-head__title">功能权限</span>
+          <template v-if="permRole">
+            <n-divider vertical />
+            <span class="perm-head__role">{{ permRole.role_name }}</span>
+          </template>
+        </div>
+      </template>
 
-        <div class="perm-panel">
+      <div class="perm-panel">
           <div class="perm-panel__bar">
             <span class="perm-panel__summary">
               已选 <b>{{ checked.length }}</b> / {{ totalActions }} 项
@@ -552,34 +523,36 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
           />
         </div>
 
-        <template #footer>
-          <div class="perm-footer">
-            <span class="perm-footer__count">
-              已选 <b>{{ checked.length }}</b> 项功能权限
-            </span>
-            <n-space :size="8">
-              <n-button @click="permOpen = false">取消</n-button>
-              <n-button type="primary" :loading="permSaving" @click="savePerm">保存功能权限</n-button>
-            </n-space>
-          </div>
-        </template>
-      </n-drawer-content>
-    </n-drawer>
+      <template #footer>
+        <div class="perm-footer">
+          <span class="perm-footer__count">
+            已选 <b>{{ checked.length }}</b> 项功能权限
+          </span>
+          <n-space :size="8">
+            <n-button @click="permOpen = false">取消</n-button>
+            <n-button type="primary" :loading="permSaving" @click="savePerm">保存功能权限</n-button>
+          </n-space>
+        </div>
+      </template>
+    </n-modal>
 
-    <n-drawer v-model:show="dataOpen" :width="560" placement="right">
-      <n-drawer-content closable>
-        <template #header>
-          <div class="perm-head">
-            <span class="perm-head__title">数据权限</span>
-            <template v-if="dataRole">
-              <n-divider vertical />
-              <span class="perm-head__role">{{ dataRole.role_name }}</span>
-              <n-tag size="small" :bordered="false" type="info">{{ kindText[dataRole.role_kind] }}</n-tag>
-            </template>
-          </div>
-        </template>
+    <n-modal
+      v-model:show="dataOpen"
+      preset="card"
+      style="width: min(600px, 94vw)"
+      :mask-closable="!dataSaving"
+    >
+      <template #header>
+        <div class="perm-head">
+          <span class="perm-head__title">数据权限</span>
+          <template v-if="dataRole">
+            <n-divider vertical />
+            <span class="perm-head__role">{{ dataRole.role_name }}</span>
+          </template>
+        </div>
+      </template>
 
-        <div class="perm-section">
+      <div class="perm-section">
           <div class="perm-section__head">
             <span class="perm-section__title">可见数据范围</span>
             <span class="perm-section__hint">控制该角色可见的承运商运单范围</span>
@@ -587,7 +560,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
           <div class="perm-row">
             <div class="perm-row__label">承运商运单</div>
             <div class="perm-row__body">
-              <n-radio-group v-model:value="carrierAll" :disabled="dataRole?.role_kind !== 'PLATFORM' && dataRole?.role_kind !== 'SUPER'">
+              <n-radio-group v-model:value="carrierAll">
                 <n-radio :value="true">全部承运商</n-radio>
                 <n-radio :value="false">指定承运商</n-radio>
               </n-radio-group>
@@ -600,27 +573,20 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
                 placeholder="选择可查看运单的承运商"
                 class="perm-row__select"
               />
-              <p v-if="dataRole?.role_kind === 'CARRIER'" class="perm-row__hint">
-                承运商账号实际只能看到自己所属承运商，与这里的范围取交集。
-              </p>
-              <p v-if="dataRole?.role_kind === 'DRIVER'" class="perm-row__hint">
-                司机只在小程序查看分配给自己的任务，不按承运商列表展开。
-              </p>
             </div>
           </div>
         </div>
 
-        <template #footer>
-          <div class="perm-footer">
-            <span class="perm-footer__count">仅更新数据权限，不影响功能权限</span>
-            <n-space :size="8">
-              <n-button @click="dataOpen = false">取消</n-button>
-              <n-button type="primary" :loading="dataSaving" @click="saveDataPerm">保存数据权限</n-button>
-            </n-space>
-          </div>
-        </template>
-      </n-drawer-content>
-    </n-drawer>
+      <template #footer>
+        <div class="perm-footer">
+          <span class="perm-footer__count">仅更新数据权限，不影响功能权限</span>
+          <n-space :size="8">
+            <n-button @click="dataOpen = false">取消</n-button>
+            <n-button type="primary" :loading="dataSaving" @click="saveDataPerm">保存数据权限</n-button>
+          </n-space>
+        </div>
+      </template>
+    </n-modal>
 
     <ConfirmAction
       v-model:show="statusOpen"
@@ -637,10 +603,6 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
 
 <style scoped>
 /* 表格 render 函数内的元素不带本组件 scoped 属性，用 :deep() 保证命中 */
-:deep(.roles-code) {
-  font-family: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, 'Courier New', monospace;
-  font-variant-numeric: tabular-nums;
-}
 :deep(.roles-status) {
   white-space: nowrap;
 }
@@ -650,7 +612,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
 :deep(.roles-status--off) {
   color: #999999;
 }
-/* ---- 配置权限抽屉 ---- */
+/* ---- 配置权限弹窗 ---- */
 .perm-head {
   display: flex;
   align-items: center;

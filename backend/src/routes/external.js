@@ -179,8 +179,11 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
       throw errParam(`第 ${index + 1} 台车的发运地点 shipLocation 必填（或顶层 shipLocation 统一提供）`);
     }
   });
-  // CRM 仍可随申请下发计划提车日期；未下发时由承运商接单补齐
-  const planPickupDate = b.planPickupDate ? parseDateOnly(b.planPickupDate, '计划提车日期 planPickupDate') : null;
+  // CRM 下发客户预计提车时间；兼容旧报文中的 planPickupDate，计划提车日期仅由承运商接单返回
+  const customerExpectedPickupTime = parseDateTime(
+    b.customerExpectedPickupTime ?? b.planPickupDate,
+    '客户预计提车时间 customerExpectedPickupTime'
+  );
 
   const startLongitude = optionalCoordinate(b.startLongitude, '起点经度 startLongitude', -180, 180);
   const startLatitude = optionalCoordinate(b.startLatitude, '起点纬度 startLatitude', -90, 90);
@@ -240,7 +243,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
           `INSERT INTO shipping_task
             (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
              receiver_name, receiver_phone, factory, storage_location, ship_method, ship_location,
-             start_longitude, start_latitude, end_longitude, end_latitude, plan_pickup_date,
+             start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
              plan_freight, mileage, status, remark, create_name, update_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
           [taskNo, applyNo, vehicle.orderNo, cutStr(customerName, 128),
@@ -251,7 +254,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
             cutStr(deliveryAddress, 255), receiverName, receiverPhone,
             cutStr(factory, 128), cutStr(storageLocation, 128),
             cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车', shipLocation,
-            startLongitude, startLatitude, endLongitude, endLatitude, planPickupDate,
+            startLongitude, startLatitude, endLongitude, endLatitude, customerExpectedPickupTime,
             planFreight, vehicleMileages[index], cutStr(String(b.remark ?? '').trim(), 500) || null]
         );
         const taskId = inserted.insertId;

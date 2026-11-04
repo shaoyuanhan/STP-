@@ -22,15 +22,3 @@ export function listOperationOperators(): Promise<OperationLogOperator[]> {
 export function retryOperationLog(id: number): Promise<OperationRetryResult> {
   return post<OperationRetryResult>(`/operationLog/${id}/retry`, {})
 }
-
-export function listCarrierOperationLogs(query: OperationLogQuery = {}): Promise<PageResult<OperationLog>> {
-  return get<PageResult<OperationLog>>('/portal/carrier/logs', query as Record<string, unknown>)
-}
-
-export function getCarrierOperationLog(id: number): Promise<OperationLog> {
-  return get<OperationLog>(`/portal/carrier/logs/${id}`)
-}
-
-export function listCarrierOperationOperators(): Promise<OperationLogOperator[]> {
-  return get<OperationLogOperator[]>('/portal/carrier/logs/operators')
-}

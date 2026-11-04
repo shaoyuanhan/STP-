@@ -125,10 +125,6 @@ const MODULES = [
     actions: [{ code: 'portal.messages:view', name: '查看' }],
   },
   {
-    code: 'portal-operation-logs', name: '操作日志', kind: 'CARRIER',
-    actions: [{ code: 'portal.operationLogs:view', name: '查看' }],
-  },
-  {
     code: 'mini-tasks', name: '我的任务', kind: 'DRIVER',
     actions: [
       { code: 'mini.tasks:view', name: '查看' },
@@ -175,12 +171,22 @@ async function ensureAccess() {
     remark VARCHAR(255) DEFAULT NULL,
     status TINYINT NOT NULL DEFAULT 1,
     builtin TINYINT NOT NULL DEFAULT 0,
+    create_name VARCHAR(64) DEFAULT NULL COMMENT '创建人',
+    update_name VARCHAR(64) DEFAULT NULL COMMENT '更新人',
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     deleted TINYINT NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     UNIQUE KEY uk_role_code (role_code)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色'`);
+
+  if (!(await columnExists('sys_role', 'create_name'))) {
+    await query("ALTER TABLE sys_role ADD COLUMN create_name VARCHAR(64) DEFAULT NULL COMMENT '创建人' AFTER builtin");
+  }
+  if (!(await columnExists('sys_role', 'update_name'))) {
+    await query("ALTER TABLE sys_role ADD COLUMN update_name VARCHAR(64) DEFAULT NULL COMMENT '更新人' AFTER create_name");
+  }
+  await query("UPDATE sys_role SET create_name = '系统初始化' WHERE create_name IS NULL");
 
   await query(`CREATE TABLE IF NOT EXISTS sys_role_perm (
     role_id BIGINT UNSIGNED NOT NULL,
@@ -233,8 +239,8 @@ async function ensureAccess() {
     let id = rows[0]?.id;
     if (!id) {
       const ins = await query(
-        `INSERT INTO sys_role (role_code, role_name, role_kind, remark, status, builtin)
-         VALUES (?, ?, ?, ?, 1, 1)`,
+        `INSERT INTO sys_role (role_code, role_name, role_kind, remark, status, builtin, create_name, update_name)
+         VALUES (?, ?, ?, ?, 1, 1, '系统初始化', '系统初始化')`,
         [role.code, role.name, role.kind, role.remark]
       );
       id = ins.insertId;
@@ -263,14 +269,7 @@ async function ensureAccess() {
     }
   }
 
-  await query(`INSERT IGNORE INTO sys_role_perm (role_id, perm_code)
-    SELECT rp.role_id, 'portal.operationLogs:view'
-    FROM sys_role_perm rp
-    JOIN sys_role r ON r.id = rp.role_id AND r.deleted = 0
-    WHERE rp.perm_code = 'operationLogs:view' AND r.role_kind = 'CARRIER'`);
-  await query(`DELETE rp FROM sys_role_perm rp
-    JOIN sys_role r ON r.id = rp.role_id AND r.deleted = 0
-    WHERE rp.perm_code = 'operationLogs:view' AND r.role_kind = 'CARRIER'`);
+  await query("DELETE FROM sys_role_perm WHERE perm_code = 'portal.operationLogs:view'");
 
   const typeToCode = {
     ADMIN: 'PLATFORM001',

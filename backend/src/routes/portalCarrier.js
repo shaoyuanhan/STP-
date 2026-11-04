@@ -192,6 +192,7 @@ router.post('/tasks/:id/assign', wrap(async (req, res) => {
     carrierId,
     carrierName: carrierRows[0].carrier_name,
     driverId,
+    planPickupDate: req.body.plan_pickup_date,
     version: req.body.version,
     operator: req.auth.name,
     operatorName: req.auth.name,

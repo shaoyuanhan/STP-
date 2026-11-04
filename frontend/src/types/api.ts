@@ -461,6 +461,7 @@ export interface ShippingTaskListItem extends AuditFields {
   plan_freight?: MoneyValue
   /** 里程 km（CRM 发运申请下发，到达回传可覆盖） */
   mileage?: number | string | null
+  customer_expected_pickup_time?: string | null
   plan_pickup_date?: string | null
   estimated_arrive_time?: string | null
   outbound_date?: string | null
@@ -844,6 +845,8 @@ export interface ReceiveTaskPayload {
   factory?: string
   storageLocation?: string
   shipMethod?: string
+  customerExpectedPickupTime?: string
+  /** 旧版兼容字段：按客户预计提车时间保存 */
   planPickupDate?: string
   remark?: string
 }

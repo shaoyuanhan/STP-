@@ -2,16 +2,14 @@
 /**
  * 任务详情抽屉（契约 5.4 / PRD 3.③⑦）
  *
- * 分区：基础信息（含 CRM 备注）/ 物料明细（一车一单单车明细 + 仓库库位 + 运费）/
+ * 分区：基础信息（含 CRM 备注）/ 物料明细（一车一单单车明细 + 运费）/
  *       发运信息（未回传节点显示「待回传」灰字）/ 承运信息（派单备注 + 取消记录）/
  *       运输日志轴（status_log）
  *
- * 说明：基础信息/发运信息/承运信息用公共 DetailSection；
- *       车辆信息含表格，运输日志轴单独组件，
- *       采用与 DetailSection 一致的分区头样式承载（NDescriptions 插槽仅接受 NDescriptionsItem）。
+ * 说明：基础信息/物料明细/发运信息/承运信息用公共 DetailSection；
+ *       运输日志轴单独组件，采用与 DetailSection 一致的分区头样式承载。
  */
-import { computed, h, ref, watch } from 'vue'
-import type { DataTableColumns } from 'naive-ui'
+import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import DetailSection from '@/components/DetailSection.vue'
 import MoneyText from '@/components/MoneyText.vue'
@@ -111,55 +109,6 @@ const cancelRecords = computed<string[]>(() => {
   return list
 })
 
-// ---------------- 物料明细表 ----------------
-const vehicleColumns: DataTableColumns<ShippingTaskVehicle> = [
-  {
-    title: 'VIN',
-    key: 'vin',
-    width: 190,
-    ellipsis: { tooltip: true },
-    render: (row) => row.vin || '-',
-  },
-  { title: '车型', key: 'vehicle_model', width: 110, render: (row) => row.vehicle_model || '-' },
-  {
-    title: '发动机配置',
-    key: 'engine_config',
-    width: 110,
-    render: (row) => row.engine_config || '-',
-  },
-  {
-    title: '驾驶室类型',
-    key: 'cabin_type',
-    width: 110,
-    render: (row) => row.cabin_type || '-',
-  },
-  { title: '订单号', key: 'order_no', width: 130, render: (row) => row.order_no || '-' },
-  { title: '报单号', key: 'report_no', width: 130, render: (row) => row.report_no || '-' },
-  {
-    title: '发运地点',
-    key: 'ship_location',
-    width: 130,
-    render: (row) => row.ship_location || '-',
-  },
-  {
-    title: '计划运费',
-    key: 'plan_freight',
-    width: 100,
-    align: 'right',
-    render: (row) => h(MoneyText, { value: row.plan_freight, prefix: '¥' }),
-  },
-  {
-    title: '实际运费',
-    key: 'actual_freight',
-    width: 110,
-    align: 'right',
-    render: (row) =>
-      row.actual_freight !== null && row.actual_freight !== undefined && row.actual_freight !== ''
-        ? h(MoneyText, { value: row.actual_freight, prefix: '¥' })
-        : h('span', { style: 'color:#999999' }, '到达后回填'),
-  },
-]
-
 </script>
 
 <template>
@@ -209,23 +158,41 @@ const vehicleColumns: DataTableColumns<ShippingTaskVehicle> = [
             </n-descriptions-item>
           </DetailSection>
 
-          <!-- 物料明细：仓库/库位与运费已并入发运信息，此处只保留多物料清单 -->
-          <div class="drawer-section__table">
-            <div class="stp-section-title">物料明细</div>
-            <n-data-table
-              :columns="vehicleColumns"
-              :data="vehicles"
-              :row-key="(row: ShippingTaskVehicle) => row.id ?? row.vin"
-              size="small"
-              :bordered="true"
-              :scroll-x="1120"
-            />
-          </div>
+          <!-- 物料明细 -->
+          <DetailSection
+            v-for="(vehicle, index) in vehicles"
+            :key="vehicle.id ?? vehicle.vin"
+            :title="vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细'"
+          >
+            <n-descriptions-item label="VIN">{{ vehicle.vin || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="车型">{{ vehicle.vehicle_model || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="发运地点">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="计划运费">
+              <MoneyText :value="vehicle.plan_freight" prefix="¥" />
+            </n-descriptions-item>
+            <n-descriptions-item label="实际运费">
+              <MoneyText
+                v-if="vehicle.actual_freight !== null && vehicle.actual_freight !== undefined && vehicle.actual_freight !== ''"
+                :value="vehicle.actual_freight"
+                prefix="¥"
+              />
+              <span v-else class="muted">到达后回填</span>
+            </n-descriptions-item>
+          </DetailSection>
+          <DetailSection v-if="!vehicles.length" title="物料明细">
+            <n-descriptions-item label="物料信息" :span="3">
+              <span class="muted">暂无物料明细</span>
+            </n-descriptions-item>
+          </DetailSection>
 
           <!-- 发运信息：未回传节点显示「待回传」灰字 -->
           <DetailSection title="发运信息">
-            <n-descriptions-item label="出库仓库">{{ task.factory || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="出库储位">{{ task.storage_location || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="存放地点">{{ task.storage_location || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
             <n-descriptions-item label="交付地区">{{ task.delivery_area || '-' }}</n-descriptions-item>
             <n-descriptions-item label="接车联系人">{{ task.receiver_name || '-' }}</n-descriptions-item>
@@ -234,6 +201,10 @@ const vehicleColumns: DataTableColumns<ShippingTaskVehicle> = [
             </n-descriptions-item>
             <n-descriptions-item label="交付地址" :span="3">
               {{ task.delivery_address || '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="客户预计提车时间">
+              <span v-if="task.customer_expected_pickup_time">{{ datetime(task.customer_expected_pickup_time) }}</span>
+              <span v-else class="muted">CRM 未下发</span>
             </n-descriptions-item>
             <n-descriptions-item label="计划提车日期">
               <span v-if="task.plan_pickup_date">{{ dateOnly(task.plan_pickup_date) }}</span>
@@ -299,7 +270,7 @@ const vehicleColumns: DataTableColumns<ShippingTaskVehicle> = [
             </n-descriptions-item>
           </DetailSection>
 
-          <TransportLogAxis :logs="statusLogs" />
+          <TransportLogAxis :logs="statusLogs" :carrier-name="task?.carrier_name" />
 
         </div>
       </n-spin>
@@ -330,11 +301,6 @@ const vehicleColumns: DataTableColumns<ShippingTaskVehicle> = [
 .pre-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.drawer-section__table {
-  min-width: 0;
-  margin: -8px 0 20px;
 }
 
 .cancel-records {

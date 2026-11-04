@@ -223,11 +223,26 @@ const tested = buildTransportLogs([
     remark: '出库完成，车辆已进入在途运输',
     create_time: '2026-10-23 14:21:04',
   },
-])
+], '顺丰整车物流')
 assert(tested.length === 5, `FY202610230002 应去掉 CRM 入站，实际 ${tested.length} 条`)
 assert(tested.map((item) => item.title).join(' / ') === '已派单 / 承运商已接单 / 已提车 / 已出库 / 在途', tested.map((item) => item.title).join(' / '))
 assert(tested[0].meta === '来源：STP · 操作人：系统管理员' && tested[0].description === '派单至：顺丰整车物流', '派单行顺序或描述不对')
-assert(tested[2].meta === '来源：司机 · 操作人：吴春雷', `司机来源应显示为司机，实际 ${tested[2].meta}`)
+assert(tested[1].meta === '来源：顺丰整车物流 · 操作人：顺丰整车物流', `接单来源与操作人应为实际承运商，实际 ${tested[1].meta}`)
+assert(tested[2].meta === '来源：顺丰整车物流 · 操作人：顺丰整车物流', `司机节点应显示所属承运商，实际 ${tested[2].meta}`)
 assert(tested.every((item) => item.meta.startsWith('来源：') && !item.description.includes('操作人：')), '来源在前，描述不含操作人行')
+
+const driverEntries = buildTransportLogs(['PICKED', 'ARRIVED', 'FINISHED'].map((status, index) => ({
+  id: 20 + index,
+  from_status: status,
+  to_status: status,
+  source: 'DRIVER',
+  operator: '吴春雷',
+  remark: '司机操作描述',
+})), '顺丰整车物流')
+assert(
+  driverEntries.every((item) => item.meta === '来源：顺丰整车物流 · 操作人：顺丰整车物流'),
+  '提车、到达、完结的来源与操作人都应显示所属承运商',
+)
+assert(driverEntries.every((item) => item.description === '司机操作描述'), '司机操作描述应保留')
 
 console.log(`transport log axis checks passed (${entries.length} entries)`)

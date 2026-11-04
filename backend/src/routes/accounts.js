@@ -4,7 +4,7 @@
  * 账号只负责登录身份，功能权限和数据权限在角色上配置。
  */
 const { Router } = require('express');
-const { query } = require('../db');
+const { query, withTransaction } = require('../db');
 const { wrap, ok, pageOf, pageData, errParam, errBiz, errNotFound } = require('../helpers');
 const { requireAuth, hashPassword, normalizePhone } = require('../services/security');
 const { accountTypeOf, loadAccess } = require('../services/access');
@@ -15,15 +15,6 @@ router.use(requireAuth(['ADMIN']));
 async function assertAccountPerm(req, code) {
   const access = await loadAccess(req.auth.sub);
   if (!access.permissions.includes(code)) throw errBiz('当前角色没有该操作权限');
-}
-
-function cleanUsername(value) {
-  const name = String(value ?? '').trim();
-  if (!name) return null;
-  if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,32}$/.test(name)) {
-    throw errParam('登录账号为 2-32 位字母、数字或中文');
-  }
-  return name;
 }
 
 async function loadRole(roleId) {
@@ -100,13 +91,8 @@ router.post('/', wrap(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
   const password = String(req.body.password ?? '');
   if (password.length < 6) throw errParam('密码至少 6 位');
-  const username = cleanUsername(req.body.username);
   const refs = await assertRefs(role, req.body.carrier_id, req.body.driver_id);
 
-  if (username) {
-    const dup = await query('SELECT id FROM sys_account WHERE username = ? AND deleted = 0', [username]);
-    if (dup.length) throw errBiz('登录账号已存在');
-  }
   const phoneDup = await query(
     'SELECT id FROM sys_account WHERE account_type = ? AND phone = ? AND deleted = 0',
     [accountType, phone]
@@ -120,17 +106,23 @@ router.post('/', wrap(async (req, res) => {
     if (bound.length) throw errBiz('该司机已有登录账号');
   }
 
-  const result = await query(
-    `INSERT INTO sys_account
-      (account_type, username, phone, password_hash, display_name, carrier_id, driver_id, role, role_id, status, create_name, update_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-    [
-      accountType, username, phone, hashPassword(password), displayName,
-      refs.carrierId, refs.driverId, role.role_code, role.id,
-      req.auth.name || '平台管理员', req.auth.name || '平台管理员',
-    ]
-  );
-  ok(res, { id: result.insertId }, '账号已创建');
+  const created = await withTransaction(async (conn) => {
+    const [result] = await conn.query(
+      `INSERT INTO sys_account
+        (account_type, phone, password_hash, display_name, carrier_id, driver_id, role, role_id, status, create_name, update_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [
+        accountType, phone, hashPassword(password), displayName,
+        refs.carrierId, refs.driverId, role.role_code, role.id,
+        req.auth.name || '平台管理员', req.auth.name || '平台管理员',
+      ]
+    );
+    const id = result.insertId;
+    const username = `U-${String(id).padStart(8, '0')}`;
+    await conn.query('UPDATE sys_account SET username = ? WHERE id = ?', [username, id]);
+    return { id, username };
+  });
+  ok(res, created, '账号已创建');
 }));
 
 router.put('/:id', wrap(async (req, res) => {
@@ -147,16 +139,12 @@ router.put('/:id', wrap(async (req, res) => {
   const displayName = String(req.body.display_name ?? current.display_name).trim();
   if (!displayName) throw errParam('请填写姓名');
   const phone = normalizePhone(req.body.phone ?? current.phone);
-  const username = req.body.username === undefined ? current.username : cleanUsername(req.body.username);
+  const username = current.username;
   const status = req.body.status === undefined ? Number(current.status) : (Number(req.body.status) === 1 ? 1 : 0);
   const refs = await assertRefs(role, req.body.carrier_id ?? current.carrier_id, req.body.driver_id ?? current.driver_id);
 
   if (Number(req.auth.sub) === id && (!['SUPER', 'PLATFORM'].includes(role.role_kind) || status !== 1)) {
     throw errBiz('不能取消自己的管理员权限');
-  }
-  if (username) {
-    const dup = await query('SELECT id FROM sys_account WHERE username = ? AND deleted = 0 AND id <> ?', [username, id]);
-    if (dup.length) throw errBiz('登录账号已存在');
   }
   const phoneDup = await query(
     'SELECT id FROM sys_account WHERE account_type = ? AND phone = ? AND deleted = 0 AND id <> ?',

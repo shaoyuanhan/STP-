@@ -11,11 +11,12 @@ import { buildTransportLogs } from './transportLog'
 
 const props = defineProps<{
   logs: TaskStatusLog[]
+  carrierName?: string | null
 }>()
 
 const collapsed = ref(false)
 
-const entries = computed(() => buildTransportLogs(props.logs))
+const entries = computed(() => buildTransportLogs(props.logs, props.carrierName))
 </script>
 
 <template>

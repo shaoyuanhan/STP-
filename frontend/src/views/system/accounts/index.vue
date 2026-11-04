@@ -26,12 +26,6 @@ interface PageTableHandle {
 }
 
 const message = useMessage()
-const KIND_TEXT: Record<string, string> = {
-  SUPER: '超级管理员',
-  PLATFORM: '平台后台',
-  CARRIER: '承运商后台',
-  DRIVER: '司机小程序',
-}
 const tableRef = ref<PageTableHandle | null>(null)
 const filters = reactive({
   username: '',
@@ -72,7 +66,7 @@ const rules: FormRules = {
 const roleOptions = computed(() => roles.value
   .filter((item) => item.role_kind !== 'DRIVER')
   .map((item) => ({
-    label: `${item.role_name}（${KIND_TEXT[item.role_kind || ''] || '平台后台'}）`,
+    label: item.role_name,
     value: item.id,
   })))
 const currentRole = computed(() => roles.value.find((item) => item.id === form.role_id) ?? null)
@@ -164,7 +158,6 @@ async function save() {
   saving.value = true
   try {
     const payload = {
-      username: form.username.trim(),
       display_name: form.display_name.trim(),
       phone: form.phone.trim(),
       password: form.password.trim(),
@@ -173,9 +166,13 @@ async function save() {
       driver_id: form.driver_id,
       status: form.status,
     }
-    if (editingId.value) await updateAccount(editingId.value, payload)
-    else await createAccount(payload)
-    message.success(editingId.value ? '账号已更新' : '账号已创建')
+    if (editingId.value) {
+      await updateAccount(editingId.value, payload)
+      message.success('账号已更新')
+    } else {
+      const created = await createAccount(payload)
+      message.success(`账号已创建，登录账号：${created.username}，也可使用手机号登录`, { duration: 6000 })
+    }
     show.value = false
     await tableRef.value?.refresh()
   } catch (e) {
@@ -214,7 +211,6 @@ async function confirmStatusChange() {
   statusSaving.value = true
   try {
     await updateAccount(row.id, {
-      username: row.username || '',
       display_name: row.display_name,
       phone: row.phone,
       role_id: row.role_id,
@@ -342,9 +338,6 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
           </DetailSection>
           <DetailSection title="角色与归属" :column="2">
             <n-descriptions-item label="角色">{{ detailRow.role_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="角色类型">
-              {{ KIND_TEXT[detailRow.role_kind || ''] || '-' }}
-            </n-descriptions-item>
             <n-descriptions-item label="所属承运商">{{ detailRow.carrier_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="关联司机">{{ detailRow.driver_name || '-' }}</n-descriptions-item>
           </DetailSection>
@@ -364,7 +357,11 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
           <n-select v-model:value="form.driver_id" :options="driverOptions" filterable placeholder="选择司机" />
         </n-form-item>
         <n-form-item label="登录账号">
-          <n-input v-model:value="form.username" placeholder="选填，也可直接用手机号登录" />
+          <n-input
+            v-model:value="form.username"
+            disabled
+            :placeholder="editingId ? '历史账号保留，不可修改' : '保存后由系统自动生成，也可使用手机号登录'"
+          />
         </n-form-item>
         <n-form-item label="姓名" path="display_name">
           <n-input v-model:value="form.display_name" />
