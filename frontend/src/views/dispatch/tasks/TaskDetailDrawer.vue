@@ -16,8 +16,7 @@ import MoneyText from '@/components/MoneyText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import TransportLogAxis from './TransportLogAxis.vue'
 import { getShippingTask } from '@/services/tasks'
-import { loadAmap } from '@/lib/amap'
-import type { AMapNamespace } from '@/lib/amap'
+import { fetchRemainingKm } from '@/lib/amapRoute'
 import { dateOnly, datetime, formatPhone, parseDate } from '@/utils/format'
 import type {
   ShippingTask,
@@ -33,7 +32,7 @@ import { describeApiError } from './shared'
  */
 interface TaskHeadExt extends ShippingTask {
   carrier_code?: string | null
-  /** 终点坐标（后端详情返回 t.*，公共类型未声明） */
+  /** 终点坐标（后端详情返回 t.*，公共类型未声明），用于计算剩余导航里程 */
   end_longitude?: number | string | null
   end_latitude?: number | string | null
 }
@@ -115,12 +114,14 @@ const predictedArriveTime = computed<Date | null>(() => {
 })
 
 /**
- * 预计剩余时间：最近一次上报点位 → 终点的驾车导航距离（非直线距离），
+ * 预计剩余时间：高德驾车路线算出最近上报点 → 终点的导航距离（非直线距离），
  * 再按司机日均 500km 折算；无轨迹点、取不到终点或已完结时为 -
  */
-const tracks = computed(() => detail.value?.tracks ?? [])
-const lastTrack = computed(() => (tracks.value.length ? tracks.value[tracks.value.length - 1] : null))
 const remainingKm = ref<number | null>(null)
+const lastTrack = computed(() => {
+  const list = detail.value?.tracks ?? []
+  return list.length ? list[list.length - 1] : null
+})
 
 /** 剩余时长文案：按日均里程折算，超过 1 天显示「X 天 Y 小时」 */
 const remainingTimeText = computed(() => {
@@ -136,58 +137,15 @@ const remainingTimeText = computed(() => {
 
 let routeReqId = 0
 
-/** 终点坐标：优先用 CRM 下发的终点经纬度，缺失时按交付详细地址地理编码 */
-async function resolveDestination(AMap: AMapNamespace, t: TaskHeadExt): Promise<[number, number] | null> {
-  const lng = Number(t.end_longitude)
-  const lat = Number(t.end_latitude)
-  if (Number.isFinite(lng) && Number.isFinite(lat)) return [lng, lat]
-
-  const address = String(t.delivery_address || t.delivery_area || '').trim()
-  const Geocoder = AMap.Geocoder
-  if (!address || !Geocoder) return null
-  return new Promise((resolve) => {
-    new Geocoder({ city: '全国' }).getLocation(address, (status, result) => {
-      const location = status === 'complete' ? result?.geocodes?.[0]?.location : null
-      resolve(location ? [location.lng, location.lat] : null)
-    })
-  })
-}
-
-/** 调用高德驾车路线算剩余导航距离；失败时保持 -，不影响详情其它内容 */
+/** 计算剩余导航距离；取不到时保持 -，不影响详情其它内容 */
 async function loadRemainingRoute() {
   const current = ++routeReqId
   remainingKm.value = null
   const t = task.value
-  const track = lastTrack.value
-  if (!t || !track || t.status === 'FINISHED') return
-
-  const origin: [number, number] = [Number(track.longitude), Number(track.latitude)]
-  if (!origin.every((n) => Number.isFinite(n))) return
-
-  try {
-    const AMap = await loadAmap()
-    if (current !== routeReqId) return
-    await new Promise<void>((resolve) => {
-      if (!AMap.plugin) return resolve()
-      AMap.plugin(['AMap.Driving', 'AMap.Geocoder'], () => resolve())
-    })
-    if (current !== routeReqId) return
-
-    const destination = await resolveDestination(AMap, t)
-    if (current !== routeReqId || !destination) return
-
-    const Driving = AMap.Driving
-    if (!Driving) return
-    new Driving({ hideMarkers: true }).search(origin, destination, (status, result) => {
-      if (current !== routeReqId || status !== 'complete') return
-      const distance = result?.routes?.[0]?.distance
-      if (typeof distance === 'number' && Number.isFinite(distance)) {
-        remainingKm.value = distance / 1000
-      }
-    })
-  } catch {
-    /* 地图服务不可用时保持 - */
-  }
+  if (!t) return
+  const km = await fetchRemainingKm({ ...t, lastTrack: lastTrack.value })
+  if (current !== routeReqId) return
+  remainingKm.value = km
 }
 
 /** 派单备注：取最近一次派单/改派记录的 remark（契约：派单备注存 dispatch_record.remark） */
