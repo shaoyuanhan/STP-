@@ -1,9 +1,7 @@
 <script setup lang="ts">
 /**
  * 司机小程序登录。默认手机号 + 短信验证码（司机日常只记手机号）。
- * 同一手机号在多家承运商有档案时：
- *   - 只有一家有在途任务 → 后端自动进入该家；
- *   - 否则弹承运商选择面板，选完再换 token。
+ * 同一手机号在多家承运商有档案时，先弹出承运商选择，选完再进任务列表。
  * 需要密码登录的司机可通过底部入口切换。
  */
 import { computed, onBeforeUnmount, ref } from 'vue'
@@ -147,6 +145,12 @@ async function onPasswordSubmit() {
   loading.value = true
   try {
     const res = await driverPasswordLogin(account.value, password.value)
+    if (res.need_choice) {
+      tickets.value = res.ticket
+      carriers.value = res.carriers
+      showSheet.value = true
+      return
+    }
     enter(res.token, res.profile, false)
   } catch (e) {
     message.error(e instanceof Error ? e.message : '登录失败')

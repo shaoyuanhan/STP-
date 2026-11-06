@@ -7,6 +7,7 @@ const { Router } = require('express');
 const { query, nextSeq } = require('../db');
 const { wrap, ok, errParam, errBiz, errNotFound, pageOf, pageData, queryOf, assertPhone } = require('../helpers');
 const { sendXlsx, text, dateTime, phoneText } = require('../exporter');
+const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 
 const router = Router();
 
@@ -31,12 +32,40 @@ function carrierWhere(q) {
   return { whereSql: `WHERE ${where.join(' AND ')}`, params };
 }
 
-const CARRIER_SELECT = `
+/** 在途（已出库/在途）与到达（已到达/已完结）分开汇总，查询时沿用同一套准点规则。 */
+function carrierSelect() {
+  const code = timelinessSql(shanghaiNowText());
+  return `
   SELECT c.*,
          (SELECT COUNT(*)
             FROM driver d
-           WHERE d.carrier_id = c.id AND d.deleted = 0 AND d.status = 1) AS driver_count
-  FROM carrier c`;
+           WHERE d.carrier_id = c.id AND d.deleted = 0 AND d.status = 1) AS driver_count,
+         COALESCE(tl.transit_total, 0) AS transit_total,
+         COALESCE(tl.transit_late, 0) AS transit_late,
+         COALESCE(tl.transit_over, 0) AS transit_over,
+         COALESCE(tl.arrived_total, 0) AS arrived_total,
+         COALESCE(tl.arrived_punctual, 0) AS arrived_punctual,
+         COALESCE(tl.arrived_late, 0) AS arrived_late,
+         COALESCE(tl.arrived_over, 0) AS arrived_over,
+         CASE
+           WHEN COALESCE(tl.arrived_total, 0) = 0 THEN NULL
+           ELSE CONCAT(ROUND(COALESCE(tl.arrived_punctual, 0) / tl.arrived_total * 100, 1), '%')
+         END AS on_time_rate
+    FROM carrier c
+    LEFT JOIN (
+      SELECT t.carrier_id,
+             SUM(t.status IN ('OUTBOUND','IN_TRANSIT')) AS transit_total,
+             SUM(t.status IN ('OUTBOUND','IN_TRANSIT') AND (${code}) = 'WITHIN_GRACE') AS transit_late,
+             SUM(t.status IN ('OUTBOUND','IN_TRANSIT') AND (${code}) = 'OVER_GRACE') AS transit_over,
+             SUM(t.status IN ('ARRIVED','FINISHED')) AS arrived_total,
+             SUM(t.status IN ('ARRIVED','FINISHED') AND (${code}) = 'PUNCTUAL') AS arrived_punctual,
+             SUM(t.status IN ('ARRIVED','FINISHED') AND (${code}) = 'WITHIN_GRACE') AS arrived_late,
+             SUM(t.status IN ('ARRIVED','FINISHED') AND (${code}) = 'OVER_GRACE') AS arrived_over
+        FROM shipping_task t
+       WHERE t.deleted = 0 AND t.carrier_id IS NOT NULL
+       GROUP BY t.carrier_id
+    ) tl ON tl.carrier_id = c.id`;
+}
 
 /** 导出列（与列表展示一致） */
 const CARRIER_EXPORT_COLUMNS = [
@@ -47,6 +76,13 @@ const CARRIER_EXPORT_COLUMNS = [
   { header: '联系电话', value: (r) => phoneText(r.contact_phone), width: 16 },
   { header: '合作路线', value: (r) => text(r.cooperation_routes), width: 30 },
   { header: '在册司机', value: (r) => Number(r.driver_count) || 0, type: 'number', width: 10 },
+  { header: '在途', value: (r) => Number(r.transit_total) || 0, type: 'number', width: 10 },
+  { header: '在途晚点', value: (r) => Number(r.transit_late) || 0, type: 'number', width: 12 },
+  { header: '在途超时', value: (r) => Number(r.transit_over) || 0, type: 'number', width: 12 },
+  { header: '到达准点', value: (r) => Number(r.arrived_punctual) || 0, type: 'number', width: 12 },
+  { header: '到达晚点', value: (r) => Number(r.arrived_late) || 0, type: 'number', width: 12 },
+  { header: '到达超时', value: (r) => Number(r.arrived_over) || 0, type: 'number', width: 12 },
+  { header: '准点率', value: (r) => r.on_time_rate || '-', width: 12 },
   { header: '状态', value: (r) => (Number(r.status) === 1 ? '合作中' : '已停用'), width: 10 },
   { header: '备注', value: (r) => text(r.remark), width: 30 },
   { header: '创建时间', value: (r) => dateTime(r.create_time), width: 20 },
@@ -68,7 +104,7 @@ async function listCarriers(req, res) {
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM carrier c ${whereSql}`, params);
   const list = await query(
-    `${CARRIER_SELECT}
+    `${carrierSelect()}
      ${whereSql}
      ORDER BY c.create_time DESC, c.id DESC
      LIMIT ? OFFSET ?`,
@@ -83,7 +119,7 @@ router.post('/queryPage', wrap(listCarriers));
 async function exportCarriers(req, res) {
   const { whereSql, params } = carrierWhere(queryOf(req, CARRIER_QUERY_ALIASES));
   const rows = await query(
-    `${CARRIER_SELECT}
+    `${carrierSelect()}
      ${whereSql}
      ORDER BY c.create_time DESC, c.id DESC
      LIMIT 50000`,
@@ -97,19 +133,48 @@ router.post('/export', wrap(exportCarriers));
 /** 合作中承运商：返回全部，不分页 */
 router.get('/enabled', wrap(async (req, res) => {
   const list = await query(
-    `${CARRIER_SELECT}
+    `${carrierSelect()}
      WHERE c.deleted = 0 AND c.status = 1
      ORDER BY c.create_time DESC, c.id DESC`
   );
   ok(res, list);
 }));
 
-/** 承运商详情：与列表一致包含在册启用司机数 */
+/** 承运商详情：在途与到达的任务号分开列。在途晚点不进到达晚点、超时和准点率。 */
 router.get('/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
-  const [carrier] = await query(`${CARRIER_SELECT} WHERE c.id = ? AND c.deleted = 0`, [id]);
+  const [carrier] = await query(`${carrierSelect()} WHERE c.id = ? AND c.deleted = 0`, [id]);
   if (!carrier) throw errNotFound('承运商不存在');
-  ok(res, carrier);
+  const code = timelinessSql(shanghaiNowText());
+  const tasks = await query(
+    `SELECT t.task_no, t.status, ${code} AS timeliness
+       FROM shipping_task t
+      WHERE t.deleted = 0 AND t.carrier_id = ?
+        AND t.status IN ('OUTBOUND','IN_TRANSIT','ARRIVED','FINISHED')
+      ORDER BY t.task_no`,
+    [id],
+  );
+  const groups = {
+    transit: [],
+    transit_late: [],
+    transit_over: [],
+    arrived_punctual: [],
+    arrived_late: [],
+    arrived_over: [],
+  };
+  tasks.forEach((task) => {
+    const no = task.task_no;
+    if (task.status === 'OUTBOUND' || task.status === 'IN_TRANSIT') {
+      groups.transit.push(no);
+      if (task.timeliness === 'WITHIN_GRACE') groups.transit_late.push(no);
+      if (task.timeliness === 'OVER_GRACE') groups.transit_over.push(no);
+      return;
+    }
+    if (task.timeliness === 'PUNCTUAL') groups.arrived_punctual.push(no);
+    if (task.timeliness === 'WITHIN_GRACE') groups.arrived_late.push(no);
+    if (task.timeliness === 'OVER_GRACE') groups.arrived_over.push(no);
+  });
+  ok(res, { ...carrier, task_groups: groups });
 }));
 
 /** 校验并归一化承运商入参（新增/编辑共用） */

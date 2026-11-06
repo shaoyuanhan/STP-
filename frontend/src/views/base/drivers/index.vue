@@ -544,7 +544,7 @@ onActivated(loadCarrierOptions)
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <span class="table-toolbar__hint">
-          司机信息支持系统录入与狮桥同步；姓名与身份证号创建后不可修改；停用后不可派新任务，不影响在途运单
+          一个手机号一份司机档案。同一承运商下可以同名，换手机号就是另一份档案。派单只指派其中一份。姓名与身份证号创建后不可修改；停用后不可派新任务，不影响在途运单
         </span>
         <div class="table-toolbar__actions">
           <n-button :loading="exporting" @click="handleExport">导出</n-button>

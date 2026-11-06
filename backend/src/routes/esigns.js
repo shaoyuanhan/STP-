@@ -10,9 +10,12 @@ const { sendXlsx, text, dateTime } = require('../exporter');
 const router = Router();
 
 const SIGN_STATUS_LABELS = {
-  WAIT_SIGN: '待签署',
-  SIGNED: '已签署',
-  CANCELLED: '已取消',
+  WAIT_SIGN: '签署中',
+  SIGNED: '已完成',
+  REVOKED: '已撤销',
+  EXPIRED: '已过期',
+  REJECTED: '已拒签',
+  CANCELLED: '已撤销',
 };
 
 const TASK_STATUS_LABELS = {
@@ -37,7 +40,9 @@ const ESIGN_QUERY_ALIASES = {
 const ESIGN_STATUS_BY_CODE = {
   1: 'WAIT_SIGN',
   2: 'SIGNED',
-  3: 'CANCELLED',
+  3: 'REVOKED',
+  5: 'EXPIRED',
+  7: 'REJECTED',
 };
 
 function esignQuery(req) {
@@ -48,9 +53,9 @@ function esignQuery(req) {
   return q;
 }
 
-/** 列表与导出共用筛选：esign_id/task_no/vin/order_no/apply_no/sign_status */
+/** 列表与导出共用筛选：esign_id/task_no/vin/order_no/apply_no/sign_status/委托方/客户 */
 function esignWhere(q) {
-  const { esign_id = '', task_no = '', vin = '', order_no = '', apply_no = '', sign_status = '' } = q;
+  const { esign_id = '', task_no = '', vin = '', order_no = '', apply_no = '', sign_status = '', handover = '', consignor = '', signer_customer = '' } = q;
   const where = ['e.deleted = 0'];
   const params = [];
   if (esign_id) where.push('e.esign_id LIKE ?'), params.push(`%${esign_id}%`);
@@ -58,26 +63,38 @@ function esignWhere(q) {
   if (vin) where.push('e.vin LIKE ?'), params.push(`%${vin}%`);
   if (order_no) where.push('t.order_no LIKE ?'), params.push(`%${order_no}%`);
   if (apply_no) where.push('e.apply_no LIKE ?'), params.push(`%${apply_no}%`);
-  if (sign_status) where.push('e.sign_status = ?'), params.push(sign_status);
+  if (handover === 'customer') where.push("e.sign_party LIKE '%客户%'");
+  else if (handover === 'logistics') where.push("(e.sign_party IS NULL OR e.sign_party NOT LIKE '%客户%')");
+  const consignorKey = String(consignor).trim();
+  if (consignorKey) where.push('e.party_consignor LIKE ?'), params.push(`%${consignorKey}%`);
+  const customerKey = String(signer_customer).trim();
+  if (customerKey) {
+    where.push('e.party_customer IS NOT NULL');
+    where.push('e.party_customer LIKE ?');
+    params.push(`%${customerKey}%`);
+  }
+  if (sign_status === 'REVOKED') where.push("e.sign_status IN ('REVOKED','CANCELLED')");
+  else if (sign_status) where.push('e.sign_status = ?'), params.push(sign_status);
   return { whereSql: `WHERE ${where.join(' AND ')}`, params };
 }
 
 const ESIGN_SELECT = `
-  SELECT e.*, t.status AS task_status, t.customer_name, t.order_no
+  SELECT e.*, t.status AS task_status, t.customer_name, t.order_no, t.factory, c.carrier_name
   FROM esign_record e
-  LEFT JOIN shipping_task t ON t.id = e.task_id`;
+  LEFT JOIN shipping_task t ON t.id = e.task_id
+  LEFT JOIN carrier c ON c.id = t.carrier_id`;
 
 /** 导出列（与列表展示一致） */
 const ESIGN_EXPORT_COLUMNS = [
-  { header: '电子签 ID', value: (r) => r.esign_id, width: 32 },
+  { header: '电子签 ID', value: (r) => (String(r.sign_party || '').includes('客户') ? `ES-CUST-${String(r.task_no || '').replace(/^FY/, '')}` : `ES-DW-${String(r.task_no || '').replace(/^FY/, '')}`), width: 28 },
   { header: '任务单号', value: (r) => text(r.task_no), width: 20 },
   { header: '订单号', value: (r) => text(r.order_no), width: 20 },
   { header: '发运申请号', value: (r) => text(r.apply_no), width: 20 },
-  { header: '客户', value: (r) => text(r.customer_name), width: 20 },
   { header: 'VIN', value: (r) => text(r.vin), width: 22 },
-  { header: '签署类型', value: (r) => text(r.sign_type), width: 16 },
-  { header: '触发节点', value: (r) => text(r.trigger_node), width: 24 },
-  { header: '签署方', value: (r) => text(r.sign_party), width: 24 },
+  { header: '签署类型', value: (r) => (String(r.sign_party || '').includes('客户') ? '客户交接单' : '物流交接单'), width: 16 },
+  { header: '委托方', value: (r) => text(r.party_consignor), width: 22 },
+  { header: '承运商', value: (r) => text(r.party_carrier), width: 22 },
+  { header: '客户', value: (r) => text(r.party_customer), width: 24 },
   { header: '发起时间', value: (r) => dateTime(r.initiate_time), width: 18 },
   { header: '签署状态', value: (r) => SIGN_STATUS_LABELS[r.sign_status] || r.sign_status, width: 10 },
   { header: '签署时间', value: (r) => dateTime(r.sign_time), width: 18 },
@@ -98,7 +115,7 @@ const listEsigns = wrap(async (req, res) => {
   const list = await query(
     `${ESIGN_SELECT}
      ${whereSql}
-     ORDER BY e.initiate_time DESC, e.id DESC
+     ORDER BY e.task_no, FIELD(e.sign_party, '深向、狮桥', '狮桥、客户'), e.id DESC
      LIMIT ? OFFSET ?`,
     [...params, size, offset]
   );
@@ -111,7 +128,7 @@ const exportEsigns = wrap(async (req, res) => {
   const rows = await query(
     `${ESIGN_SELECT}
      ${whereSql}
-     ORDER BY e.initiate_time DESC, e.id DESC
+     ORDER BY e.task_no, FIELD(e.sign_party, '深向、狮桥', '狮桥、客户'), e.id DESC
      LIMIT 50000`,
     params
   );

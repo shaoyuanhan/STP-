@@ -27,6 +27,7 @@ const {
   localDateStr, assertPhone, assertIdCard, assertAmount, cutStr,
 } = require('../helpers');
 const { ensureDriverAccount } = require('../services/driverAccount');
+const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require('../services/taskEstimate');
 
 const router = Router();
 
@@ -286,6 +287,11 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
             vehicle.engineConfig ? cutStr(String(vehicle.engineConfig).trim(), 64) : null,
             vehicle.cabinType ? cutStr(String(vehicle.cabinType).trim(), 32) : null]
         );
+        const [createdRows] = await conn.query('SELECT create_time FROM shipping_task WHERE id = ?', [taskId]);
+        const predicted = predictedArriveTime(createdRows[0]?.create_time, vehicleMileages[index]);
+        if (predicted) {
+          await conn.query('UPDATE shipping_task SET predicted_arrive_time = ? WHERE id = ?', [predicted, taskId]);
+        }
         await writeStatusLog(conn, {
           taskId, taskNo, fromStatus: null, toStatus: 'WAIT_DISPATCH', source: 'CRM', operator,
           remark: `接收CRM发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`,
@@ -336,15 +342,23 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
     if (!vrows.length) throw errNotFound('未匹配到对应任务，请核对 VIN、订单号和发运申请号');
     if (vrows.length > 1) throw errParam('该 VIN 对应多个订单任务，请提供订单号 orderNo');
     const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo } = vrows[0];
+    const signParty = cutStr(String(b.signParty ?? '').trim(), 128) || null;
+    const customerHandover = String(signParty || '').includes('客户') || b.customerName || b.customer_name;
+    const consignorName = cutStr(String(b.consignorName ?? b.consignor_name ?? '').trim(), 128) || null;
+    const carrierName = cutStr(String(b.carrierName ?? b.carrier_name ?? '').trim(), 128) || null;
+    const customerName = customerHandover
+      ? (cutStr(String(b.customerName ?? b.customer_name ?? '').trim(), 128) || null)
+      : null;
 
     await conn.query(
       `INSERT INTO esign_record
-        (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party, initiate_time, sign_status, create_name, update_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'WAIT_SIGN', 'CRM 系统', 'CRM 系统')`,
+        (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
+         party_consignor, party_carrier, party_customer, initiate_time, sign_status, create_name, update_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'WAIT_SIGN', 'CRM 系统', 'CRM 系统')`,
       [esignId, taskId, taskNo, vin, applyNo || matchedApplyNo,
        cutStr(String(b.signType ?? '物流电子签').trim(), 32) || '物流电子签',
        cutStr(String(b.triggerNode ?? '').trim(), 64) || null,
-       cutStr(String(b.signParty ?? '').trim(), 128) || null]
+       signParty, consignorName, carrierName, customerName]
     );
   });
 
@@ -439,8 +453,10 @@ router.post('/wms/outbound-status', wrap(async (req, res) => {
   const outboundTime = parseDateTime(b.outboundTime, '出库时间 outboundTime');
   assertNotFuture(outboundTime, '出库时间 outboundTime');
 
+  let refreshTaskId = null;
   const result = await withTransaction(async (conn) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
+    refreshTaskId = task.id;
 
     // 正常链：已提车 → 已出库 → 在途（提车在前、出库在后，出库完成即发车进入在途）
     if (task.status === 'PICKED') {
@@ -482,6 +498,7 @@ router.post('/wms/outbound-status', wrap(async (req, res) => {
     throw errState(`当前任务状态不允许出库回传（${task.status}），需司机提车后方可出库`);
   });
 
+  scheduleRemainingRefresh(refreshTaskId);
   ok(res, result, result.message);
 }));
 
@@ -516,7 +533,7 @@ function normalizeDriverInput(raw) {
 /**
  * 单条司机同步：校验 + 按承运商 UPSERT，调用方需提供事务连接
  * 司机档案按承运商隔离：carrierIds 有几家就维护几份档案
- * 匹配优先级：承运商内 externalDriverId（第三方ID）→ 承运商内 idCard（身份证号）
+ * 匹配按手机号：一个手机号一份档案。同身份证换手机号则新建，不覆盖另一份档案。
  */
 async function syncOneDriver(conn, raw) {
   const b = normalizeDriverInput(raw);
@@ -566,24 +583,19 @@ async function syncOneDriver(conn, raw) {
     if (!crows.length) throw errNotFound(`承运商不存在（ID: ${carrierId}）`);
     boundNames.push(crows[0].carrier_name);
 
-    let rows = [];
-    if (externalDriverId) {
-      [rows] = await conn.query(
-        'SELECT * FROM driver WHERE carrier_id = ? AND external_driver_id = ? AND deleted = 0 FOR UPDATE',
-        [carrierId, externalDriverId]
-      );
-    }
-    if (!rows.length) {
-      [rows] = await conn.query(
-        'SELECT * FROM driver WHERE carrier_id = ? AND id_card = ? AND deleted = 0 FOR UPDATE',
-        [carrierId, idCard]
-      );
+    const [byPhone] = await conn.query(
+      'SELECT * FROM driver WHERE phone = ? AND deleted = 0 FOR UPDATE',
+      [phone]
+    );
+    const mine = byPhone.find((row) => Number(row.carrier_id) === Number(carrierId));
+    if (byPhone.length && !mine) {
+      throw errBiz(`手机号 ${phone} 已有司机档案，一个手机号只能有一份档案`);
     }
 
     let driverId;
-    if (rows.length) {
+    if (mine) {
       // 更新：姓名以狮桥为准，身份证号不变；未传的驾驶证有效期保留原值
-      driverId = rows[0].id;
+      driverId = mine.id;
       await conn.query(
         `UPDATE driver SET driver_name = ?, phone = ?, license_no = COALESCE(?, license_no), license_type = COALESCE(?, license_type),
                 license_valid_from = COALESCE(?, license_valid_from), license_valid_to = COALESCE(?, license_valid_to),
@@ -709,6 +721,7 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
   const reportTime = parseDateTime(b.reportTime, '上报时间 reportTime');
   assertNotFuture(reportTime, '上报时间 reportTime');
 
+  let refreshTaskId = null;
   const result = await withTransaction(async (conn) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
 
@@ -741,9 +754,11 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, '狮桥物流', '狮桥物流')`,
       [task.id, task.task_no, transportNo, longitude, latitude, locationDesc, speed, reportAt]
     );
+    refreshTaskId = task.id;
     return { transportNo, reportTime: reportAt, status: task.status, idempotent: false };
   });
 
+  scheduleRemainingRefresh(refreshTaskId);
   ok(res, result, result.idempotent ? '重复上报，幂等处理直接返回' : '位置上报成功');
 }));
 
@@ -858,7 +873,7 @@ async function runStatusAction(req, action) {
           [phoneParam, task.carrier_id]
         );
       }
-      if (drows.length > 1) throw errBiz('该手机号在当前承运商下对应多个司机，请提供 externalDriverId');
+      if (drows.length > 1) throw errBiz('一个手机号只能对应一份司机档案，请改用 driverId 指派');
       if (!drows.length && !driverIdParam && b.driverName && phoneParam) {
         const synced = await syncOneDriver(conn, { ...b, phone: phoneParam, carrierId: task.carrier_id });
         [drows] = await conn.query('SELECT * FROM driver WHERE id = ? AND deleted = 0', [synced.driverId]);
@@ -1018,11 +1033,13 @@ async function runStatusAction(req, action) {
       let freightNo = null;
       let billCreated = false;
       if (task.status !== 'ARRIVED' && task.status !== 'FINISHED') {
+        const storedArrive = arriveTime || nowStr();
+        const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
         await conn.query(
-          `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = COALESCE(?, NOW()), actual_freight = ?,
-                  mileage = COALESCE(?, mileage), version = version + 1, update_name = ?
+          `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
+                  mileage = COALESCE(?, mileage), delay_minutes = ?, version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
-          [arriveTime, finalFreight, reportedMileage, operatorName, task.id, task.version]
+          [storedArrive, finalFreight, reportedMileage, delay, operatorName, task.id, task.version]
         );
         await conn.query(
           'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
@@ -1071,7 +1088,8 @@ async function runStatusAction(req, action) {
       }
       if (task.status === 'ARRIVED') {
         await conn.query(
-          `UPDATE shipping_task SET status = 'FINISHED', finish_time = NOW(), version = version + 1, update_name = ?
+          `UPDATE shipping_task SET status = 'FINISHED', finish_time = NOW(), remaining_minutes = NULL,
+                  version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
           [operatorName, task.id, task.version]
         );

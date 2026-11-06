@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { pool, withTransaction } = require('../src/db');
+const { predictedArriveTime, delayMinutes } = require('../src/services/taskEstimate');
 
 const MARK = 'DEMO_OVERVIEW_SEED';
 const ORIGIN = { city: '合肥', addr: '合肥市包河区上海路88号' };
@@ -287,9 +288,10 @@ async function main() {
         (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
          receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
          ship_location, plan_pickup_date, outbound_date,
-         ship_time, arrive_time, finish_time, carrier_id, driver_id, plan_freight, mileage, actual_freight, status,
+         ship_time, arrive_time, finish_time, predicted_arrive_time, delay_minutes,
+         carrier_id, driver_id, plan_freight, mileage, actual_freight, status,
          remark, create_name, create_time)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           taskNo, applyNo, orderNo, CUSTOMERS[i % CUSTOMERS.length], region, salesPerson, salesPhone,
           deliveryArea, destAddr, RECEIVERS[i % RECEIVERS.length], `+86139${pad(50000000 + i * 137, 8)}`,
@@ -297,7 +299,10 @@ async function main() {
           '安徽省|合肥市|蜀山区', '安徽省合肥市蜀山区锦绣社区江淮重卡厂', '刘海滨', '+8617755101872',
           from.addr,
           planPickup, fmt(outboundTime), fmt(shipTime), arriveTime ? fmt(arriveTime) : null,
-          finishTime ? fmt(finishTime) : null, carrierId, driverId, planFreight.toFixed(2), km.toFixed(2),
+          finishTime ? fmt(finishTime) : null,
+          predictedArriveTime(createTime, km),
+          arriveTime ? delayMinutes(arriveTime, predictedArriveTime(createTime, km)) : null,
+          carrierId, driverId, planFreight.toFixed(2), km.toFixed(2),
           isFinished ? Math.max(0, planFreight - ((i * 37) % 400)).toFixed(2) : null, status,
           MARK, '演示数据生成器', fmt(createTime),
         ],

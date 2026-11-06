@@ -45,6 +45,8 @@ export interface PortalTask {
   arrive_time?: string | null
   finish_time?: string | null
   create_time?: string | null
+  delay_minutes?: number | string | null
+  timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
   version: number
   carrier_id?: number | null
   vins?: string | null
@@ -52,6 +54,10 @@ export interface PortalTask {
   driver_name?: string | null
   driver_phone?: string | null
   carrier_name?: string | null
+  /** 深向与狮桥电子签状态，仅本承运商运单 */
+  esign_platform_status?: string | null
+  /** 狮桥与客户电子签状态，仅本承运商运单 */
+  esign_customer_status?: string | null
   delivery_phone?: string | null
   receiver_phone?: string | null
 }
@@ -241,7 +247,7 @@ export function passwordLogin(account: string, password: string): Promise<{ toke
   return post('/portal/auth/login', { account, password })
 }
 
-export function driverPasswordLogin(account: string, password: string): Promise<{ token: string; profile: PortalProfile }> {
+export function driverPasswordLogin(account: string, password: string): Promise<SmsLoginResult> {
   return post('/portal/auth/driver-login', { account, password })
 }
 
@@ -309,6 +315,36 @@ export interface CarrierCounts {
 
 export function fetchCarrierCounts(): Promise<CarrierCounts> {
   return get('/portal/carrier/tasks/counts')
+}
+
+export interface CarrierEsignRow {
+  id: number
+  esign_id: string
+  task_id: number
+  task_no?: string | null
+  vin?: string | null
+  apply_no?: string | null
+  sign_party?: string | null
+  sign_status: string
+  initiate_time?: string | null
+  sign_time?: string | null
+  order_no?: string | null
+  customer_name?: string | null
+  party_consignor?: string | null
+  party_carrier?: string | null
+  party_customer?: string | null
+  task_status?: string | null
+}
+
+export function fetchCarrierEsigns(params: {
+  page?: number
+  size?: number
+  task_no?: string
+  order_no?: string
+  vin?: string
+  sign_status?: string
+}): Promise<PageData<CarrierEsignRow>> {
+  return get('/portal/carrier/esigns', params)
 }
 
 export function fetchCarrierTasks(params: {

@@ -2,10 +2,11 @@
 /**
  * 电子签台账（契约 5.7 /api/esign-records，snake_case）
  *
- * - 筛选：电子签 ID / 任务单号 / VIN / 发运申请号 / 签署状态
- * - 列表：签 ID/任务单号/申请号/客户/VIN/签署类型/触发节点/签署方/
+ * - 筛选：电子签 ID / 任务单号 / 订单号 / VIN / 发运申请号 / 签署类型 / 委托方 / 客户 / 签署状态
+ * - 列表：签 ID/任务单号/申请号/VIN/签署类型/委托方/承运商/客户/
  *         发起时间/签署状态/签署时间/任务状态/操作
- * - 详情抽屉：完整台账信息（含审计字段）
+ * - 签署状态：签署中、已完成、已撤销、已过期、已拒签。
+ * - 详情抽屉：签署信息与关联任务
  */
 import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
 import { useMessage, NButton } from 'naive-ui'
@@ -30,13 +31,43 @@ const filters = reactive({
   order_no: '',
   apply_no: '',
   sign_status: null as EsignStatus | null,
+  handover: null as 'logistics' | 'customer' | null,
+  consignor: '',
+  signer_customer: '',
 })
 
 const signStatusOptions = computed<SelectOption[]>(() => [
-  { label: '待签署', value: 'WAIT_SIGN' },
-  { label: '已签署', value: 'SIGNED' },
-  { label: '已取消', value: 'CANCELLED' },
+  { label: '签署中', value: 'WAIT_SIGN' },
+  { label: '已完成', value: 'SIGNED' },
+  { label: '已撤销', value: 'REVOKED' },
+  { label: '已过期', value: 'EXPIRED' },
+  { label: '已拒签', value: 'REJECTED' },
 ])
+
+const handoverOptions: SelectOption[] = [
+  { label: '物流交接单', value: 'logistics' },
+  { label: '客户交接单', value: 'customer' },
+]
+
+/** 原型展示：出库后为物流交接单（ES-DW-），到达后为客户交接单（ES-CUST-）。 */
+function prototypeKind(row: EsignRow) {
+  const party = String(row.sign_party || '')
+  const customer = party.includes('客户')
+  const suffix = String(row.task_no || row.esign_id || row.id || '').replace(/^FY/, '')
+  return {
+    id: `${customer ? 'ES-CUST-' : 'ES-DW-'}${suffix}`,
+    type: customer ? '客户交接单' : '物流交接单',
+  }
+}
+
+/** 签署方取 CRM 下发到电子签上的名称。物流交接单没有客户。 */
+function signerRoles(row: EsignRow) {
+  return {
+    consignor: row.party_consignor || '-',
+    carrier: row.party_carrier || '-',
+    customer: row.party_customer || '-',
+  }
+}
 
 // ---- 列表（手动分页） ----
 const loading = ref(false)
@@ -46,7 +77,7 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
 
-/** 当前页待签署条数（提示条展示用） */
+/** 当前页签署中条数（提示条展示用） */
 const waitSignCount = computed(
   () => rows.value.filter((row) => row.sign_status === 'WAIT_SIGN').length,
 )
@@ -67,6 +98,9 @@ async function loadPage() {
       order_no: filters.order_no.trim() || undefined,
       apply_no: filters.apply_no.trim() || undefined,
       sign_status: filters.sign_status ?? undefined,
+      handover: filters.handover ?? undefined,
+      consignor: filters.consignor.trim() || undefined,
+      signer_customer: filters.signer_customer.trim() || undefined,
     }
     lastQuery.value = { ...query }
     const result = await listEsignRecords(query)
@@ -97,6 +131,9 @@ function handleReset() {
   filters.order_no = ''
   filters.apply_no = ''
   filters.sign_status = null
+  filters.handover = null
+  filters.consignor = ''
+  filters.signer_customer = ''
   page.value = 1
   loadPage()
 }
@@ -165,7 +202,15 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
     fixed: 'left',
     render: (_row, index) => (page.value - 1) * pageSize.value + index + 1,
   },
-  { title: '电子签 ID', key: 'esign_id', width: 165, resizable: true, fixed: 'left', ellipsis: { tooltip: true } },
+  {
+    title: '电子签 ID',
+    key: 'esign_id',
+    width: 196,
+    resizable: true,
+    fixed: 'left',
+    ellipsis: { tooltip: true },
+    render: (row) => prototypeKind(row).id,
+  },
   {
     title: '任务单号',
     key: 'task_no',
@@ -190,36 +235,37 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
     ellipsis: { tooltip: true },
     render: (row) => row.apply_no || '-',
   },
-  {
-    title: '客户',
-    key: 'customer_name',
-    width: 130,
-    minWidth: 110,
-    resizable: true,
-    ellipsis: { tooltip: true },
-    render: (row) => row.customer_name || '-',
-  },
   { title: 'VIN', key: 'vin', width: 185, resizable: true, ellipsis: { tooltip: true } },
   {
     title: '签署类型',
     key: 'sign_type',
-    width: 105,
+    width: 132,
     resizable: true,
-    render: (row) => row.sign_type || '-',
+    render: (row) => prototypeKind(row).type,
   },
   {
-    title: '触发节点',
-    key: 'trigger_node',
-    width: 105,
+    title: '委托方',
+    key: 'signer_consignor',
+    width: 160,
     resizable: true,
-    render: (row) => row.trigger_node || '-',
+    ellipsis: { tooltip: true },
+    render: (row) => signerRoles(row).consignor,
   },
   {
-    title: '签署方',
-    key: 'sign_party',
-    width: 100,
+    title: '承运商',
+    key: 'signer_carrier',
+    width: 180,
     resizable: true,
-    render: (row) => row.sign_party || '-',
+    ellipsis: { tooltip: true },
+    render: (row) => signerRoles(row).carrier,
+  },
+  {
+    title: '客户',
+    key: 'signer_customer',
+    width: 200,
+    resizable: true,
+    ellipsis: { tooltip: true },
+    render: (row) => signerRoles(row).customer,
   },
   {
     title: '发起时间',
@@ -300,6 +346,14 @@ onActivated(loadPage)
             @keyup.enter="handleSearch"
           />
         </QueryField>
+        <QueryField label="订单号">
+          <n-input
+            v-model:value="filters.order_no"
+            clearable
+            placeholder="请输入订单号"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
         <QueryField label="VIN">
           <n-input
             v-model:value="filters.vin"
@@ -308,19 +362,35 @@ onActivated(loadPage)
             @keyup.enter="handleSearch"
           />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="订单号">
-          <n-input
-            v-model:value="filters.order_no"
-            clearable
-            placeholder="请输入订单号"
-            @keyup.enter="handleSearch"
-          />
-        </QueryField>
         <QueryField v-show="filterExpanded" label="发运申请号">
           <n-input
             v-model:value="filters.apply_no"
             clearable
             placeholder="请输入发运申请号"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
+        <QueryField label="签署类型">
+          <n-select
+            v-model:value="filters.handover"
+            clearable
+            placeholder="请选择签署类型"
+            :options="handoverOptions"
+          />
+        </QueryField>
+        <QueryField label="委托方">
+          <n-input
+            v-model:value="filters.consignor"
+            clearable
+            placeholder="请输入委托方"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
+        <QueryField label="客户">
+          <n-input
+            v-model:value="filters.signer_customer"
+            clearable
+            placeholder="请输入客户"
             @keyup.enter="handleSearch"
           />
         </QueryField>
@@ -348,9 +418,9 @@ onActivated(loadPage)
       <div class="table-toolbar">
         <div class="table-summary">
           <span>共 {{ total }} 条记录</span>
-          <span>当前页待签署：<b class="esign-summary__wait">{{ waitSignCount }}</b> 条</span>
+          <span>当前页签署中：<b class="esign-summary__wait">{{ waitSignCount }}</b> 条</span>
           <span class="table-toolbar__hint">
-            电子签按 VIN + 发运申请号匹配任务；任务取消时关联待签署电子签自动置为已取消
+            一份运单两份电子签：深向与狮桥、狮桥与客户，各自一份状态。任务取消时关联签署中的电子签置为已撤销
           </span>
         </div>
         <div class="table-toolbar__actions">
@@ -365,7 +435,7 @@ onActivated(loadPage)
         :loading="loading"
         :pagination="pagination"
         :row-key="rowKey"
-        :scroll-x="2027"
+        :scroll-x="2348"
         :bordered="false"
       >
         <template #empty>
@@ -373,24 +443,25 @@ onActivated(loadPage)
             <span>{{ loadError }}</span>
             <n-button size="small" type="primary" quaternary @click="loadPage()">重试</n-button>
           </div>
-          <n-empty v-else description="暂无电子签记录（CRM 发起物流电子签后自动生成）" />
+          <n-empty v-else description="暂无电子签记录" />
         </template>
       </n-data-table>
     </n-card>
 
     <!-- 详情抽屉 -->
-    <n-drawer v-model:show="showDrawer" :width="'min(860px, 94vw)'" placement="right">
-      <n-drawer-content :title="`电子签详情 · ${selectedRow?.esign_id ?? ''}`" closable>
-        <template v-if="selectedRow">
+    <n-drawer v-model:show="showDrawer" :width="'min(640px, 94vw)'" placement="right">
+      <n-drawer-content :title="`电子签详情 · ${selectedRow ? prototypeKind(selectedRow).id : ''}`" closable>
+        <div v-if="selectedRow" class="esign-detail">
           <DetailSection title="签署信息" :column="2">
-            <n-descriptions-item label="电子签 ID">{{ selectedRow.esign_id }}</n-descriptions-item>
+            <n-descriptions-item label="电子签 ID">{{ prototypeKind(selectedRow).id }}</n-descriptions-item>
             <n-descriptions-item label="签署状态">
               <StatusTag type="esign" :value="selectedRow.sign_status" />
             </n-descriptions-item>
             <n-descriptions-item label="VIN" :span="2">{{ selectedRow.vin || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="签署类型">{{ selectedRow.sign_type || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="触发节点">{{ selectedRow.trigger_node || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="签署方">{{ selectedRow.sign_party || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="签署类型">{{ prototypeKind(selectedRow).type }}</n-descriptions-item>
+            <n-descriptions-item label="委托方">{{ signerRoles(selectedRow).consignor }}</n-descriptions-item>
+            <n-descriptions-item label="承运商">{{ signerRoles(selectedRow).carrier }}</n-descriptions-item>
+            <n-descriptions-item label="客户">{{ signerRoles(selectedRow).customer }}</n-descriptions-item>
             <n-descriptions-item label="发起时间">{{ datetime(selectedRow.initiate_time) }}</n-descriptions-item>
             <n-descriptions-item label="签署时间">{{ datetime(selectedRow.sign_time) }}</n-descriptions-item>
           </DetailSection>
@@ -400,23 +471,16 @@ onActivated(loadPage)
             <n-descriptions-item label="订单号">{{ selectedRow.order_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运申请号">{{ selectedRow.apply_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="客户名称">{{ selectedRow.customer_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="任务状态">
+            <n-descriptions-item label="任务状态" :span="2">
               <StatusTag v-if="selectedRow.task_status" type="task" :value="selectedRow.task_status" />
               <span v-else class="esign-muted">-</span>
             </n-descriptions-item>
           </DetailSection>
 
-          <DetailSection title="审计信息" :column="2">
-            <n-descriptions-item label="创建人">{{ selectedRow.create_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="创建时间">{{ datetime(selectedRow.create_time) }}</n-descriptions-item>
-            <n-descriptions-item label="更新人">{{ selectedRow.update_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="更新时间">{{ datetime(selectedRow.update_time) }}</n-descriptions-item>
-          </DetailSection>
-
-          <n-alert v-if="selectedRow.sign_status === 'CANCELLED'" type="warning" :show-icon="false" class="esign-drawer__alert">
-            该电子签已取消（任务取消时关联待签署电子签自动置为已取消）。
+          <n-alert v-if="selectedRow.sign_status === 'REVOKED' || selectedRow.sign_status === 'CANCELLED'" type="warning" :show-icon="false" class="esign-drawer__alert">
+            该电子签已撤销。
           </n-alert>
-        </template>
+        </div>
         <div v-else class="esign-drawer-skeleton">
           <n-skeleton text width="40%" />
           <n-skeleton text :repeat="6" />
@@ -461,7 +525,24 @@ onActivated(loadPage)
   gap: 10px;
 }
 
+.esign-detail :deep(.detail-section) {
+  margin-bottom: 12px;
+}
+
+.esign-detail :deep(.detail-section:last-of-type) {
+  margin-bottom: 0;
+}
+
+.esign-detail :deep(.detail-section__header) {
+  margin-bottom: 8px;
+}
+
+.esign-detail :deep(.n-descriptions-table-header),
+.esign-detail :deep(.n-descriptions-table-content) {
+  padding: 6px 10px !important;
+}
+
 .esign-drawer__alert {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 </style>

@@ -19,7 +19,7 @@ import TaskDispatchModal from './TaskDispatchModal.vue'
 import BatchDispatchModal from './BatchDispatchModal.vue'
 import CancelDispatchModal from './CancelDispatchModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
-import { splitVins } from './shared'
+import { prototypeEsignSample, splitVins } from './shared'
 import { can } from '@/services/portal'
 import { listCarriers } from '@/services/carriers'
 import { exportShippingTasks, listShippingTasks } from '@/services/tasks'
@@ -67,6 +67,7 @@ const filter = reactive({
   vin: '',
   customer_name: '',
   status: null as TaskStatus | null,
+  timeliness: null as 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null,
   carrier_id: null as number | null,
   range: null as [string, string] | null, // 创建日期区间
   planPickupRange: null as [string, string] | null,
@@ -79,6 +80,26 @@ const statusOptions = computed<SelectOption[]>(() =>
   dictStore.taskStatusOptions.map((o) => ({ label: o.label, value: o.value })),
 )
 
+const timelinessOptions: SelectOption[] = [
+  { label: '准点', value: 'PUNCTUAL' },
+  { label: '晚点', value: 'WITHIN_GRACE' },
+  { label: '超时', value: 'OVER_GRACE' },
+]
+
+function formatDelay(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null
+  const totalMinutes = Math.round(Number(value))
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return null
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0 || !parts.length) parts.push(`${minutes} 分`)
+  return parts.join(' ')
+}
+
 /** 已应用的查询（_t 变化强制 PageTable 重新请求） */
 type AppliedQuery = {
   task_no?: string
@@ -87,6 +108,7 @@ type AppliedQuery = {
   vin?: string
   customer_name?: string
   status?: TaskStatus
+  timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE'
   carrier_id?: number
   start_date?: string
   end_date?: string
@@ -104,6 +126,7 @@ function buildAppliedQuery(): AppliedQuery {
     vin: filter.vin.trim() || undefined,
     customer_name: filter.customer_name.trim() || undefined,
     status: filter.status ?? undefined,
+    timeliness: filter.timeliness ?? undefined,
     carrier_id: filter.carrier_id ?? undefined,
     start_date: filter.range?.[0],
     end_date: filter.range?.[1],
@@ -124,6 +147,7 @@ function handleReset() {
   filter.vin = ''
   filter.customer_name = ''
   filter.status = null
+  filter.timeliness = null
   filter.carrier_id = null
   filter.range = null
   filter.planPickupRange = null
@@ -164,6 +188,7 @@ async function fetchTasks({ page, pageSize }: { page: number; pageSize: number }
     vin: q.vin,
     customer_name: q.customer_name,
     status: q.status,
+    timeliness: q.timeliness,
     carrier_id: q.carrier_id,
     start_date: q.start_date,
     end_date: q.end_date,
@@ -296,6 +321,37 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         { default: () => row.task_no },
       ),
   },
+  {
+    title: '签署流程ID',
+    key: 'proto_flow_id',
+    width: 168,
+    ellipsis: { tooltip: true },
+    render: (row) => prototypeEsignSample(row).flowId,
+  },
+  {
+    title: '阶段',
+    key: 'proto_stage',
+    width: 132,
+    render: (row) => prototypeEsignSample(row).stage,
+  },
+  {
+    title: '流程状态',
+    key: 'proto_flow_status',
+    width: 96,
+    render: (row) => {
+      const sample = prototypeEsignSample(row)
+      return h('span', { style: { color: sample.signed ? '#18a058' : '#f0a020' } }, sample.flowStatus)
+    },
+  },
+  {
+    title: '对狮桥',
+    key: 'proto_lion',
+    width: 88,
+    render: (row) => {
+      const sample = prototypeEsignSample(row)
+      return h('span', { style: { color: sample.signed ? '#18a058' : '#f0a020' } }, sample.lion)
+    },
+  },
   { title: '订单号', key: 'order_no', width: 150, render: (row) => row.order_no || '-' },
   { title: '发运申请号', key: 'apply_no', width: 150 },
   {
@@ -370,6 +426,18 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     key: 'status',
     width: 104,
     render: (row) => h(StatusTag, { type: 'task', value: row.status }),
+  },
+  {
+    title: '准点情况',
+    key: 'timeliness',
+    width: 108,
+    render: (row) => h(StatusTag, { type: 'timeliness', value: row.timeliness }),
+  },
+  {
+    title: '延期时间',
+    key: 'delay_minutes',
+    width: 140,
+    render: (row) => formatDelay(row.delay_minutes) || '-',
   },
   {
     title: '创建时间',
@@ -465,6 +533,14 @@ function refreshList() {
             placeholder="请选择状态"
           />
         </QueryField>
+        <QueryField label="准点情况">
+          <n-select
+            v-model:value="filter.timeliness"
+            clearable
+            :options="timelinessOptions"
+            placeholder="请选择准点情况"
+          />
+        </QueryField>
         <QueryField v-show="filterExpanded" label="承运商">
           <n-select
             v-model:value="filter.carrier_id"
@@ -521,7 +597,7 @@ function refreshList() {
         :columns="columns"
         :remote="fetchTasks"
         :query="applied"
-        :scroll-x="2672"
+        :scroll-x="3156"
       />
     </n-card>
 

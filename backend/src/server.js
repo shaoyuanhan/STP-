@@ -11,6 +11,7 @@ const cors = require('cors');
 const { errorHandler, wrap, ok } = require('./helpers');
 const { query } = require('./db');
 const statsRoutes = require('./routes/stats');
+const reportRoutes = require('./routes/reports');
 const carrierRoutes = require('./routes/carriers');
 const driverRoutes = require('./routes/drivers');
 const factoryRoutes = require('./routes/factories');
@@ -79,9 +80,11 @@ const ALL_ENUMS = {
       { value: 1, label: '已对账' },
     ],
     esignStatus: [
-      { value: 'WAIT_SIGN', label: '待签署' },
-      { value: 'SIGNED', label: '已签署' },
-      { value: 'CANCELLED', label: '已取消' },
+      { value: 'WAIT_SIGN', label: '签署中' },
+      { value: 'SIGNED', label: '已完成' },
+      { value: 'REVOKED', label: '已撤销' },
+      { value: 'EXPIRED', label: '已过期' },
+      { value: 'REJECTED', label: '已拒签' },
     ],
   cancelReasons: ['承运商无法履约', '调度调整', '其他'],
 };
@@ -91,6 +94,7 @@ app.get(['/api/dictionaries', '/api/app/allEnums'], wrap(async (req, res) => {
 
 // 业务路由（契约第 5/6/7 节）
 app.use('/api/stats', statsRoutes);
+app.use('/api/reports', reportRoutes);
 app.use('/api/carriers', carrierRoutes);
 app.use('/api/drivers', driverRoutes);
 app.use('/api/factories', factoryRoutes);

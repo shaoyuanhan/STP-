@@ -13,6 +13,12 @@ const {
 } = require('../helpers');
 const { sendXlsx, text, dateOnly, dateTime } = require('../exporter');
 const { withStatusLogNames } = require('../services/taskFlow');
+const {
+  refreshRemainingMinutes,
+  shanghaiNowText,
+  timelinessSql,
+  TIMELINESS_LABELS,
+} = require('../services/taskEstimate');
 
 const router = Router();
 
@@ -105,6 +111,7 @@ const TASK_QUERY_ALIASES = {
   planPickupDateEnd: 'plan_pickup_end',
   startTime: 'start_date',
   endTime: 'end_date',
+  timeliness: 'timeliness',
 };
 const TASK_STATUS_BY_CODE = {
   1: 'WAIT_DISPATCH',
@@ -126,8 +133,8 @@ function taskQuery(req) {
   return q;
 }
 
-function taskWhere(q, access) {
-  const { task_no = '', apply_no = '', order_no = '', vin = '', customer_name = '', status = '', carrier_id = '', start_date = '', end_date = '', plan_pickup_start = '', plan_pickup_end = '' } = q;
+function taskWhere(q, access, nowText) {
+  const { task_no = '', apply_no = '', order_no = '', vin = '', customer_name = '', status = '', carrier_id = '', start_date = '', end_date = '', plan_pickup_start = '', plan_pickup_end = '', timeliness = '' } = q;
   const where = ['t.deleted = 0'];
   const params = [];
   applyTaskScope(where, params, access);
@@ -145,20 +152,29 @@ function taskWhere(q, access) {
   if (end_date) where.push('t.create_time <= ?'), params.push(`${end_date} 23:59:59`);
   if (plan_pickup_start) where.push('t.plan_pickup_date >= ?'), params.push(plan_pickup_start);
   if (plan_pickup_end) where.push('t.plan_pickup_date <= ?'), params.push(plan_pickup_end);
+  if (timeliness) {
+    if (!TIMELINESS_LABELS[timeliness]) throw errParam('准点情况筛选值不正确');
+    where.push(`${timelinessSql(nowText)} = ?`);
+    params.push(timeliness);
+  }
   return { whereSql: `WHERE ${where.join(' AND ')}`, params };
 }
 
-const TASK_SELECT = `
+function taskSelect(nowText) {
+  return `
   SELECT t.id, t.task_no, t.apply_no, t.order_no, t.transport_no, t.customer_name,
          (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
          (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
          t.ship_location, t.start_longitude, t.start_latitude, t.end_longitude, t.end_latitude,
          t.delivery_address, t.plan_freight, t.mileage, c.carrier_name, d.driver_name,
          t.plan_pickup_date, t.estimated_arrive_time, t.outbound_date, t.ship_time, t.arrive_time,
-         t.status, t.create_time, t.version
+         t.predicted_arrive_time, t.remaining_minutes, t.delay_minutes,
+         t.status, t.create_time, t.version,
+         ${timelinessSql(nowText)} AS timeliness
   FROM shipping_task t
   LEFT JOIN carrier c ON c.id = t.carrier_id
   LEFT JOIN driver d ON d.id = t.driver_id`;
+}
 
 const TASK_STATUS_LABELS = {
   WAIT_DISPATCH: '待派单',
@@ -190,7 +206,11 @@ const TASK_EXPORT_COLUMNS = [
   { header: '发运时间', value: (r) => dateTime(r.ship_time), width: 18 },
   { header: '出库日期', value: (r) => dateTime(r.outbound_date), width: 18 },
   { header: '到达日期', value: (r) => dateTime(r.arrive_time), width: 18 },
+  { header: '预测到达时间', value: (r) => dateTime(r.predicted_arrive_time), width: 18 },
+  { header: '预计剩余分钟', value: (r) => r.remaining_minutes, type: 'number', width: 14 },
+  { header: '延期分钟', value: (r) => r.delay_minutes, type: 'number', width: 12 },
   { header: '状态', value: (r) => TASK_STATUS_LABELS[r.status] || r.status, width: 14 },
+  { header: '准点情况', value: (r) => TIMELINESS_LABELS[r.timeliness] || '-', width: 12 },
   { header: '创建时间', value: (r) => dateTime(r.create_time), width: 18 },
 ];
 
@@ -198,11 +218,12 @@ const TASK_EXPORT_COLUMNS = [
 async function listTasks(req, res) {
   const q = taskQuery(req);
   const { page, size, offset } = pageOf(q);
-  const { whereSql, params } = taskWhere(q, await accessOf(req));
+  const nowText = shanghaiNowText();
+  const { whereSql, params } = taskWhere(q, await accessOf(req), nowText);
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM shipping_task t ${whereSql}`, params);
   const list = await query(
-    `${TASK_SELECT}
+    `${taskSelect(nowText)}
      ${whereSql}
      ORDER BY t.create_time DESC, t.id DESC
      LIMIT ? OFFSET ?`,
@@ -215,9 +236,10 @@ router.post('/queryPage', wrap(listTasks));
 
 // ============ 导出：按当前筛选条件导出全部（不分页） ============
 async function exportTasks(req, res) {
-  const { whereSql, params } = taskWhere(taskQuery(req), await accessOf(req));
+  const nowText = shanghaiNowText();
+  const { whereSql, params } = taskWhere(taskQuery(req), await accessOf(req), nowText);
   const rows = await query(
-    `${TASK_SELECT}
+    `${taskSelect(nowText)}
      ${whereSql}
      ORDER BY t.create_time DESC, t.id DESC
      LIMIT 50000`,
@@ -231,8 +253,10 @@ router.post('/export', wrap(exportTasks));
 // ============ 详情：head + 车辆 + 派单记录 + 状态日志 + 轨迹 + 电子签 ============
 router.get('/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
+  const nowText = shanghaiNowText();
   const [task] = await query(
-    `SELECT t.*, c.carrier_name, c.carrier_code, d.driver_name, d.phone AS driver_phone
+    `SELECT t.*, c.carrier_name, c.carrier_code, d.driver_name, d.phone AS driver_phone,
+            ${timelinessSql(nowText)} AS timeliness
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
      LEFT JOIN driver d ON d.id = t.driver_id
@@ -254,6 +278,13 @@ router.get('/:id', wrap(async (req, res) => {
     query('SELECT * FROM transport_track WHERE task_id = ? AND deleted = 0 ORDER BY report_time, id', [id]),
     query('SELECT * FROM esign_record WHERE task_id = ? AND deleted = 0 ORDER BY initiate_time, id', [id]),
   ]);
+
+  try {
+    const lastTrack = tracks.length ? tracks[tracks.length - 1] : null;
+    task.remaining_minutes = await refreshRemainingMinutes(task, lastTrack);
+  } catch (error) {
+    console.error(`[预计剩余时间] 任务 ${task.id} 详情刷新失败：${error.message}`);
+  }
 
   ok(res, {
     task,

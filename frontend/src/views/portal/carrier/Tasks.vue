@@ -9,13 +9,14 @@ import type { DataTableColumns, SelectOption } from 'naive-ui'
 import { NButton } from 'naive-ui'
 import { useMessage } from 'naive-ui'
 import StatusBadge from '@/components/portal/StatusBadge.vue'
+import StatusTag from '@/components/StatusTag.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import AssignDriverModal from '@/components/portal/AssignDriverModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
 import { fetchCarrierTasks } from '@/services/portal'
 import type { PortalTask } from '@/services/portal'
-import { dateOnly } from '@/utils/format'
+import { dateOnly, datetime } from '@/utils/format'
 import { useSessionStore } from '@/stores/session'
 
 const route = useRoute()
@@ -118,6 +119,20 @@ function openDetail(row: PortalTask) {
   detailState.show = true
 }
 
+function formatDelay(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '-'
+  const totalMinutes = Math.round(Number(value))
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return '-'
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0 || !parts.length) parts.push(`${minutes} 分`)
+  return parts.join(' ')
+}
+
 const baseColumns: DataTableColumns<PortalTask> = [
   {
     title: '序号',
@@ -144,11 +159,34 @@ const baseColumns: DataTableColumns<PortalTask> = [
   },
   { title: '订单号', key: 'order_no', width: 150, resizable: true, render: (row) => row.order_no || '-' },
   { title: '发运申请号', key: 'apply_no', width: 150, resizable: true, render: (row) => row.apply_no || '-' },
-  { title: '客户', key: 'customer_name', width: 140, resizable: true, ellipsis: { tooltip: true } },
+  { title: '客户名称', key: 'customer_name', width: 160, resizable: true, ellipsis: { tooltip: true } },
+  {
+    title: 'VIN',
+    key: 'vins',
+    width: 190,
+    resizable: true,
+    render: (row) => row.vins || '-',
+  },
+  {
+    title: '发运地点',
+    key: 'ship_location',
+    width: 160,
+    resizable: true,
+    ellipsis: { tooltip: true },
+    render: (row) => row.ship_location || '-',
+  },
+  {
+    title: '交付地址',
+    key: 'delivery_address',
+    width: 220,
+    resizable: true,
+    ellipsis: { tooltip: true },
+    render: (row) => row.delivery_address || '-',
+  },
   {
     title: '运输路线',
     key: 'route',
-    width: 260,
+    width: 220,
     resizable: true,
     ellipsis: { tooltip: true },
     render: (row) =>
@@ -156,11 +194,46 @@ const baseColumns: DataTableColumns<PortalTask> = [
   },
   {
     title: '车辆',
-    key: 'vins',
-    width: 170,
+    key: 'vehicle_models',
+    width: 140,
     resizable: true,
     ellipsis: { tooltip: true },
-    render: (row) => row.vins || '-',
+    render: (row) => row.vehicle_models || '-',
+  },
+  {
+    title: '计划提车日期',
+    key: 'plan_pickup_date',
+    width: 120,
+    resizable: true,
+    render: (row) => dateOnly(row.plan_pickup_date),
+  },
+  {
+    title: '司机提车时间',
+    key: 'ship_time',
+    width: 170,
+    resizable: true,
+    render: (row) => (row.ship_time ? datetime(row.ship_time) : '-'),
+  },
+  {
+    title: '出库日期',
+    key: 'outbound_date',
+    width: 170,
+    resizable: true,
+    render: (row) => (row.outbound_date ? datetime(row.outbound_date) : '-'),
+  },
+  {
+    title: '到达日期',
+    key: 'arrive_time',
+    width: 170,
+    resizable: true,
+    render: (row) => (row.arrive_time ? datetime(row.arrive_time) : '-'),
+  },
+  {
+    title: '里程',
+    key: 'mileage',
+    width: 96,
+    resizable: true,
+    render: (row) => (row.mileage === null || row.mileage === undefined || row.mileage === '' ? '-' : `${row.mileage} km`),
   },
   {
     title: '计划运费',
@@ -171,11 +244,12 @@ const baseColumns: DataTableColumns<PortalTask> = [
     render: (row) => (row.plan_freight == null ? '-' : `¥ ${Number(row.plan_freight).toFixed(2)}`),
   },
   {
-    title: '状态',
-    key: 'status',
-    width: 100,
+    title: '承运商',
+    key: 'carrier_name',
+    width: 170,
     resizable: true,
-    render: (row) => h(StatusBadge, { status: row.status, size: 'small' }),
+    ellipsis: { tooltip: true },
+    render: (row) => row.carrier_name || '-',
   },
   {
     title: '司机',
@@ -185,11 +259,32 @@ const baseColumns: DataTableColumns<PortalTask> = [
     render: (row) => (row.driver_name ? `${row.driver_name}` : '待指派'),
   },
   {
-    title: '计划提车日期',
-    key: 'plan_pickup_date',
-    width: 120,
+    title: '状态',
+    key: 'status',
+    width: 100,
     resizable: true,
-    render: (row) => dateOnly(row.plan_pickup_date),
+    render: (row) => h(StatusBadge, { status: row.status, size: 'small' }),
+  },
+  {
+    title: '准点情况',
+    key: 'timeliness',
+    width: 108,
+    resizable: true,
+    render: (row) => h(StatusTag, { type: 'timeliness', value: row.timeliness }),
+  },
+  {
+    title: '延期时间',
+    key: 'delay_minutes',
+    width: 140,
+    resizable: true,
+    render: (row) => formatDelay(row.delay_minutes),
+  },
+  {
+    title: '创建时间',
+    key: 'create_time',
+    width: 170,
+    resizable: true,
+    render: (row) => (row.create_time ? datetime(row.create_time) : '-'),
   },
   {
     title: '操作',
@@ -214,18 +309,7 @@ const baseColumns: DataTableColumns<PortalTask> = [
   },
 ]
 
-const columns = computed<DataTableColumns<PortalTask>>(() => {
-  if (!showCarrier.value) return baseColumns
-  const carrierColumn: DataTableColumns<PortalTask>[number] = {
-    title: '承运商',
-    key: 'carrier_name',
-    width: 170,
-    resizable: true,
-    ellipsis: { tooltip: true },
-    render: (row) => row.carrier_name || '-',
-  }
-  return [baseColumns[0], carrierColumn, ...baseColumns.slice(1)]
-})
+const columns = computed<DataTableColumns<PortalTask>>(() => baseColumns)
 
 onMounted(load)
 </script>
@@ -308,7 +392,7 @@ onMounted(load)
         :loading="loading"
         :row-key="(row: PortalTask) => row.id"
         :bordered="false"
-        :scroll-x="1820"
+        :scroll-x="3480"
         size="small"
       />
       <div class="page-pager">

@@ -245,3 +245,18 @@ INSERT INTO sys_sequences (seq_key, seq_val, create_name) VALUES
 ('YF:20261013', 1, '狮桥物流'),
 ('YF:20261014', 1, '狮桥物流'),
 ('PD:20261018', 1, '系统管理员');
+
+-- 预测到达、延期：与 backend/src/services/taskEstimate.js 同一公式。预计剩余分钟由后端按导航里程补写。
+UPDATE shipping_task
+   SET predicted_arrive_time = CAST(DATE_FORMAT(
+         DATE_ADD(create_time, INTERVAL ((24 + mileage / 500 * 24) * 3600) SECOND),
+         '%Y-%m-%d %H:%i:00') AS DATETIME)
+ WHERE deleted = 0 AND mileage IS NOT NULL AND mileage > 0 AND predicted_arrive_time IS NULL;
+
+UPDATE shipping_task
+   SET delay_minutes = TIMESTAMPDIFF(MINUTE, predicted_arrive_time, arrive_time)
+ WHERE deleted = 0
+   AND predicted_arrive_time IS NOT NULL
+   AND arrive_time IS NOT NULL
+   AND TIMESTAMPDIFF(MINUTE, predicted_arrive_time, arrive_time) > 0
+   AND delay_minutes IS NULL;

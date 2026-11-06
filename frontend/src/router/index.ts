@@ -63,6 +63,21 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '运输监控', group: '运输调度' },
       },
       {
+        path: 'waybill-report',
+        name: 'waybill-report',
+        component: () => import('@/views/reports/waybill.vue'),
+        meta: { title: '整车运输 · 运单月报', group: '报表' },
+      },
+      {
+        path: 'reports',
+        name: 'reports',
+        component: () => import('@/views/reports/index.vue'),
+        meta: { title: '整车运输', group: '报表' },
+      },
+      { path: 'reports/shipping', redirect: '/reports' },
+      { path: 'reports/status', redirect: '/reports' },
+      { path: 'reports/carriers', redirect: '/reports' },
+      {
         path: 'freight',
         name: 'freight',
         component: () => import('@/views/settlement/freight/index.vue'),
@@ -120,11 +135,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '司机管理', group: '运力管理' },
       },
       {
-        path: 'messages',
-        name: 'portal-carrier-messages',
-        component: () => import('@/views/portal/carrier/Messages.vue'),
-        meta: { title: '消息中心', group: '消息中心' },
+        path: 'esigns',
+        name: 'portal-carrier-esigns',
+        component: () => import('@/views/portal/carrier/Esigns.vue'),
+        meta: { title: '电子签', group: '运输协同' },
       },
+      { path: 'messages', redirect: '/portal/carrier/tasks' },
     ],
   },
   { path: '/portal/driver', redirect: '/m/tasks' },
@@ -215,9 +231,9 @@ router.beforeEach((to) => {
 })
 
 function portalPermOf(path: string) {
+  if (path.startsWith('/portal/carrier/esigns')) return 'portal.tasks:view'
   if (path.startsWith('/portal/carrier/tasks')) return 'portal.tasks:view'
   if (path.startsWith('/portal/carrier/drivers')) return 'portal.drivers:view'
-  if (path.startsWith('/portal/carrier/messages')) return 'portal.messages:view'
   if (path.startsWith('/portal/carrier/dashboard')) return 'portal.dashboard:view'
   return ''
 }

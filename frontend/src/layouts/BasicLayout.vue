@@ -151,6 +151,12 @@ const CARRIER_MENU: MenuGroup[] = [
         perm: 'portal.tasks:view',
         icon: '<path d="M7 2.5h7l4 4v15H7z"/><path d="M14 2.5v5h5"/><path d="M10 13h5M10 17h5"/>',
       },
+      {
+        path: '/portal/carrier/esigns',
+        title: '电子签',
+        perm: 'portal.tasks:view',
+        icon: '<path d="M7 3.5h8l3 3v14H7z"/><path d="M15 3.5v4h4"/><path d="M10 12h5M10 16h3"/>',
+      },
     ],
   },
   {
@@ -161,17 +167,6 @@ const CARRIER_MENU: MenuGroup[] = [
         title: '司机管理',
         perm: 'portal.drivers:view',
         icon: '<circle cx="12" cy="7.5" r="3.4"/><path d="M5 20c0-3.6 3.1-6.3 7-6.3s7 2.7 7 6.3"/>',
-      },
-    ],
-  },
-  {
-    group: '消息中心',
-    items: [
-      {
-        path: '/portal/carrier/messages',
-        title: '消息中心',
-        perm: 'portal.messages:view',
-        icon: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 10h8M8 13h5"/>',
       },
     ],
   },
@@ -225,6 +220,22 @@ const menu = computed(() => {
   })
   const carrier = moduleNode('carrier', '承运商', USER_ICON, groupNodes(CARRIER_MENU, granted, 'carrier'))
   if (carrier) nodes.push(carrier)
+  const reportItem: MenuLeaf = {
+    path: '/waybill-report',
+    title: '运单月报',
+    perm: 'tasks:view',
+    icon: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/>',
+  }
+  if (allowed(reportItem, granted)) {
+    const reports = moduleNode('reports', '报表', reportItem.icon, [{
+      kind: 'link',
+      key: reportItem.path,
+      title: reportItem.title,
+      icon: reportItem.icon,
+      path: reportItem.path,
+    }])
+    if (reports) nodes.push(reports)
+  }
   const base = moduleNode('base', '基础数据', DB_ICON, groupNodes(BASE_GROUPS, granted).flatMap((node) => (
     node.kind === 'branch' ? node.children : [node]
   )))

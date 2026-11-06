@@ -215,6 +215,18 @@ async function assertCarrierExists(carrierId) {
   return rows[0];
 }
 
+/** 一个手机号只对应一份司机档案。同名、同身份证可以再挂另一个手机号。 */
+async function assertPhoneIsOneProfile(phone, excludeId, conn) {
+  const rows = await queryRows(
+    conn,
+    `SELECT id, driver_name FROM driver WHERE phone = ? AND deleted = 0${excludeId ? ' AND id != ?' : ''} LIMIT 1`,
+    excludeId ? [phone, excludeId] : [phone]
+  );
+  if (rows.length) {
+    throw errBiz(`手机号 ${phone} 已对应司机档案「${rows[0].driver_name}」，一个手机号只能有一份档案`);
+  }
+}
+
 /** 第三方司机ID去重（A0002）：承运商内唯一 */
 async function assertExternalDriverIdUnique(externalDriverId, carrierId, excludeId, conn) {
   if (!externalDriverId) return;
@@ -238,12 +250,7 @@ async function createDriver(body, conn) {
   }
   await assertCarrierExists(v.carrier_id);
 
-  const dup = await queryRows(
-    conn,
-    'SELECT id FROM driver WHERE carrier_id = ? AND id_card = ? AND deleted = 0',
-    [v.carrier_id, v.id_card]
-  );
-  if (dup.length) throw errBiz('该承运商下已存在相同身份证号的司机，请勿重复添加');
+  await assertPhoneIsOneProfile(v.phone, null, conn);
   await assertExternalDriverIdUnique(v.external_driver_id, v.carrier_id, null, conn);
 
   const inserted = await queryRows(
@@ -384,7 +391,7 @@ router.post('/import', upload.single('file'), wrap(async (req, res) => {
   ok(res, { total: results.length, success, failed, results }, `司机导入完成：成功 ${success} 条，失败 ${failed} 条`);
 }));
 
-/** 新增司机：source=1 自建；同一承运商内身份证唯一(A0002) */
+/** 新增司机：source=1 自建。一个手机号一份档案，同名可以有多份。 */
 router.post('/', wrap(async (req, res) => {
   const access = await accessOf(req);
   const created = await withTransaction((conn) => createDriver({ ...req.body, __access: access }, conn));
@@ -418,12 +425,8 @@ router.put('/:id', wrap(async (req, res) => {
       [id]
     );
     if (active.length) throw errBiz('该司机存在在途任务，暂不能更换所属承运商');
-    const dup = await query(
-      'SELECT id FROM driver WHERE carrier_id = ? AND id_card = ? AND deleted = 0 AND id != ?',
-      [v.carrier_id, v.id_card, id]
-    );
-    if (dup.length) throw errBiz('目标承运商下已存在相同身份证号的司机档案');
   }
+  await assertPhoneIsOneProfile(v.phone, id);
   await assertExternalDriverIdUnique(v.external_driver_id, v.carrier_id, id);
 
   await withTransaction(async (conn) => {

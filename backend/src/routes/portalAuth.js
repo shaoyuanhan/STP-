@@ -230,6 +230,24 @@ router.post('/driver-login', wrap(async (req, res) => {
   const account = pickDriverAccount(drivers, req.body.carrier_id);
   if (!account) throw errAuth('该承运商下没有此司机账号');
   if (!verifyPassword(password, account.password_hash)) throw errAuth('账号不存在或密码错误');
+  if (!req.body.carrier_id && drivers.length > 1) {
+    const enabled = (await driverProfiles(account.phone)).filter((d) => d.status === 1);
+    if (enabled.length > 1) {
+      const ticket = await createLoginTicket(account.phone);
+      return ok(res, {
+        need_choice: true,
+        ticket,
+        expire_in: TICKET_TTL_SECONDS,
+        carriers: enabled.map((d) => ({
+          carrier_id: d.carrier_id,
+          carrier_name: d.carrier_name,
+          driver_id: d.driver_id,
+          driver_name: d.driver_name,
+          active_task_count: d.active_task_count,
+        })),
+      }, '该手机号属于多家承运商，请选择要登录的承运商');
+    }
+  }
   await issueLogin(res, account);
 }));
 
@@ -283,8 +301,7 @@ router.post('/sms-code', wrap(async (req, res) => {
  *
  * 承运商定位规则：
  *   1. 只有一份启用档案 → 直接登录；
- *   2. 多份档案且只有一份有进行中任务 → 自动登录该承运商；
- *   3. 其余情况 → 返回承运商列表和一次性 ticket，由司机选择后再换 token。
+ *   2. 同一手机号有多家承运商 → 先返回承运商列表和一次性 ticket，选完再进任务列表。
  */
 router.post('/sms-login', wrap(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
@@ -314,9 +331,6 @@ router.post('/sms-login', wrap(async (req, res) => {
   }
 
   if (enabled.length === 1) return loginDriver(res, enabled[0]);
-
-  const working = enabled.filter((d) => d.active_task_count > 0);
-  if (working.length === 1) return loginDriver(res, working[0], { auto_selected: true });
 
   const ticket = await createLoginTicket(phone);
   return ok(res, {

@@ -18,7 +18,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import ConfirmAction from '@/components/ConfirmAction.vue'
 import PhoneInput from '@/components/PhoneInput.vue'
 import DetailSection from '@/components/DetailSection.vue'
-import { createCarrier, exportCarriers, listCarriers, updateCarrier, updateCarrierStatus } from '@/services/carriers'
+import { createCarrier, exportCarriers, getCarrier, listCarriers, updateCarrier, updateCarrierStatus } from '@/services/carriers'
 import { dateOnly, datetime, formatPhone } from '@/utils/format'
 import type { Carrier, CarrierPayload, CarrierQuery, CarrierStatus } from '@/types/api'
 
@@ -30,6 +30,10 @@ interface PageTableHandle {
 
 const message = useMessage()
 const filterExpanded = ref(false)
+
+function overtimeCount(value: number | null | undefined) {
+  return h('span', { style: { color: '#d03050' } }, String(Number(value) || 0))
+}
 
 /**
  * 成功提示文案：优先用后端信封 message（正式环境由后端下发），
@@ -156,6 +160,10 @@ const columns: DataTableColumns<Carrier> = [
     width: 86,
     render: (row) => String(row.driver_count ?? 0),
   },
+  { title: '准点', key: 'arrived_punctual', width: 72, align: 'right', render: (row) => String(Number(row.arrived_punctual) || 0) },
+  { title: '到达晚点', key: 'arrived_late', width: 88, align: 'right', render: (row) => String(Number(row.arrived_late) || 0) },
+  { title: '到达超时', key: 'arrived_over', width: 88, align: 'right', render: (row) => overtimeCount(row.arrived_over) },
+  { title: '准点率', key: 'on_time_rate', width: 80, align: 'right', render: (row) => row.on_time_rate || '-' },
   {
     title: '状态',
     key: 'status',
@@ -210,11 +218,20 @@ const columns: DataTableColumns<Carrier> = [
 
 // ---------------- 详情抽屉 ----------------
 const showDetail = ref(false)
+const detailLoading = ref(false)
 const detailRow = ref<Carrier | null>(null)
 
-function openDetail(row: Carrier) {
+async function openDetail(row: Carrier) {
   detailRow.value = row
   showDetail.value = true
+  detailLoading.value = true
+  try {
+    detailRow.value = await getCarrier(row.id)
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '详情加载失败')
+  } finally {
+    detailLoading.value = false
+  }
 }
 
 // ---------------- 新增 / 编辑弹窗 ----------------
@@ -388,9 +405,6 @@ async function confirmStatusChange() {
     <!-- 列表 -->
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
-        <span class="table-toolbar__hint">
-          承运商编码由系统自动生成（CAR-XXX）；已停用的承运商不可被派单，在途运单不受影响
-        </span>
         <div class="table-toolbar__actions">
           <n-button :loading="exporting" @click="handleExport">导出</n-button>
           <n-button type="primary" @click="openForm(null)">新增承运商</n-button>
@@ -401,7 +415,7 @@ async function confirmStatusChange() {
         :columns="columns"
         :remote="fetchCarriers"
         :query="applied"
-        :scroll-x="1530"
+        :scroll-x="1854"
       />
     </n-card>
 
@@ -412,6 +426,7 @@ async function confirmStatusChange() {
       placement="right"
     >
       <n-drawer-content title="承运商详情" closable :native-scrollbar="false">
+        <n-spin :show="detailLoading">
         <div v-if="detailRow" class="carrier-detail">
           <DetailSection title="基本信息" :column="2">
             <n-descriptions-item label="承运商编码">{{ detailRow.carrier_code }}</n-descriptions-item>
@@ -429,6 +444,20 @@ async function confirmStatusChange() {
             </n-descriptions-item>
           </DetailSection>
 
+          <DetailSection title="在途" :column="3">
+            <n-descriptions-item label="在途">{{ Number(detailRow.transit_total) || 0 }}</n-descriptions-item>
+            <n-descriptions-item label="晚点">{{ Number(detailRow.transit_late) || 0 }}</n-descriptions-item>
+            <n-descriptions-item label="超时"><span class="is-over">{{ Number(detailRow.transit_over) || 0 }}</span></n-descriptions-item>
+          </DetailSection>
+
+          <DetailSection title="承运商考核" :column="3">
+            <n-descriptions-item label="准点">{{ Number(detailRow.arrived_punctual) || 0 }}</n-descriptions-item>
+            <n-descriptions-item label="晚点">{{ Number(detailRow.arrived_late) || 0 }}</n-descriptions-item>
+            <n-descriptions-item label="超时"><span class="is-over">{{ Number(detailRow.arrived_over) || 0 }}</span></n-descriptions-item>
+            <n-descriptions-item label="准点率">{{ detailRow.on_time_rate || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="说明" :span="3">准点率 = 准点 / 已到达；在途的晚点和超时不计入承运商考核；不足 1 分钟算准点，晚满 1 分钟到 24 小时算晚点，超过 24 小时算超时。</n-descriptions-item>
+          </DetailSection>
+
           <DetailSection title="审计信息" :column="2">
             <n-descriptions-item label="创建人">{{ detailRow.create_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="创建时间">{{ datetime(detailRow.create_time) }}</n-descriptions-item>
@@ -436,6 +465,7 @@ async function confirmStatusChange() {
             <n-descriptions-item label="更新时间">{{ datetime(detailRow.update_time) }}</n-descriptions-item>
           </DetailSection>
         </div>
+        </n-spin>
       </n-drawer-content>
     </n-drawer>
 
@@ -560,6 +590,10 @@ async function confirmStatusChange() {
 .carrier-detail__remark {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.is-over {
+  color: #d03050;
 }
 
 /* 表单只读字段与提示 */

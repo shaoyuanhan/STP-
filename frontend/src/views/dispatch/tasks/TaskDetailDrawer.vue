@@ -16,15 +16,14 @@ import MoneyText from '@/components/MoneyText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import TransportLogAxis from './TransportLogAxis.vue'
 import { getShippingTask } from '@/services/tasks'
-import { fetchRemainingKm } from '@/lib/amapRoute'
-import { dateOnly, datetime, formatPhone, parseDate } from '@/utils/format'
+import { dateOnly, datetime, formatPhone } from '@/utils/format'
 import type {
   ShippingTask,
   ShippingTaskDetail,
   ShippingTaskVehicle,
   TaskStatusLog,
 } from '@/types/api'
-import { describeApiError } from './shared'
+import { describeApiError, prototypeEsignSample } from './shared'
 
 /**
  * 详情 head 扩展：后端详情 SQL 返回 c.carrier_code，
@@ -32,9 +31,6 @@ import { describeApiError } from './shared'
  */
 interface TaskHeadExt extends ShippingTask {
   carrier_code?: string | null
-  /** 终点坐标（后端详情返回 t.*，公共类型未声明），用于计算剩余导航里程 */
-  end_longitude?: number | string | null
-  end_latitude?: number | string | null
 }
 
 const props = defineProps<{
@@ -64,7 +60,6 @@ async function loadDetail() {
     const data = await getShippingTask(id)
     if (current !== reqId) return
     detail.value = data
-    void loadRemainingRoute()
   } catch (error) {
     if (current !== reqId) return
     detail.value = null
@@ -87,6 +82,7 @@ function close() {
 
 // ---------------- 展示数据 ----------------
 const task = computed<TaskHeadExt | null>(() => (detail.value?.task ?? null) as TaskHeadExt | null)
+const esignSample = computed(() => prototypeEsignSample(task.value ?? { id: props.taskId }))
 const vehicles = computed<ShippingTaskVehicle[]>(() => detail.value?.vehicles ?? [])
 const statusLogs = computed<TaskStatusLog[]>(() => detail.value?.statusLogs ?? [])
 
@@ -95,57 +91,32 @@ function hasValue(value: unknown): boolean {
   return value !== null && value !== undefined && value !== ''
 }
 
-/**
- * 预测到达时间：运单同步（任务创建）+ 24h 视作出库转在途，再按司机日均 500km 折算在途时长
- * 预测到达 = 运单同步时间 + 24h + 里程 / 500 * 24h
- */
-const TRANSIT_START_HOURS = 24
-const DAILY_MILEAGE = 500
-const HOUR_MS = 60 * 60 * 1000
-
-const predictedArriveTime = computed<Date | null>(() => {
-  const base = parseDate(task.value?.create_time)
-  const mileage = Number(task.value?.mileage)
-  if (!base || !Number.isFinite(mileage) || mileage <= 0) return null
-  const hours = TRANSIT_START_HOURS + (mileage / DAILY_MILEAGE) * 24
-  const arrival = new Date(base.getTime() + hours * HOUR_MS)
-  arrival.setSeconds(0, 0)
-  return arrival
-})
-
-/**
- * 预计剩余时间：高德驾车路线算出最近上报点 → 终点的导航距离（非直线距离），
- * 再按司机日均 500km 折算；无轨迹点、取不到终点或已完结时为 -
- */
-const remainingKm = ref<number | null>(null)
-const lastTrack = computed(() => {
-  const list = detail.value?.tracks ?? []
-  return list.length ? list[list.length - 1] : null
-})
-
-/** 剩余时长文案：按日均里程折算，超过 1 天显示「X 天 Y 小时」 */
-const remainingTimeText = computed(() => {
-  if (remainingKm.value === null) return null
-  const totalMinutes = Math.max(0, Math.round((remainingKm.value / DAILY_MILEAGE) * 24 * 60))
+/** 预计剩余时间文案。分钟数由后端按导航里程 / 日均 500km 折算后下发 */
+function formatRemaining(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null
+  const totalMinutes = Math.round(Number(value))
+  if (!Number.isFinite(totalMinutes) || totalMinutes < 0) return null
   const days = Math.floor(totalMinutes / (24 * 60))
   const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
   const minutes = totalMinutes % 60
   if (days > 0) return `约 ${days} 天 ${hours} 小时`
   if (hours > 0) return `约 ${hours} 小时 ${minutes} 分`
   return `约 ${minutes} 分`
-})
+}
 
-let routeReqId = 0
-
-/** 计算剩余导航距离；取不到时保持 -，不影响详情其它内容 */
-async function loadRemainingRoute() {
-  const current = ++routeReqId
-  remainingKm.value = null
-  const t = task.value
-  if (!t) return
-  const km = await fetchRemainingKm({ ...t, lastTrack: lastTrack.value })
-  if (current !== routeReqId) return
-  remainingKm.value = km
+/** 延期时间文案。未延期后端不记，这里显示 - */
+function formatDelay(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null
+  const totalMinutes = Math.round(Number(value))
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return null
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0 || !parts.length) parts.push(`${minutes} 分`)
+  return parts.join(' ')
 }
 
 /** 派单备注：取最近一次派单/改派记录的 remark（契约：派单备注存 dispatch_record.remark） */
@@ -224,6 +195,21 @@ const cancelRecords = computed<string[]>(() => {
             </n-descriptions-item>
           </DetailSection>
 
+          <DetailSection title="电子签">
+            <n-descriptions-item label="签署流程ID">{{ esignSample.flowId }}</n-descriptions-item>
+            <n-descriptions-item label="阶段">{{ esignSample.stage }}</n-descriptions-item>
+            <n-descriptions-item label="流程状态">
+              <span :class="esignSample.signed ? 'proto-sign proto-sign--done' : 'proto-sign proto-sign--open'">
+                {{ esignSample.flowStatus }}
+              </span>
+            </n-descriptions-item>
+            <n-descriptions-item label="对狮桥">
+              <span :class="esignSample.signed ? 'proto-sign proto-sign--done' : 'proto-sign proto-sign--open'">
+                {{ esignSample.lion }}
+              </span>
+            </n-descriptions-item>
+          </DetailSection>
+
           <!-- 物料明细 -->
           <DetailSection
             v-for="(vehicle, index) in vehicles"
@@ -266,10 +252,13 @@ const cancelRecords = computed<string[]>(() => {
               {{ task.delivery_address || '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="预测到达时间">
-              {{ predictedArriveTime ? datetime(predictedArriveTime) : '-' }}
+              {{ task.predicted_arrive_time ? datetime(task.predicted_arrive_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="准点情况">
+              <StatusTag type="timeliness" :value="task.timeliness" />
             </n-descriptions-item>
             <n-descriptions-item label="预计剩余时间">
-              {{ remainingTimeText || '-' }}
+              {{ formatRemaining(task.remaining_minutes) || '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="司机提车时间">
               {{ task.ship_time ? datetime(task.ship_time) : '-' }}
@@ -279,6 +268,9 @@ const cancelRecords = computed<string[]>(() => {
             </n-descriptions-item>
             <n-descriptions-item label="到达时间">
               {{ task.arrive_time ? datetime(task.arrive_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="延期时间">
+              {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="里程">
               {{ hasValue(task.mileage) ? `${task.mileage} km` : '-' }}
@@ -348,6 +340,14 @@ const cancelRecords = computed<string[]>(() => {
 
 .muted {
   color: #999999;
+}
+
+.proto-sign--done {
+  color: #18a058;
+}
+
+.proto-sign--open {
+  color: #f0a020;
 }
 
 .pre-wrap {

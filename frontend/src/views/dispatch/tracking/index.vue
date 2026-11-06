@@ -14,6 +14,7 @@ import { matchCityGeo } from '@/lib/china-map'
 import { datetime, formatPhone } from '@/utils/format'
 import ChinaMap from '@/components/ChinaMap.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import MonthSummary from './MonthSummary.vue'
 
 type Scope = 'transit' | 'history'
 
@@ -29,7 +30,6 @@ const loading = ref(false)
 const error = ref('')
 const rows = ref<TrackingTask[]>([])
 const selectedId = ref<number | null>(null)
-const cardOpen = ref(true)
 const detail = ref<TrackingTaskDetail | null>(null)
 
 const draft = reactive({
@@ -72,6 +72,15 @@ async function loadCarrierOptions() {
 
 const isHistory = computed(() => scope.value === 'history')
 const selected = computed(() => rows.value.find((row) => row.id === selectedId.value) ?? null)
+const listPunctual = computed(() => {
+  const counts = { PUNCTUAL: 0, WITHIN_GRACE: 0, OVER_GRACE: 0 }
+  for (const row of rows.value) {
+    if (row.timeliness === 'PUNCTUAL' || row.timeliness === 'WITHIN_GRACE' || row.timeliness === 'OVER_GRACE') {
+      counts[row.timeliness] += 1
+    }
+  }
+  return counts
+})
 
 function placeOf(text?: string | null) {
   const hit = matchCityGeo(String(text ?? ''))
@@ -94,8 +103,29 @@ function shortPlace(text?: string | null): string {
 
 const origin = computed(() => placeOf(selected.value?.ship_location))
 const dest = computed(() => placeOf(selected.value?.delivery_address))
+const arrived = computed(() => {
+  const status = selected.value?.status
+  return isHistory.value || status === 'ARRIVED' || status === 'FINISHED'
+})
+
+/** 到达时间之后的位置回传视为司机到达位置，用来替换交付终点。不另开接口。 */
+const arrivalReport = computed(() => {
+  const tracks = detail.value?.tracks ?? []
+  const arriveAt = detail.value?.task?.arrive_time
+  if (!arriveAt) return null
+  const later = tracks.filter((track) => track.report_time && String(track.report_time) >= String(arriveAt))
+  return later[later.length - 1] ?? null
+})
+
+const reportedTracks = computed(() => {
+  const tracks = detail.value?.tracks ?? []
+  const endpointId = arrivalReport.value?.id
+  if (endpointId == null) return tracks
+  return tracks.filter((track) => track.id !== endpointId)
+})
+
 const stops = computed(() =>
-  (detail.value?.tracks ?? [])
+  reportedTracks.value
     .map((track: TransportTrack) => ({
       lng: Number(track.longitude),
       lat: Number(track.latitude),
@@ -103,12 +133,28 @@ const stops = computed(() =>
     }))
     .filter((point) => Number.isFinite(point.lng) && Number.isFinite(point.lat)),
 )
-const arrived = computed(() => {
-  const status = selected.value?.status
-  return isHistory.value || status === 'ARRIVED' || status === 'FINISHED'
+
+const arrival = computed(() => {
+  if (!arrived.value) return null
+  const report = arrivalReport.value
+  const reportLng = Number(report?.longitude)
+  const reportLat = Number(report?.latitude)
+  if (Number.isFinite(reportLng) && Number.isFinite(reportLat)) {
+    return {
+      lng: reportLng,
+      lat: reportLat,
+      label: '到达',
+      tip: report?.location_desc || '到达',
+    }
+  }
+  const task = detail.value?.task as { end_longitude?: number | string | null; end_latitude?: number | string | null } | undefined
+  const lng = Number(task?.end_longitude)
+  const lat = Number(task?.end_latitude)
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null
+  return { lng, lat, label: '到达', tip: task ? '交付地点' : '到达' }
 })
 const hasRoute = computed(() => Boolean(origin.value || dest.value || stops.value.length))
-const fitAvoid = computed(() => (cardOpen.value && selected.value ? [72, 88, 620, 140] : [48, 72, 300, 80]))
+const fitAvoid = computed(() => (arrived.value && selected.value ? [48, 72, 660, 80] : [48, 72, 300, 80]))
 const legend = computed(() =>
   arrived.value
     ? [{ color: '#1890ff', text: '已行驶轨迹', kind: 'line' as const }]
@@ -117,27 +163,38 @@ const legend = computed(() =>
         { color: '#999999', text: '待行驶路段', kind: 'line' as const, dashed: true },
       ],
 )
-const latest = computed(() => detail.value?.tracks?.slice(-1)[0] ?? selected.value?.latest_track ?? null)
-/** 当前时速：取最近一条回传 */
-const speedText = computed(() => {
-  const speed = latest.value?.speed
-  return speed === null || speed === undefined || speed === '' ? '—' : String(speed)
-})
-/** 当前位置：取最近一条回传的描述 */
-const currentLocation = computed(() => latest.value?.location_desc || '—')
-/** 最新上报时间 */
-const latestReport = computed(() =>
-  latest.value?.report_time ? datetime(latest.value.report_time) : '—',
-)
-/** 司机 / 电话：无司机时与正式环境一致展示「暂无司机信息」 */
+const arrivalTask = computed(() => detail.value?.task)
 const driverText = computed(() => {
-  const row = selected.value
+  const row = arrivalTask.value ?? selected.value
   if (!row?.driver_name) return '暂无司机信息'
-  return row.driver_phone ? `${row.driver_name} · ${formatPhone(row.driver_phone)}` : row.driver_name
+  const phone = 'driver_phone' in row ? row.driver_phone : undefined
+  return phone ? `${row.driver_name} · ${formatPhone(phone)}` : row.driver_name
+})
+const arrivalPlace = computed(() => {
+  return arrivalReport.value?.location_desc
+    || arrivalTask.value?.delivery_address
+    || selected.value?.delivery_address
+    || '—'
+})
+const freightText = computed(() => {
+  const value = arrivalTask.value?.actual_freight
+  if (value === null || value === undefined || value === '') return '—'
+  const amount = Number(value)
+  return Number.isFinite(amount) ? amount.toFixed(2) : String(value)
+})
+const mileageText = computed(() => {
+  const value = arrivalTask.value?.mileage
+  if (value === null || value === undefined || value === '') return '—'
+  return String(value)
 })
 
 let listToken = 0
 let detailToken = 0
+
+/** 只刷新运单列表。月汇总在 MonthSummary 内单独请求。 */
+function reload() {
+  void loadList()
+}
 
 async function loadList() {
   const token = ++listToken
@@ -160,7 +217,6 @@ async function loadList() {
     const still = rows.value.some((row) => row.id === selectedId.value)
     if (!still) {
       selectedId.value = rows.value[0]?.id ?? null
-      cardOpen.value = selectedId.value != null
     }
     if (selectedId.value != null) await loadDetail(selectedId.value)
     else detail.value = null
@@ -219,19 +275,13 @@ function switchScope(next: Scope) {
 
 function pick(row: TrackingTask) {
   selectedId.value = row.id
-  cardOpen.value = true
   void loadDetail(row.id)
 }
 
-/** 取消选择：清空地图轨迹与详情卡片 */
+/** 取消选择：清空地图轨迹 */
 function clearSelection() {
   selectedId.value = null
   detail.value = null
-  cardOpen.value = false
-}
-
-function refreshDetail() {
-  if (selectedId.value != null) void loadDetail(selectedId.value)
 }
 
 watch(
@@ -260,8 +310,10 @@ onMounted(() => {
   <div class="stp-page track">
     <header class="stp-page__header">
       <h1 class="stp-page__title">运输监控</h1>
-      <n-button :loading="loading" @click="loadList">刷新列表</n-button>
+      <n-button :loading="loading" @click="reload">刷新列表</n-button>
     </header>
+
+    <MonthSummary />
 
     <n-card class="query-card" :bordered="false">
       <div class="query-bar">
@@ -329,10 +381,51 @@ onMounted(() => {
         :origin="origin"
         :dest="dest"
         :stops="stops"
+        :arrival="arrival"
         :arrived="arrived"
         :legend="legend"
         height="100%"
       />
+
+      <aside v-if="selected && arrived" class="info">
+        <div class="info__bar">
+          <div class="info__caption"><i />司机到达</div>
+          <div class="info__actions">
+            <button type="button" class="info__icon" title="关闭" @click="clearSelection">×</button>
+          </div>
+        </div>
+        <div class="info__head">
+          <b>{{ selected.task_no }}</b>
+          <StatusTag type="task" :value="selected.status" />
+        </div>
+        <p class="info__customer">{{ selected.customer_name || '—' }}</p>
+        <dl class="info__grid">
+          <div>
+            <dt>司机</dt>
+            <dd :title="driverText">{{ driverText }}</dd>
+          </div>
+          <div>
+            <dt>到达时间</dt>
+            <dd>{{ datetime(arrivalTask?.arrive_time || selected.arrive_time) }}</dd>
+          </div>
+          <div>
+            <dt>实际运费</dt>
+            <dd>{{ freightText }}</dd>
+          </div>
+          <div>
+            <dt>里程</dt>
+            <dd>{{ mileageText === '—' ? '—' : `${mileageText} km` }}</dd>
+          </div>
+        </dl>
+        <div class="info__route">
+          <p><i class="tag tag--start">起</i><span>{{ selected.ship_location || '—' }}</span></p>
+          <p><i class="tag tag--end">终</i><span>{{ arrivalPlace }}</span></p>
+        </div>
+        <div class="info__loc">
+          <span>到达位置</span>
+          <b>{{ arrivalPlace }}</b>
+        </div>
+      </aside>
 
       <aside class="dock">
         <div class="dock__head">
@@ -356,6 +449,13 @@ onMounted(() => {
           </button>
         </div>
 
+        <p class="dock__punctual">
+          <span>{{ isHistory ? '已完结' : '在途' }}</span>
+          <span class="is-ok">准点 {{ listPunctual.PUNCTUAL }}</span>
+          <span class="is-late">晚点 {{ listPunctual.WITHIN_GRACE }}</span>
+          <span class="is-over">超时 {{ listPunctual.OVER_GRACE }}</span>
+        </p>
+
         <div class="dock__list">
           <p v-if="error" class="dock__empty">{{ error }}</p>
           <p v-else-if="!loading && !rows.length" class="dock__empty">暂无运单</p>
@@ -370,6 +470,10 @@ onMounted(() => {
             <div class="row__top">
               <b>{{ row.task_no }}</b>
               <StatusTag type="task" :value="row.status" />
+            </div>
+            <div class="row__time">
+              <span>准点情况</span>
+              <StatusTag type="timeliness" :value="row.timeliness" />
             </div>
             <p class="row__customer">{{ row.customer_name || '—' }}</p>
             <div class="row__route">
@@ -396,75 +500,30 @@ onMounted(() => {
           <span>20 条/页</span>
         </div>
       </aside>
-
-      <section v-if="cardOpen && selected" class="info">
-        <header class="info__bar">
-          <span class="info__caption"><i></i>运输动态</span>
-          <span class="info__actions">
-            <button type="button" class="info__icon" title="刷新" @click="refreshDetail">⟳</button>
-            <button type="button" class="info__icon" @click="cardOpen = false">×</button>
-          </span>
-        </header>
-
-        <div class="info__head">
-          <b>{{ selected.task_no }}</b>
-          <StatusTag type="task" :value="selected.status" />
-        </div>
-        <p class="info__customer">{{ selected.customer_name || '—' }}</p>
-
-        <dl class="info__grid">
-          <div>
-            <dt>司机 / 电话</dt>
-            <dd>{{ driverText }}</dd>
-          </div>
-          <div>
-            <dt>车型</dt>
-            <dd>{{ selected.vehicle_models || '—' }}</dd>
-          </div>
-          <div>
-            <dt>VIN</dt>
-            <dd>{{ selected.vins || '—' }}</dd>
-          </div>
-        </dl>
-
-        <div class="info__route">
-          <p><i class="tag tag--start">起</i>{{ selected.ship_location || '—' }}</p>
-          <p><i class="tag tag--end">终</i>{{ selected.delivery_address || '—' }}</p>
-        </div>
-
-        <div class="info__loc">
-          <span>当前位置</span>
-          <b>{{ currentLocation }}</b>
-        </div>
-
-        <div class="info__foot">
-          <span>当前时速 <b>{{ speedText }}</b> km/h</span>
-          <span>最新上报 <b>{{ latestReport }}</b></span>
-        </div>
-      </section>
     </section>
   </div>
 </template>
 
 <style scoped>
 .track {
-  height: calc(100vh - 110px);
+  min-height: calc(100vh - 110px);
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
   padding-bottom: 20px;
-  overflow: hidden;
+  overflow: auto;
 }
 
 .track > .stp-page__header,
-.track > .query-card {
+.track > .query-card,
+.track > .month-summary {
   flex: none;
 }
 
 .stage {
   position: relative;
   flex: 1;
-  min-height: 0;
+  min-height: 460px;
   border: 1px solid #eeeeee;
   border-radius: 4px;
   overflow: hidden;
@@ -560,6 +619,30 @@ onMounted(() => {
   cursor: pointer;
 }
 
+.dock__punctual {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 14px 7px;
+  color: #999999;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.dock__punctual .is-ok {
+  color: #18a058;
+}
+
+.dock__punctual .is-late {
+  color: #f0a020;
+}
+
+.dock__punctual .is-over {
+  color: #d03050;
+}
+
 .dock__list {
   flex: 1;
   min-height: 0;
@@ -612,6 +695,23 @@ onMounted(() => {
   background: color-mix(in srgb, currentColor 10%, transparent);
   font-size: 12px;
   line-height: 20px;
+}
+
+.row__time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  color: #666666;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.row__time :deep(.status-text) {
+  font-size: 14px;
+  line-height: 22px;
+  background: none;
+  padding: 0;
 }
 
 .row__customer {
@@ -815,6 +915,13 @@ onMounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.info__grid dd :deep(.status-text) {
+  font-size: 14px;
+  line-height: 22px;
+  background: none;
+  padding: 0;
 }
 
 .info__route {

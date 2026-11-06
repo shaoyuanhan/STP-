@@ -10,6 +10,7 @@ const {
   localDateStr, assertAmount, cutStr,
 } = require('../helpers');
 const { notify } = require('./notify');
+const { delayMinutes, scheduleRemainingRefresh } = require('./taskEstimate');
 
 const PICKUP_PHOTO_MIN = Number(process.env.PICKUP_PHOTO_MIN) || 4;
 
@@ -227,13 +228,15 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, mi
     if (vehicles.length !== 1) throw errBiz('任务车辆明细异常（一车一单应为 1 台车），请联系管理员');
 
     const finalMileage = mileageNum !== null ? mileageNum : (task.mileage === null ? null : Number(task.mileage));
+    const storedArrive = dateTime || localDateTime();
+    const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
 
     await conn.query(
       `UPDATE shipping_task
-         SET status = 'ARRIVED', arrive_time = COALESCE(?, NOW()), actual_freight = ?,
-             mileage = COALESCE(?, mileage), version = version + 1, update_name = ?
+         SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
+             mileage = COALESCE(?, mileage), delay_minutes = ?, version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
-      [dateTime, freight, mileageNum, operator, task.id, task.version]
+      [storedArrive, freight, mileageNum, delay, operator, task.id, task.version]
     );
     await conn.query(
       'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
@@ -299,7 +302,7 @@ async function finishTask({ taskId, driverId, version, photos, receiver, remark,
 
     await conn.query(
       `UPDATE shipping_task
-         SET status = 'FINISHED', finish_time = NOW(), version = version + 1, update_name = ?
+         SET status = 'FINISHED', finish_time = NOW(), remaining_minutes = NULL, version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
       [operator, task.id, task.version]
     );
@@ -332,7 +335,7 @@ async function finishTask({ taskId, driverId, version, photos, receiver, remark,
 
 /** 演示用：模拟 WMS 出库（PICKED → OUTBOUND → IN_TRANSIT） */
 async function devWmsOutbound({ taskId }) {
-  return withTransaction(async (conn) => {
+  const result = await withTransaction(async (conn) => {
     const task = await lockTask(conn, taskId);
     if (task.status !== 'PICKED') {
       throw errState(`仅「已提车」任务可模拟出库，当前状态 ${task.status}`);
@@ -353,6 +356,8 @@ async function devWmsOutbound({ taskId }) {
     });
     return { task_id: task.id, task_no: task.task_no, status: 'IN_TRANSIT', version: Number(task.version) + 1 };
   });
+  scheduleRemainingRefresh(result.task_id);
+  return result;
 }
 
 /** CRM 下发发运申请这类入站生成待派单，不进入运输日志轴 */

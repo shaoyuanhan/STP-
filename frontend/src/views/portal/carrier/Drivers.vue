@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 承运商 - 司机管理
- * 新增司机（身份证已存在时仅建立本承运商关联）、编辑、启停用
+ * 新增司机（一个手机号一份档案，同名可多份）、编辑、启停用
  */
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
@@ -369,7 +369,7 @@ onMounted(load)
         </n-form-item>
       </n-form>
       <div v-if="modal.mode === 'create'" class="modal-hint">
-        驾驶证已过期不可新增；身份证号已存在的司机只会加入本承运商，不会重复建档。
+        驾驶证已过期不可新增。一个手机号一份档案；同名换手机号会另建一份，派单只指派其中一份。
       </div>
       <template #footer>
         <div class="modal-footer">

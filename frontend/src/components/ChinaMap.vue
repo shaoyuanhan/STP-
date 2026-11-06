@@ -77,6 +77,8 @@ const props = withDefaults(
     origin?: GeoPoint | null
     dest?: GeoPoint | null
     stops?: Array<GeoPoint>
+    /** 已到达后的交付坐标。只用来画「到达」虚线，不是司机上报点。 */
+    arrival?: GeoPoint | null
     cur?: GeoPoint | null
     active?: GeoPoint | null
     originLabel?: string
@@ -94,7 +96,7 @@ const props = withDefaults(
     hubs?: MapHub[]
     legend?: LegendItem[] | null
     routeAlert?: boolean
-    /** 已到达或已完结：终点并入已行驶实线，不再画未行驶虚线 */
+    /** 已到达或已完结：从最后上报点到交付坐标画「到达」虚线，不并入司机轨迹 */
     arrived?: boolean
     height?: number | string
   }>(),
@@ -102,6 +104,7 @@ const props = withDefaults(
     origin: null,
     dest: null,
     stops: () => [],
+    arrival: null,
     cur: null,
     active: null,
     originLabel: '',
@@ -567,17 +570,33 @@ function paintDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
     .map((stop) => resolvePoint(stop, stop.label))
     .filter((item): item is LngLat => item !== null)
   const cur = resolvePoint(props.cur, props.curLabel)
+  const arrival = resolvePoint(props.arrival, '到达')
   const traveled: Array<[number, number]> = []
   if (origin) traveled.push([origin.lng, origin.lat])
   stops.forEach((stop) => traveled.push([stop.lng, stop.lat]))
   if (cur) traveled.push([cur.lng, cur.lat])
   const tail = traveled[traveled.length - 1]
-  if (props.arrived && dest) traveled.push([dest.lng, dest.lat])
+  let drewArrival = false
+  if (props.arrived && arrival && traveled.length) {
+    const from = traveled[traveled.length - 1]!
+    const dist = Math.hypot(arrival.lng - from[0], arrival.lat - from[1])
+    if (dist > 0.002) {
+      traveled.push([arrival.lng, arrival.lat])
+      drewArrival = true
+    }
+  }
   addLine(AMap, traveled, { color: '#1890ff', halo: 'rgba(24, 144, 255, 0.4)', weight: 4 })
   if (!props.arrived && dest && tail) {
     const remain: Array<[number, number]> = [tail, [dest.lng, dest.lat]]
     const dist = Math.hypot(dest.lng - tail[0], dest.lat - tail[1])
     if (dist > 0.02) addLine(AMap, remain, { color: '#999999', halo: 'transparent', dashed: true, weight: 3 })
+  }
+  if (drewArrival && arrival) {
+    addMarker(AMap, [arrival.lng, arrival.lat], endpointTag('#8a8f99', '到达'), {
+      title: arrival.tip || '到达',
+      zIndex: 130,
+      clickable: false,
+    })
   }
 
   if (origin) {
@@ -585,7 +604,15 @@ function paintDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
   }
   stops.forEach((stop, index) => {
     const isLast = index === stops.length - 1
-    const latest = isLast && props.routeAlert && !props.arrived
+    if (isLast && props.arrived) {
+      addMarker(AMap, [stop.lng, stop.lat], lastReportMarker(), {
+        title: stop.tip || '最后上报',
+        zIndex: 160,
+        clickable: false,
+      })
+      return
+    }
+    const latest = isLast && props.routeAlert
     const size = latest ? 20 : isLast ? 16 : 10
     const color = latest ? '#d03050' : '#1890ff'
     const html = latest
@@ -608,9 +635,21 @@ function paintDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
       { zIndex: 120, clickable: false },
     )
   }
-  if (dest) {
+  if (dest && !(props.arrived && arrival)) {
     addMarker(AMap, [dest.lng, dest.lat], labeledDot('#f0a020', dest.label, 'bottom'), { title: dest.tip || dest.label, zIndex: 100 })
   }
+}
+
+function endpointTag(color: string, label: string): string {
+  return markerBox(
+    `${circle(color, 16)}<div style="position:absolute;left:0;top:-28px;transform:translateX(-50%);padding:2px 8px;border-radius:4px;background:#fff;border:1px solid ${color};color:${color};font:700 13px/18px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 1px 6px rgba(15,23,42,.16)">${label}</div>`,
+  )
+}
+
+function lastReportMarker(): string {
+  return markerBox(
+    `${circle('#1890ff', 36)}<div style="position:absolute;left:0;top:0;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;border:3px solid #1890ff;box-shadow:0 0 0 6px rgba(24,144,255,.22)"></div><div style="position:absolute;left:0;top:-46px;transform:translateX(-50%);padding:4px 10px;border-radius:4px;background:#1890ff;color:#fff;font:700 14px/20px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.2)">最后上报</div>`,
+  )
 }
 
 function labeledDot(color: string, label: string, place: 'top' | 'bottom'): string {
@@ -624,7 +663,7 @@ function syncView() {
   if (!map) return
   const avoid = (props.fitAvoid ?? [36, 36, 36, 48]).join(',')
   const key = props.fit
-    ? `d:${avoid}:${props.routeAlert}:${props.stops?.length ?? 0}:${props.origin?.text ?? ''}:${props.dest?.text ?? ''}`
+    ? `d:${avoid}:${props.routeAlert}:${props.stops?.length ?? 0}:${props.origin?.text ?? ''}:${props.dest?.text ?? ''}:${props.arrival?.lng ?? ''},${props.arrival?.lat ?? ''}`
     : `o:${props.links.map((link) => `${link.id}:${link.alert ? 1 : 0}`).join(',')}:${props.bubbles.map((item) => item.key).join(',')}`
   if (key === viewKey) return
   viewKey = key
@@ -814,6 +853,7 @@ watch(
     props.hubs,
     props.routeAlert,
     props.arrived,
+    props.arrival,
   ],
   () => {
     scheduleDraw()

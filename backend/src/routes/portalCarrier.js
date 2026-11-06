@@ -12,6 +12,7 @@ const { requireAuth } = require('../services/security');
 const { loadAccess, applyTaskScope } = require('../services/access');
 const { assignDriver, withStatusLogNames } = require('../services/taskFlow');
 const { ensureDriverAccount, assertAccountReady } = require('../services/driverAccount');
+const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 
 const router = Router();
 router.use(requireAuth(['CARRIER', 'ADMIN']));
@@ -64,7 +65,8 @@ const TASK_SELECT = `
   SELECT t.id, t.task_no, t.order_no, t.apply_no, t.customer_name, t.status,
          t.ship_location, t.delivery_area, t.delivery_address, t.plan_freight, t.mileage,
          t.plan_pickup_date, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time,
-         t.create_time, t.version, t.carrier_id,
+         t.create_time, t.version, t.carrier_id, t.delay_minutes,
+         ${timelinessSql(shanghaiNowText())} AS timeliness,
          (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v
            WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
          (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v
@@ -119,6 +121,44 @@ router.get('/tasks', wrap(async (req, res) => {
     [...params, size, offset]
   );
   ok(res, pageData(rows, Number(totalRows[0].n), page, size));
+}));
+
+/** 本承运商电子签列表。只返回任务属于当前承运商范围的记录。 */
+router.get('/esigns', wrap(async (req, res) => {
+  const { page, size, offset } = pageOf(req.query);
+  const scope = await carrierScope(req);
+  const filter = carrierFilter(scope, 't.carrier_id');
+  const where = ['e.deleted = 0', 't.deleted = 0', filter.sql];
+  const params = [...filter.params];
+  const like = (sql, value) => {
+    const text = String(value ?? '').trim();
+    if (!text) return;
+    where.push(sql);
+    params.push(`%${text}%`);
+  };
+  like('e.task_no LIKE ?', req.query.task_no);
+  like('t.order_no LIKE ?', req.query.order_no);
+  like('e.vin LIKE ?', req.query.vin);
+  const signStatus = String(req.query.sign_status ?? '').trim();
+  if (signStatus === 'REVOKED') where.push("e.sign_status IN ('REVOKED','CANCELLED')");
+  else if (signStatus) {
+    where.push('e.sign_status = ?');
+    params.push(signStatus);
+  }
+  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const fromSql = `FROM esign_record e JOIN shipping_task t ON t.id = e.task_id`;
+  const totalRows = await query(`SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, params);
+  const list = await query(
+    `SELECT e.id, e.esign_id, e.task_id, e.task_no, e.vin, e.apply_no, e.sign_party, e.sign_status,
+            e.initiate_time, e.sign_time, e.party_consignor, e.party_carrier, e.party_customer,
+            t.order_no, t.customer_name, t.status AS task_status
+     ${fromSql}
+     ${whereSql}
+     ORDER BY e.task_no, FIELD(e.sign_party, '深向、狮桥', '狮桥、客户'), e.id DESC
+     LIMIT ? OFFSET ?`,
+    [...params, size, offset]
+  );
+  ok(res, pageData(list, Number(totalRows[0].n), page, size));
 }));
 
 /** 各状态数量（工作台） */
@@ -254,7 +294,7 @@ function assertLicenseRange(from, to) {
   if (String(from) > String(to)) throw errParam('驾驶证有效期起不能晚于有效期止');
 }
 
-/** 新增司机：档案仅归属当前承运商；同身份证在其他承运商的档案互不影响 */
+/** 新增司机：一个手机号一份档案。同承运商下同名、同身份证换手机号则另建一份。 */
 router.post('/drivers', wrap(async (req, res) => {
   const name = String(req.body.name ?? '').trim();
   if (!name) throw errParam('司机姓名必填');
@@ -273,21 +313,22 @@ router.post('/drivers', wrap(async (req, res) => {
   const operator = req.auth.name;
 
   const result = await withTransaction(async (conn) => {
-    const [existing] = await conn.query(
-      'SELECT * FROM driver WHERE carrier_id = ? AND id_card = ? AND deleted = 0',
-      [carrierId, idCard]
+    const [byPhone] = await conn.query(
+      'SELECT * FROM driver WHERE phone = ? AND deleted = 0',
+      [phone]
     );
     let driverId;
     let reused = false;
-    if (existing.length) {
-      // 本承运商下已建档：沿用档案并更新联系方式，不重复创建
-      driverId = existing[0].id;
+    if (byPhone.length) {
+      const mine = byPhone.find((row) => Number(row.carrier_id) === Number(carrierId));
+      if (!mine) throw errBiz(`手机号 ${phone} 已有司机档案，一个手机号只能有一份档案`);
+      driverId = mine.id;
       reused = true;
-      if (existing[0].driver_name !== name) {
-        throw errBiz(`本承运商已存在该身份证号的司机「${existing[0].driver_name}」，请核对后再添加`);
-      }
-      await conn.query('UPDATE driver SET phone = ?, remark = COALESCE(?, remark), update_name = ? WHERE id = ?',
-        [phone, remark, operator, driverId]);
+      await conn.query(
+        `UPDATE driver SET license_no = ?, license_type = ?, license_valid_from = ?, license_valid_to = ?,
+                remark = COALESCE(?, remark), update_name = ? WHERE id = ?`,
+        [licenseNo, licenseType, licenseFrom, licenseTo, remark, operator, driverId]
+      );
     } else {
       const [ins] = await conn.query(
         `INSERT INTO driver
@@ -333,6 +374,11 @@ router.put('/drivers/:id', wrap(async (req, res) => {
   const phone = req.body.phone === undefined
     ? driver.phone
     : assertPhone(req.body.phone, { label: '手机号', mobileOnly: true });
+  const [phoneOwner] = await query(
+    'SELECT id, driver_name FROM driver WHERE phone = ? AND deleted = 0 AND id != ? LIMIT 1',
+    [phone, id]
+  );
+  if (phoneOwner) throw errBiz(`手机号 ${phone} 已对应司机档案「${phoneOwner.driver_name}」，一个手机号只能有一份档案`);
   const from = req.body.license_valid_from ?? driver.license_valid_from;
   const to = req.body.license_valid_to ?? driver.license_valid_to;
   assertLicenseRange(from, to);

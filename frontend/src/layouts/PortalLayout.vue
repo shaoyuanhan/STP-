@@ -36,11 +36,6 @@ const MENU = [
         title: '司机管理',
         icon: '<circle cx="12" cy="7.5" r="3.4"/><path d="M5 20c0-3.6 3.1-6.3 7-6.3s7 2.7 7 6.3"/>',
       },
-      {
-        path: '/portal/carrier/messages',
-        title: '消息中心',
-        icon: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 10h8M8 13h5"/>',
-      },
     ],
   },
 ]
@@ -54,7 +49,6 @@ const activePath = computed(
 const currentTitle = computed(() => {
   return flatItems.find((item) => item.path === activePath.value)?.title ?? ''
 })
-const unread = computed(() => profile.value?.unread ?? 0)
 const avatarText = computed(() => (profile.value?.name || '承').slice(0, 1))
 
 /** 页签：按路由 path 聚合 */
@@ -124,10 +118,6 @@ function iconSvg(svgBody: string) {
           >
             <span class="side-menu__icon" v-html="iconSvg(item.icon)" />
             <span>{{ item.title }}</span>
-            <i
-              v-if="item.path === '/portal/carrier/messages' && unread"
-              class="side__badge"
-            >{{ unread }}</i>
           </a>
         </div>
         <div class="side__group">

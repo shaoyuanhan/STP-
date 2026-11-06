@@ -8,6 +8,8 @@ const { Router } = require('express');
 const { query } = require('../db');
 const { wrap, ok, errNotFound, errParam, errBiz, pageOf, pageData, queryOf } = require('../helpers');
 const { pullTrackingOnce } = require('../services/trackingSync');
+const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
+const { timelinessSnapshot } = require('../services/timelinessSnapshot');
 
 const router = Router();
 
@@ -53,6 +55,11 @@ const LIST_FIELDS = `t.id, t.task_no, t.order_no, t.apply_no, t.customer_name, t
             c.carrier_name, d.driver_name, d.phone AS driver_phone,
             tr.transport_no, tr.location_desc, tr.longitude, tr.latitude, tr.speed, tr.report_time`;
 
+function listFields(nowText) {
+  return `${LIST_FIELDS},
+            ${timelinessSql(nowText)} AS timeliness`;
+}
+
 /** 列表行收拢最近一条位置为 latest_track（无回传时为 null） */
 function withLatestTrack(row) {
   const { transport_no, location_desc, longitude, latitude, speed, report_time, ...rest } = row;
@@ -91,13 +98,14 @@ const listTrackingTasks = wrap(async (req, res) => {
     params.push(`%${transport_no}%`);
   }
   const whereSql = `WHERE ${where.join(' AND ')}`;
+  const nowText = shanghaiNowText();
   const orderSql = scope === 'history'
     ? 'ORDER BY t.finish_time DESC, t.id DESC'
     : 'ORDER BY t.create_time DESC, t.id DESC';
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM shipping_task t ${whereSql}`, params);
   const list = await query(
-    `SELECT ${LIST_FIELDS}
+    `SELECT ${listFields(nowText)}
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
      LEFT JOIN driver d ON d.id = t.driver_id
@@ -109,6 +117,16 @@ const listTrackingTasks = wrap(async (req, res) => {
   );
   ok(res, pageData(list.map(withLatestTrack), Number(totalRows[0].n), page, size));
 });
+
+/** 已出库、在途的准点 / 晚点 / 超时。已到达、已完结不计入。 */
+router.get('/timeliness', wrap(async (_req, res) => {
+  const snap = await timelinessSnapshot();
+  ok(res, {
+    punctual: snap.transit.punctual,
+    within_grace: snap.transit.within_grace,
+    over_grace: snap.transit.over_grace,
+  });
+}));
 
 router.get('/tasks', listTrackingTasks);
 router.post('/tasks/queryPage', listTrackingTasks);
@@ -139,7 +157,7 @@ router.get('/overview', wrap(async (req, res) => {
     : 'ORDER BY t.create_time DESC, t.id DESC';
 
   const rows = await query(
-    `SELECT ${LIST_FIELDS}
+    `SELECT ${listFields(shanghaiNowText())}
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
      LEFT JOIN driver d ON d.id = t.driver_id
@@ -180,10 +198,12 @@ router.get('/overview', wrap(async (req, res) => {
 /** 运单详情：运单信息 + 运输节点 + 位置轨迹（时间升序），在途与历史轨迹共用 */
 router.get('/tasks/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
+  const nowText = shanghaiNowText();
   const [task] = await query(
     `SELECT t.*, c.carrier_name, d.driver_name, d.phone AS driver_phone,
             (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
-            (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models
+            (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
+            ${timelinessSql(nowText)} AS timeliness
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
      LEFT JOIN driver d ON d.id = t.driver_id

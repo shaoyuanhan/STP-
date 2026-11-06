@@ -4,8 +4,9 @@
  *
  * 用法：<StatusTag type="task" :value="row.status" />
  *
- * 支持六类状态（契约第 3/4 节）：
+ * 支持七类状态（契约第 3/4 节）：
  *  - task     任务状态（WAIT_DISPATCH…CANCELLED，契约 3.1 状态机）
+ *  - timeliness 准点情况（PUNCTUAL / WITHIN_GRACE / OVER_GRACE）
  *  - carrier  承运商状态（tinyint 1 合作中 / 0 已停用）
  *  - driver   司机状态（tinyint 1 启用 / 0 停用）
  *  - reconcile 对账状态（tinyint 0 待对账 / 1 已对账）
@@ -23,12 +24,14 @@ import { useDictionaryStore } from '@/stores/dictionary'
 import type { DictKey } from '@/stores/dictionary'
 import type { EsignStatus, TaskStatus } from '@/types/api'
 
-type StatusKind = 'task' | 'carrier' | 'driver' | 'reconcile' | 'esign' | 'enable'
+type StatusKind = 'task' | 'timeliness' | 'carrier' | 'driver' | 'reconcile' | 'esign' | 'enable'
 type StatusColor = 'blue' | 'green' | 'orange' | 'red' | 'gray'
 
 interface StatusDisplay {
   label: string
   color: StatusColor
+  /** 电子签五项用指定色值，其余状态仍走语义色 class */
+  textColor?: string
 }
 
 const props = withDefaults(
@@ -64,11 +67,21 @@ const TASK_STATUS_MAP: Record<TaskStatus, StatusDisplay> = {
   CANCELLED: { label: '已取消', color: 'red' },
 }
 
-/** 电子签状态映射（契约 4：esign_record.sign_status） */
-const ESIGN_STATUS_MAP: Record<EsignStatus, StatusDisplay> = {
-  WAIT_SIGN: { label: '待签署', color: 'orange' },
-  SIGNED: { label: '已签署', color: 'green' },
-  CANCELLED: { label: '已取消', color: 'red' },
+/** 准点情况（与后端 TIMELINESS_LABELS 一致） */
+const TIMELINESS_STATUS_MAP: Record<'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE', StatusDisplay> = {
+  PUNCTUAL: { label: '准点', color: 'green' },
+  WITHIN_GRACE: { label: '晚点', color: 'orange' },
+  OVER_GRACE: { label: '超时', color: 'red' },
+}
+
+/** 电子签签署状态。没有草稿。已撤销橙、已过期金、已拒签红。 */
+const ESIGN_STATUS_MAP: Record<EsignStatus | 'REVOKED' | 'EXPIRED' | 'REJECTED', StatusDisplay> = {
+  WAIT_SIGN: { label: '签署中', color: 'blue', textColor: '#1677FF' },
+  SIGNED: { label: '已完成', color: 'green', textColor: '#52C41A' },
+  REVOKED: { label: '已撤销', color: 'orange', textColor: '#FA8C16' },
+  EXPIRED: { label: '已过期', color: 'orange', textColor: '#FAAD14' },
+  REJECTED: { label: '已拒签', color: 'red', textColor: '#FF4D4F' },
+  CANCELLED: { label: '已撤销', color: 'orange', textColor: '#FA8C16' },
 }
 
 /** 承运商/司机/账号/角色 tinyint 状态映射 */
@@ -93,7 +106,7 @@ const RECONCILE_STATUS_MAP: Record<'0' | '1', StatusDisplay> = {
   '1': { label: '已对账', color: 'green' },
 }
 
-const DICT_KEY_OF: Record<StatusKind, DictKey> = {
+const DICT_KEY_OF: Partial<Record<StatusKind, DictKey>> = {
   task: 'taskStatus',
   carrier: 'carrierStatus',
   driver: 'driverStatus',
@@ -113,6 +126,9 @@ const display = computed<StatusDisplay>(() => {
   if (props.type === 'task') {
     const hit = TASK_STATUS_MAP[text as TaskStatus]
     if (hit) return hit
+  } else if (props.type === 'timeliness') {
+    const hit = TIMELINESS_STATUS_MAP[text as keyof typeof TIMELINESS_STATUS_MAP]
+    if (hit) return hit
   } else if (props.type === 'esign') {
     const hit = ESIGN_STATUS_MAP[text as EsignStatus]
     if (hit) return hit
@@ -129,13 +145,14 @@ const display = computed<StatusDisplay>(() => {
   }
 
   // 字典兜底（保证后端扩展枚举时也能显示中文）
-  const label = dictStore.getLabel(DICT_KEY_OF[props.type], value)
+  const dictKey = DICT_KEY_OF[props.type]
+  const label = dictKey ? dictStore.getLabel(dictKey, value) : ''
   return { label: label || text, color: 'gray' }
 })
 </script>
 
 <template>
-  <span class="status-text" :class="`status-text--${display.color}`">{{ display.label }}</span>
+  <span class="status-text" :class="`status-text--${display.color}`" :style="display.textColor ? { color: display.textColor } : undefined">{{ display.label }}</span>
 </template>
 
 <style scoped>

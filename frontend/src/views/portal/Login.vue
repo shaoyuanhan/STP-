@@ -72,6 +72,7 @@ async function onSubmit() {
       <div class="login__tabs">
         <button type="button" :class="{ 'is-on': tab === 'ldap' }" @click="pickTab('ldap')">域账号</button>
         <button type="button" :class="{ 'is-on': tab === 'password' }" @click="pickTab('password')">密码登录</button>
+        <button type="button" @click="router.push('/m/login')">司机小程序</button>
         <button type="button" :class="{ 'is-on': tab === 'qr' }" @click="pickTab('qr')">app扫码登录</button>
       </div>
       <label class="login__field">
@@ -91,10 +92,6 @@ async function onSubmit() {
         </button>
       </label>
       <button class="login__go" type="submit" :disabled="loading">{{ loading ? '登录中…' : '登 录' }}</button>
-      <div class="login__other">
-        <span>其他登录方式</span>
-        <button type="button" class="login__mini" @click="router.push('/m/login')">司机小程序</button>
-      </div>
       <p class="login__copy">©2024 安徽深向科技有限公司</p>
     </form>
   </div>

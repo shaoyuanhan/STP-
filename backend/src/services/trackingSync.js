@@ -7,6 +7,7 @@
  */
 const { query } = require('../db');
 const { cutStr } = require('../helpers');
+const { scheduleRemainingRefresh } = require('./taskEstimate');
 
 const ACTIVE_STATUSES = ['IN_TRANSIT'];
 
@@ -175,6 +176,7 @@ async function pullTrackingOnce({ from, to } = {}) {
     let inserted = 0;
     let skipped = 0;
     const errors = [];
+    const touched = new Set();
 
     for (const point of points) {
       const task = resolveTask(index, point);
@@ -196,14 +198,17 @@ async function pullTrackingOnce({ from, to } = {}) {
           [task.id, task.task_no, transportNo, point.longitude, point.latitude,
             point.locationDesc, point.speed, reportAt, task.id, reportAt]
         );
-        if (result.affectedRows > 0) inserted += 1;
-        else skipped += 1;
+        if (result.affectedRows > 0) {
+          inserted += 1;
+          touched.add(task.id);
+        } else skipped += 1;
       } catch (error) {
         errors.push({ taskNo: task.task_no, message: error.message });
       }
     }
 
     lastSyncAt = endTime.getTime();
+    for (const taskId of touched) scheduleRemainingRefresh(taskId);
     return {
       enabled: true,
       from: fmtDateTime(fromDate),

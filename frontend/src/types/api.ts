@@ -77,8 +77,8 @@ export type DriverSource = 1 | 2
 /** 运费对账状态（tinyint：0 待对账 / 1 已对账） */
 export type ReconcileStatus = 0 | 1
 
-/** 电子签状态（契约 4：WAIT_SIGN/SIGNED/CANCELLED） */
-export type EsignStatus = 'WAIT_SIGN' | 'SIGNED' | 'CANCELLED'
+/** 电子签流程状态：签署中 / 已完成 / 已撤销 / 已过期 / 已拒签。CANCELLED 是旧的已取消，台账按已撤销展示。 */
+export type EsignStatus = 'WAIT_SIGN' | 'SIGNED' | 'REVOKED' | 'EXPIRED' | 'REJECTED' | 'CANCELLED'
 
 /** 任务当前允许的操作（后端按状态计算，契约 3.1） */
 export type TaskAllowedAction = 'DISPATCH' | 'BATCH_DISPATCH' | 'CANCEL_DISPATCH' | 'REASSIGN'
@@ -158,6 +158,28 @@ export interface Carrier extends AuditFields {
   status: CarrierStatus
   /** 关联启用司机数（列表接口返回） */
   driver_count?: number
+  /** 已出库、在途任务数 */
+  transit_total?: number
+  /** 在途里的晚点，不含已到达 */
+  transit_late?: number
+  /** 在途里的超时，不含已到达 */
+  transit_over?: number
+  arrived_total?: number
+  arrived_punctual?: number
+  /** 已到达、已完结里的晚点 */
+  arrived_late?: number
+  arrived_over?: number
+  /** 准点 / 已到达 */
+  on_time_rate?: string | null
+  /** 详情按在途、到达拆开的任务号 */
+  task_groups?: {
+    transit: string[]
+    transit_late: string[]
+    transit_over: string[]
+    arrived_punctual: string[]
+    arrived_late: string[]
+    arrived_over: string[]
+  }
 }
 
 /** 新增/编辑承运商请求体（契约 5.2；编码后端生成只读） */
@@ -467,6 +489,14 @@ export interface ShippingTaskListItem extends AuditFields {
   outbound_date?: string | null
   ship_time?: string | null
   arrive_time?: string | null
+  /** 预测到达时间（任务创建时由后端按里程公式落库） */
+  predicted_arrive_time?: string | null
+  /** 预计剩余时间，分钟（后端按导航里程折算；已完结为空） */
+  remaining_minutes?: number | null
+  /** 延期分钟：实际到达晚于预测到达才有值，未延期为空 */
+  delay_minutes?: number | null
+  /** 准点情况，查询时计算，不落库 */
+  timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
   status: TaskStatus
   /** 乐观锁版本，派单/取消派单/改派必传 */
   version: number
@@ -590,6 +620,8 @@ export interface ShippingTaskQuery extends PageQuery {
   end_date?: string
   plan_pickup_start?: string
   plan_pickup_end?: string
+  /** 对照预测到达：准点 / 晚点 / 超时 */
+  timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | '' | null
 }
 
 /** 派单/改派请求体 */
@@ -671,6 +703,8 @@ export interface TrackingTask {
   /** 里程 km（CRM 发运申请下发） */
   mileage?: number | string | null
   status: TaskStatus
+  /** 准点情况，查询时计算，不落库 */
+  timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
   ship_time?: string | null
   outbound_date?: string | null
   arrive_time?: string | null
@@ -800,6 +834,12 @@ export interface EsignQuery extends PageQuery {
   order_no?: string
   apply_no?: string
   sign_status?: EsignStatus | '' | null
+  /** 签署类型筛选：logistics 物流交接单，customer 客户交接单 */
+  handover?: 'logistics' | 'customer' | '' | null
+  /** 签署人列：委托方，当前展示值为深向 */
+  consignor?: string
+  /** 签署人列：客户。物流交接单该列为空 */
+  signer_customer?: string
 }
 
 // ---------------------------------------------------------------------------

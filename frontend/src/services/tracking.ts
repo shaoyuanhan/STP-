@@ -19,6 +19,11 @@ export function listTrackingTasks(query: TrackingQuery = {}): Promise<PageResult
   return get<PageResult<TrackingTask>>('/tracking/tasks', { scope: 'transit', ...query } as Record<string, unknown>)
 }
 
+/** 已出库、在途的准点情况。已到达不计入。 */
+export function getTransitTimeliness(): Promise<{ punctual: number; within_grace: number; over_grace: number }> {
+  return get('/tracking/timeliness')
+}
+
 /** 全国态势：范围内全部运单 + 轨迹折线，用于全国地图总览 */
 export function getTrackingOverview(scope: 'transit' | 'history'): Promise<TrackingOverview> {
   return get<TrackingOverview>('/tracking/overview', { scope })

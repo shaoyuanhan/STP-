@@ -1,6 +1,6 @@
 /**
  * 司机端 API（前缀 /api/portal/driver）
- * 权限：登录账号类型 DRIVER，只能查看/操作 driver_id 为自己的任务
+ * 权限：登录账号类型 DRIVER。任务只属于 token 里的那一份档案，也就是本次登录手机号。
  */
 const { Router } = require('express');
 const { query } = require('../db');
@@ -44,8 +44,16 @@ router.get('/tasks', wrap(async (req, res) => {
   const { page, size, offset } = pageOf(req.query);
   const tab = String(req.query.tab ?? '');
   const keyword = String(req.query.keyword ?? '').trim();
-  const where = ['t.deleted = 0', 't.driver_id = ?'];
-  const params = [Number(req.auth.driverId)];
+  const where = [
+    't.deleted = 0',
+    't.driver_id = ?',
+    `EXISTS (
+      SELECT 1 FROM driver d
+      JOIN sys_account a ON a.id = ? AND a.deleted = 0
+      WHERE d.id = t.driver_id AND d.deleted = 0 AND d.phone = a.phone
+    )`,
+  ];
+  const params = [Number(req.auth.driverId), Number(req.auth.sub)];
 
   if (TAB_STATUS[tab]) {
     where.push(`t.status IN (${TAB_STATUS[tab].map(() => '?').join(',')})`);
@@ -100,6 +108,13 @@ router.get('/tasks/:id', wrap(async (req, res) => {
   );
   if (!task) throw errNotFound('任务不存在');
   if (Number(task.driver_id) !== Number(req.auth.driverId)) throw errBiz('该任务未指派给您');
+  const [own] = await query(
+    `SELECT d.id FROM driver d
+      JOIN sys_account a ON a.id = ? AND a.deleted = 0
+     WHERE d.id = ? AND d.deleted = 0 AND d.phone = a.phone`,
+    [Number(req.auth.sub), Number(req.auth.driverId)]
+  );
+  if (!own) throw errBiz('该任务不属于当前登录手机号的司机档案');
 
   const [vehicles, logs, files] = await Promise.all([
     query('SELECT * FROM shipping_task_vehicle WHERE task_id = ? AND deleted = 0 ORDER BY id', [id]),

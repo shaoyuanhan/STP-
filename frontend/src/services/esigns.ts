@@ -11,6 +11,12 @@ export interface EsignRow extends EsignRecord {
   task_status?: TaskStatus | null
   /** 客户名称（联查 shipping_task.customer_name） */
   customer_name?: string | null
+  /** CRM 下发的委托方名称 */
+  party_consignor?: string | null
+  /** CRM 下发的承运商名称 */
+  party_carrier?: string | null
+  /** CRM 下发的客户名称，物流交接单为空 */
+  party_customer?: string | null
   /** 订单号（联查 shipping_task.order_no） */
   order_no?: string | null
 }
