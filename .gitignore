@@ -17,3 +17,11 @@ backend/uploads/
 # 编辑器
 .idea/
 .vscode/
+
+# 本地临时脚本与分享包
+.tmp/
+.trae-html-share-packages/
+
+# 过程截图与原型参考图
+shots/
+prototype-screens/
