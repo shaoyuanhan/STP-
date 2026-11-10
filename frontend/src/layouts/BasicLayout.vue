@@ -220,22 +220,22 @@ const menu = computed(() => {
   })
   const carrier = moduleNode('carrier', '承运商', USER_ICON, groupNodes(CARRIER_MENU, granted, 'carrier'))
   if (carrier) nodes.push(carrier)
-  const reportItem: MenuLeaf = {
-    path: '/waybill-report',
-    title: '运单月报',
-    perm: 'tasks:view',
-    icon: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/>',
-  }
-  if (allowed(reportItem, granted)) {
-    const reports = moduleNode('reports', '报表', reportItem.icon, [{
-      kind: 'link',
-      key: reportItem.path,
-      title: reportItem.title,
-      icon: reportItem.icon,
-      path: reportItem.path,
-    }])
-    if (reports) nodes.push(reports)
-  }
+  const reportItems: MenuLeaf[] = [
+    {
+      path: '/waybill-report',
+      title: '运单月报',
+      perm: 'tasks:view',
+      icon: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/>',
+    },
+    {
+      path: '/carrier-report',
+      title: '承运商月报',
+      perm: 'tasks:view',
+      icon: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/>',
+    },
+  ]
+  const reports = moduleNode('reports', '报表', reportItems[0].icon, groupNodes([{ group: '整车报表', items: reportItems }], granted, 'reports'))
+  if (reports) nodes.push(reports)
   const base = moduleNode('base', '基础数据', DB_ICON, groupNodes(BASE_GROUPS, granted).flatMap((node) => (
     node.kind === 'branch' ? node.children : [node]
   )))

@@ -167,7 +167,7 @@ function durationCell(row: SystemLogEntry) {
 }
 
 function canRetryRow(row: SystemLogEntry) {
-  return row.direction === 'OUTBOUND' && row.canRetry === true
+  return row.direction === 'OUTBOUND' && row.resultStatus === 'FAIL' && row.canRetry === true
 }
 
 function localDateTime(timestamp: number) {
@@ -329,7 +329,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
   {
     title: () => h(NTooltip, { trigger: 'hover' }, {
       trigger: () => h('span', { class: 'col-help' }, '重试次数'),
-      default: () => '外呼已重试／最大自动重试次数；自动次数未用完时不可手动重试，达上限后可人工重试；入站记录不重试、显示「—」',
+      default: () => '外呼已重试／最大自动重试次数；自动次数未用完时不可手动重试，达上限转为调用失败后可在列表操作里人工重试；入站记录不重试、显示「—」',
     }),
     key: 'retryCount',
     width: 95,
@@ -359,23 +359,15 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
     fixed: 'right',
     render: (row) => {
       const actions = []
-      if (row.direction === 'OUTBOUND') {
-        // 禁用时用 NTooltip 包一层 span：disabled 按钮本身不触发鼠标事件，原生 title 不展示
-        actions.push(h(NTooltip, {
-          disabled: !row.retryDisabledReason,
-          placement: 'top',
-        }, {
-          trigger: () => h('span', { style: 'display: inline-block; margin-right: 10px;' }, [
-            h(NButton, {
-              text: true,
-              type: 'primary',
-              size: 'tiny',
-              disabled: !canRetryRow(row) || retrying.value,
-              onClick: () => confirmRetry(row),
-            }, { default: () => '重试' }),
-          ]),
-          default: () => row.retryDisabledReason,
-        }))
+      if (canRetryRow(row)) {
+        actions.push(h(NButton, {
+          text: true,
+          type: 'primary',
+          size: 'tiny',
+          disabled: retrying.value,
+          style: { marginRight: '10px' },
+          onClick: () => confirmRetry(row),
+        }, { default: () => '重试' }))
       }
       actions.push(h(NButton, {
         text: true,
@@ -392,7 +384,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
 <template>
   <div class="logs-page">
     <n-alert class="page-notice" type="info" :bordered="false">
-      系统日志统一记录 STP 与外部系统（CRM、狮桥 TMS、WMS）的双向接口调用，输入业务单号即可检索该单全部接口调用记录。外呼：STP 主动发起，待重试记录到达「下次重试时间」后自动补偿，失败顺延 5 分钟再试、达最大重试次数转调用失败终态；自动重试次数未用完时不可手动重试，已达最大次数后可人工重试。入站：来源系统调用 STP，失败时 STP 返回错误响应、由来源系统自行重试，STP 侧仅记录排查、不提供重试。
+      系统日志统一记录 STP 与外部系统（CRM、狮桥 TMS、WMS）的双向接口调用，输入业务单号即可检索该单全部接口调用记录。外呼：STP 主动发起，待重试记录到达「下次重试时间」后自动补偿，失败顺延 5 分钟再试、达最大重试次数转调用失败终态；自动重试次数未用完时不可手动重试，已达最大次数并转为调用失败后可人工重试。入站：来源系统调用 STP，失败时 STP 返回错误响应、由来源系统自行重试，STP 侧仅记录排查、不提供重试。
     </n-alert>
 
     <QueryBar>
@@ -483,13 +475,6 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
               <n-descriptions-item v-if="outboundDetail.lastError" label="最近错误" :span="2">
                 <span class="error-text">{{ outboundDetail.lastError }}</span>
               </n-descriptions-item>
-              <n-descriptions-item
-                v-if="outboundDetail.retryDisabledReason && outboundDetail.status !== 'SUCCESS'"
-                label="重试说明"
-                :span="2"
-              >
-                {{ outboundDetail.retryDisabledReason }}
-              </n-descriptions-item>
             </DetailSection>
 
             <section v-if="outboundDetail.requestBody" class="payload-section">
@@ -538,30 +523,6 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
             </section>
           </template>
         </n-spin>
-        <template #footer>
-          <n-space justify="end">
-            <n-tooltip
-              v-if="detailDirection === 'OUTBOUND' && outboundDetail"
-              :disabled="!outboundDetail.retryDisabledReason"
-              placement="top"
-            >
-              <template #trigger>
-                <span>
-                  <n-button
-                    type="primary"
-                    :disabled="!outboundDetail.canRetry"
-                    :loading="retrying"
-                    @click="confirmRetry({ id: outboundDetail.id, direction: 'OUTBOUND', bizType: outboundDetail.bizType, bizNo: outboundDetail.bizNo, resultStatus: outboundDetail.status, retryCount: outboundDetail.retryCount, maxRetryCount: outboundDetail.maxRetryCount, canRetry: outboundDetail.canRetry } as SystemLogEntry)"
-                  >
-                    立即重试
-                  </n-button>
-                </span>
-              </template>
-              {{ outboundDetail.retryDisabledReason }}
-            </n-tooltip>
-            <n-button @click="detailOpen = false">关闭</n-button>
-          </n-space>
-        </template>
       </n-drawer-content>
     </n-drawer>
   </div>

@@ -12,7 +12,7 @@ import type {
 } from '@/types/api'
 
 /**
- * 未终态任务列表（scope=transit 仅在途；scope=history 仅已完结）
+ * 未终态任务列表（scope=transit 仅在途；scope=history 运输完成：已到达+已完结）
  * 行内 latest_track 为最近一条位置回传
  */
 export function listTrackingTasks(query: TrackingQuery = {}): Promise<PageResult<TrackingTask>> {
@@ -29,7 +29,12 @@ export function getTrackingOverview(scope: 'transit' | 'history'): Promise<Track
   return get<TrackingOverview>('/tracking/overview', { scope })
 }
 
-/** 在途/历史运单详情（tracks 时间升序） */
+/** 各视角运单数（随筛选联动，两视角按当前筛选条件分别计数），页签角标展示用 */
+export function getTrackingCounts(query: TrackingQuery = {}): Promise<{ transit: number; history: number }> {
+  return get<{ transit: number; history: number }>('/tracking/counts', query as Record<string, unknown>)
+}
+
+/** 运单详情（在途/运输完成，tracks 时间升序） */
 export function getTrackingTask(id: number | string): Promise<TrackingTaskDetail> {
   return get<TrackingTaskDetail>(`/tracking/tasks/${id}`)
 }

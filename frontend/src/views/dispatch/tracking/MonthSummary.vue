@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 运输监控顶部的月汇总。只请求报表月总览，不和在途列表、轨迹共用一次刷新。
+ * 运输监控顶部的月汇总，固定展示当月出库统计。不和在途列表、轨迹共用一次刷新。
  */
 import { computed, onMounted, ref } from 'vue'
 import { useMessage } from 'naive-ui'
@@ -8,7 +8,6 @@ import { getMonthOverview, type MonthSummary } from '@/services/reports'
 import { ABNORMAL_COLOR, NORMAL_COLOR, TOTAL_COLOR, WARN_COLOR, currentMonth } from '@/views/reports/shared'
 
 const message = useMessage()
-const month = ref<string | null>(currentMonth())
 const loading = ref(false)
 const summary = ref<MonthSummary | null>(null)
 
@@ -23,11 +22,9 @@ const metrics = computed(() => {
 })
 
 async function loadSummary() {
-  const target = month.value || currentMonth()
-  month.value = target
   loading.value = true
   try {
-    const data = await getMonthOverview(target)
+    const data = await getMonthOverview(currentMonth())
     summary.value = data.summary
   } catch (error) {
     message.error(error instanceof Error ? error.message : '月汇总加载失败')
@@ -48,10 +45,6 @@ onMounted(() => {
         <h2>当月汇总</h2>
         <p>按出库月份统计 · 与在途列表、轨迹分开刷新</p>
       </div>
-      <div class="month-summary__tools">
-        <n-date-picker v-model:formatted-value="month" type="month" value-format="yyyy-MM" clearable />
-        <n-button :loading="loading" @click="loadSummary">查询</n-button>
-      </div>
     </header>
 
     <n-spin :show="loading">
@@ -60,7 +53,6 @@ onMounted(() => {
           v-for="item in metrics"
           :key="item.key"
           class="month-kpi"
-          :class="{ 'is-zero': item.key !== 'total' && !item.value }"
         >
           <span>{{ item.label }}</span>
           <b :style="{ color: item.key !== 'total' && !item.value ? '#c5c8ce' : item.color }">{{ item.value }}</b>
@@ -83,7 +75,6 @@ onMounted(() => {
 .month-summary__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   margin-bottom: 8px;
 }
@@ -101,17 +92,6 @@ onMounted(() => {
   color: #999999;
   font-size: 12px;
   line-height: 16px;
-}
-
-.month-summary__tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.month-summary__tools :deep(.n-date-picker) {
-  width: 140px;
 }
 
 .month-kpis {
@@ -144,11 +124,6 @@ onMounted(() => {
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-}
-
-.month-kpi.is-zero em,
-.month-kpi.is-zero span {
-  color: #c5c8ce;
 }
 
 @media (max-width: 900px) {

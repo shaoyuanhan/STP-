@@ -69,6 +69,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '整车运输 · 运单月报', group: '报表' },
       },
       {
+        path: 'carrier-report',
+        name: 'carrier-report',
+        component: () => import('@/views/reports/carriers.vue'),
+        meta: { title: '整车运输 · 承运商月报', group: '报表' },
+      },
+      {
         path: 'reports',
         name: 'reports',
         component: () => import('@/views/reports/index.vue'),
@@ -76,7 +82,7 @@ const routes: RouteRecordRaw[] = [
       },
       { path: 'reports/shipping', redirect: '/reports' },
       { path: 'reports/status', redirect: '/reports' },
-      { path: 'reports/carriers', redirect: '/reports' },
+      { path: 'reports/carriers', redirect: '/carrier-report' },
       {
         path: 'freight',
         name: 'freight',

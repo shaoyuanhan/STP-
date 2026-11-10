@@ -1,6 +1,7 @@
 /**
  * 发运报表。准点情况沿用 taskEstimate 的查询时规则，不另存状态。
- * 月份按出库时间 outbound_date。没有出库时间的任务不进月报。
+ * 发运总量与任务状态按出库月 outbound_date，没有出库时间的任务不进这两类统计。
+ * 承运商考核（/carriers 及导出）按到达月 arrive_time 归属，跨月任务记入到达当月。
  * 台数 = 车辆明细 VIN 条数，运单数 = 任务数。
  * 准点、晚点、超时在途和已到达共用。准点率只拿已到达的准点数除以已到达运单数。
  */
@@ -76,10 +77,8 @@ router.get('/overview', wrap(async (req, res) => {
   const params = [start, end];
   applyTaskScope(where, params, await accessOf(req));
   const rows = await query(
-    `SELECT facts.status, facts.carrier_id, facts.timeliness, facts.vins,
-            COALESCE(c.carrier_name, '未分配承运商') AS carrier_name
-       FROM (${factsSql(nowText, where.join(' AND '))}) facts
-       LEFT JOIN carrier c ON c.id = facts.carrier_id AND c.deleted = 0`,
+    `SELECT facts.status, facts.timeliness, facts.vins
+       FROM (${factsSql(nowText, where.join(' AND '))}) facts`,
     params,
   );
   const total = countOf(rows, () => true);
@@ -109,31 +108,7 @@ router.get('/overview', wrap(async (req, res) => {
     tasks: byStatus.get(status)?.tasks || 0,
     vins: byStatus.get(status)?.vins || 0,
   }));
-  const carrierMap = new Map();
-  for (const row of rows) {
-    if (row.status !== 'ARRIVED' && row.status !== 'FINISHED') continue;
-    const key = row.carrier_id == null ? 'none' : String(row.carrier_id);
-    const hit = carrierMap.get(key) || {
-      carrier_id: row.carrier_id == null ? null : Number(row.carrier_id),
-      carrier_name: row.carrier_name,
-      task_count: 0,
-      on_time_count: 0,
-      within_grace_count: 0,
-      over_grace_count: 0,
-    };
-    hit.task_count += 1;
-    if (row.timeliness === 'PUNCTUAL') hit.on_time_count += 1;
-    if (row.timeliness === 'WITHIN_GRACE') hit.within_grace_count += 1;
-    if (row.timeliness === 'OVER_GRACE') hit.over_grace_count += 1;
-    carrierMap.set(key, hit);
-  }
-  const carriers = [...carrierMap.values()]
-    .map((row) => ({
-      ...row,
-      on_time_rate: rateText(row.on_time_count, row.task_count),
-    }))
-    .sort((a, b) => String(a.carrier_name).localeCompare(String(b.carrier_name), 'zh'));
-  ok(res, { month, summary, statuses, carriers });
+  ok(res, { month, summary, statuses });
 }));
 
 router.get('/shipping', wrap(async (req, res) => {
@@ -203,9 +178,9 @@ async function carrierRows(req) {
   const nowText = shanghaiNowText();
   const where = [
     't.deleted = 0',
-    't.outbound_date IS NOT NULL',
-    't.outbound_date >= ?',
-    't.outbound_date < ?',
+    't.arrive_time IS NOT NULL',
+    't.arrive_time >= ?',
+    't.arrive_time < ?',
     "t.status IN ('ARRIVED','FINISHED')",
   ];
   const params = [start, end];
@@ -267,7 +242,7 @@ router.get('/carriers/export', wrap(async (req, res) => {
  * 发运和任务状态只看出库月，承运商考核只看到达月。
  * 在途对照当前时间的晚点、超时不进考核列。
  */
-router.get('/waybills', wrap(async (req, res) => {
+async function waybillRows(req) {
   const rawMonth = String(req.query.month || '').trim();
   const month = rawMonth ? rawMonth : '';
   const range = month ? monthRange(month) : null;
@@ -343,7 +318,37 @@ router.get('/waybills', wrap(async (req, res) => {
       on_time_rate: rateText(punctual, arrivedTotal),
     };
   });
-  ok(res, { month: month || null, list });
+  return { month: month || null, list };
+}
+
+router.get('/waybills', wrap(async (req, res) => {
+  ok(res, await waybillRows(req));
+}));
+
+router.get('/waybills/export', wrap(async (req, res) => {
+  const data = await waybillRows(req);
+  sendXlsx(res, {
+    prefix: '运单月报',
+    sheetName: '运单月报',
+    columns: [
+      { header: '月份', value: (row) => row.month, width: 12 },
+      { header: '发运', value: (row) => row.shipped, type: 'number', width: 10 },
+      { header: '待派单', value: (row) => row.wait_dispatch, type: 'number', width: 10 },
+      { header: '已派单', value: (row) => row.dispatched, type: 'number', width: 10 },
+      { header: '承运商已接单', value: (row) => row.carrier_accepted, type: 'number', width: 14 },
+      { header: '已提车', value: (row) => row.picked, type: 'number', width: 10 },
+      { header: '已出库', value: (row) => row.outbound, type: 'number', width: 10 },
+      { header: '在途', value: (row) => row.in_transit, type: 'number', width: 10 },
+      { header: '已到达', value: (row) => row.arrived, type: 'number', width: 10 },
+      { header: '已完结', value: (row) => row.finished, type: 'number', width: 10 },
+      { header: '已取消', value: (row) => row.cancelled, type: 'number', width: 10 },
+      { header: '准点', value: (row) => row.punctual, type: 'number', width: 10 },
+      { header: '晚点', value: (row) => row.within_grace, type: 'number', width: 10 },
+      { header: '超时', value: (row) => row.over_grace, type: 'number', width: 10 },
+      { header: '准点率', value: (row) => row.on_time_rate || '-', width: 12 },
+    ],
+    rows: data.list,
+  });
 }));
 
 module.exports = router;

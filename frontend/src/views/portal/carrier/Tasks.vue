@@ -427,11 +427,15 @@ onMounted(load)
 .page-card__caret {
   display: inline-block;
   margin-left: 2px;
-  font-size: 12px;
-  transition: transform 0.2s ease;
+  font-size: 0;
+  line-height: 1;
 }
-.page-card__caret.is-open {
-  transform: rotate(180deg);
+.page-card__caret::before {
+  content: '▾';
+  font-size: 12px;
+}
+.page-card__caret.is-open::before {
+  content: '▴';
 }
 .page-pager {
   display: flex;

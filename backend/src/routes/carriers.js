@@ -130,12 +130,14 @@ async function exportCarriers(req, res) {
 router.get('/export', wrap(exportCarriers));
 router.post('/export', wrap(exportCarriers));
 
-/** 合作中承运商：返回全部，不分页 */
+/** 合作中承运商：返回全部，不分页。纯基础字段，不含准点统计（派单下拉用不到，避免全表算时效）。 */
 router.get('/enabled', wrap(async (req, res) => {
   const list = await query(
-    `${carrierSelect()}
-     WHERE c.deleted = 0 AND c.status = 1
-     ORDER BY c.create_time DESC, c.id DESC`
+    `SELECT c.*,
+            (SELECT COUNT(*) FROM driver d WHERE d.carrier_id = c.id AND d.deleted = 0 AND d.status = 1) AS driver_count
+       FROM carrier c
+      WHERE c.deleted = 0 AND c.status = 1
+      ORDER BY c.create_time DESC, c.id DESC`
   );
   ok(res, list);
 }));

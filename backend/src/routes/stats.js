@@ -19,7 +19,10 @@ router.get('/', wrap(async (req, res) => {
     query('SELECT status, COUNT(*) AS n FROM shipping_task WHERE deleted = 0 GROUP BY status'),
     query('SELECT COUNT(*) AS n FROM shipping_task WHERE deleted = 0 AND create_time >= CURDATE()'),
     query("SELECT COUNT(*) AS n, COALESCE(SUM(actual_freight), 0) AS amount FROM freight_bill WHERE deleted = 0 AND reconcile_status = 0"),
-    query("SELECT COUNT(*) AS n FROM esign_record WHERE deleted = 0 AND sign_status = 'WAIT_SIGN'"),
+    query(`SELECT COUNT(DISTINCT e.esign_id) AS n FROM esign_record e
+             LEFT JOIN shipping_task t ON t.id = e.task_id
+            WHERE e.deleted = 0 AND e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已废弃')
+              AND (t.id IS NULL OR t.status <> 'CANCELLED')`),
     query('SELECT COUNT(*) AS n FROM carrier WHERE deleted = 0 AND status = 1'),
     query('SELECT COUNT(*) AS n FROM driver WHERE deleted = 0 AND status = 1'),
   ]);
@@ -38,7 +41,7 @@ router.get('/', wrap(async (req, res) => {
       count: Number(billRows[0].n),
       amount: Number(billRows[0].amount),
     },
-    esignWaitSign: Number(esignRows[0].n),                       // 电子签待签署数
+    esignWaitSign: Number(esignRows[0].n),                       // 电子签待签署份数（CRM 原文非「已完成签署」即待签署；已取消任务不计；按 esign_id 去重）
     cooperatingCarriers: Number(carrierRows[0].n),              // 合作中承运商数
     enabledDrivers: Number(driverRows[0].n),                    // 启用司机数
   });

@@ -23,7 +23,7 @@ import type {
   ShippingTaskVehicle,
   TaskStatusLog,
 } from '@/types/api'
-import { describeApiError, prototypeEsignSample } from './shared'
+import { describeApiError } from './shared'
 
 /**
  * 详情 head 扩展：后端详情 SQL 返回 c.carrier_code，
@@ -82,7 +82,6 @@ function close() {
 
 // ---------------- 展示数据 ----------------
 const task = computed<TaskHeadExt | null>(() => (detail.value?.task ?? null) as TaskHeadExt | null)
-const esignSample = computed(() => prototypeEsignSample(task.value ?? { id: props.taskId }))
 const vehicles = computed<ShippingTaskVehicle[]>(() => detail.value?.vehicles ?? [])
 const statusLogs = computed<TaskStatusLog[]>(() => detail.value?.statusLogs ?? [])
 
@@ -192,21 +191,6 @@ const cancelRecords = computed<string[]>(() => {
             </n-descriptions-item>
             <n-descriptions-item label="备注" :span="3">
               <span class="pre-wrap">{{ task.remark || '-' }}</span>
-            </n-descriptions-item>
-          </DetailSection>
-
-          <DetailSection title="电子签">
-            <n-descriptions-item label="签署流程ID">{{ esignSample.flowId }}</n-descriptions-item>
-            <n-descriptions-item label="阶段">{{ esignSample.stage }}</n-descriptions-item>
-            <n-descriptions-item label="流程状态">
-              <span :class="esignSample.signed ? 'proto-sign proto-sign--done' : 'proto-sign proto-sign--open'">
-                {{ esignSample.flowStatus }}
-              </span>
-            </n-descriptions-item>
-            <n-descriptions-item label="对狮桥">
-              <span :class="esignSample.signed ? 'proto-sign proto-sign--done' : 'proto-sign proto-sign--open'">
-                {{ esignSample.lion }}
-              </span>
             </n-descriptions-item>
           </DetailSection>
 
@@ -340,14 +324,6 @@ const cancelRecords = computed<string[]>(() => {
 
 .muted {
   color: #999999;
-}
-
-.proto-sign--done {
-  color: #18a058;
-}
-
-.proto-sign--open {
-  color: #f0a020;
 }
 
 .pre-wrap {

@@ -19,7 +19,7 @@ import TaskDispatchModal from './TaskDispatchModal.vue'
 import BatchDispatchModal from './BatchDispatchModal.vue'
 import CancelDispatchModal from './CancelDispatchModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
-import { prototypeEsignSample, splitVins } from './shared'
+import { splitVins } from './shared'
 import { can } from '@/services/portal'
 import { listCarriers } from '@/services/carriers'
 import { exportShippingTasks, listShippingTasks } from '@/services/tasks'
@@ -321,37 +321,6 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         { default: () => row.task_no },
       ),
   },
-  {
-    title: '签署流程ID',
-    key: 'proto_flow_id',
-    width: 168,
-    ellipsis: { tooltip: true },
-    render: (row) => prototypeEsignSample(row).flowId,
-  },
-  {
-    title: '阶段',
-    key: 'proto_stage',
-    width: 132,
-    render: (row) => prototypeEsignSample(row).stage,
-  },
-  {
-    title: '流程状态',
-    key: 'proto_flow_status',
-    width: 96,
-    render: (row) => {
-      const sample = prototypeEsignSample(row)
-      return h('span', { style: { color: sample.signed ? '#18a058' : '#f0a020' } }, sample.flowStatus)
-    },
-  },
-  {
-    title: '对狮桥',
-    key: 'proto_lion',
-    width: 88,
-    render: (row) => {
-      const sample = prototypeEsignSample(row)
-      return h('span', { style: { color: sample.signed ? '#18a058' : '#f0a020' } }, sample.lion)
-    },
-  },
   { title: '订单号', key: 'order_no', width: 150, render: (row) => row.order_no || '-' },
   { title: '发运申请号', key: 'apply_no', width: 150 },
   {
@@ -516,9 +485,6 @@ function refreshList() {
         <QueryField label="订单号">
           <n-input v-model:value="filter.order_no" clearable placeholder="请输入订单号" @keydown.enter="handleSearch" />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="发运申请号">
-          <n-input v-model:value="filter.apply_no" clearable placeholder="请输入发运申请号" @keydown.enter="handleSearch" />
-        </QueryField>
         <QueryField label="VIN">
           <n-input v-model:value="filter.vin" clearable placeholder="请输入 VIN" @keydown.enter="handleSearch" />
         </QueryField>
@@ -540,6 +506,9 @@ function refreshList() {
             :options="timelinessOptions"
             placeholder="请选择准点情况"
           />
+        </QueryField>
+        <QueryField v-show="filterExpanded" label="发运申请号">
+          <n-input v-model:value="filter.apply_no" clearable placeholder="请输入发运申请号" @keydown.enter="handleSearch" />
         </QueryField>
         <QueryField v-show="filterExpanded" label="承运商">
           <n-select

@@ -2,10 +2,10 @@
 /**
  * 结算管理 · 应付运费对账（契约 5.6 /api/freight-bills，snake_case）
  *
- * - 筛选：运费单号 / 任务单号 / 承运商 / 对账状态；列表含计划运费合计与实际运费合计
+ * - 筛选：运费单号 / 任务单号 / 订单号 / 发运申请单号 / VIN / 承运商 / 任务状态 / 对账状态 / 创建时间
  * - 列表：运费单号(YF)/任务单号/客户/承运商/司机/计划运费/实际运费/调整后金额/
  *         对账状态/到达时间(运费单于任务到达时生成，取生成时间)/完结时间/操作
- * - 详情抽屉：基本信息 + 调整记录列表（时间 / 原金额 → 新金额 / 原因 / 操作人）
+ * - 详情抽屉：运费信息 + 费用调整记录列表（操作时间 / 调整前后金额 / 原因 / 操作人）
  * - 修改运费：仅「待对账」可改，新运费 + 调整原因必填，每次修改写调整记录留痕
  * - 确认对账：0→1（reconciler=系统管理员）；已对账二次操作前端拦截提示
  *
@@ -22,15 +22,17 @@ import {
   adjustFreightBill,
   reconcileFreightBill,
 } from '@/services/freight'
-import type { FreightBillRow, FreightBillRowListResult } from '@/services/freight'
+import type { FreightBillRow } from '@/services/freight'
 import { listCarriers } from '@/services/carriers'
 import type {
   FreightBillDetail,
   FreightBillQuery,
   FreightAdjustLog,
   ReconcileStatus,
+  TaskStatus,
 } from '@/types/api'
 import { money, datetime } from '@/utils/format'
+import { useDictionaryStore } from '@/stores/dictionary'
 import StatusTag from '@/components/StatusTag.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
@@ -39,6 +41,7 @@ import ConfirmAction from '@/components/ConfirmAction.vue'
 import MoneyText from '@/components/MoneyText.vue'
 
 const message = useMessage()
+const dictStore = useDictionaryStore()
 const filterExpanded = ref(false)
 
 // ---- 筛选 ----
@@ -46,12 +49,18 @@ const filters = reactive({
   freight_no: '',
   task_no: '',
   order_no: '',
+  apply_no: '',
+  vin: '',
   carrier_id: null as number | null,
+  task_status: null as TaskStatus | null,
   reconcile_status: null as ReconcileStatus | null,
   create_range: null as [string, string] | null,
 })
 
 const carrierOptions = ref<SelectOption[]>([])
+const taskStatusOptions = computed<SelectOption[]>(() =>
+  dictStore.taskStatusOptions.map((option) => ({ label: option.label, value: option.value })),
+)
 const reconcileOptions = computed<SelectOption[]>(() => [
   { label: '待对账', value: 0 },
   { label: '已对账', value: 1 },
@@ -76,10 +85,6 @@ const rows = ref<FreightBillRow[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
-const summary = ref<Pick<FreightBillRowListResult, 'amount' | 'plan_amount'>>({
-  amount: null,
-  plan_amount: null,
-})
 
 /** 每行调整信息：原始实际运费（首条调整记录 before）与是否调整过 */
 const adjustInfo = ref<Record<number, { original: number; adjusted: boolean }>>({})
@@ -97,7 +102,10 @@ async function loadPage() {
       freight_no: filters.freight_no.trim() || undefined,
       task_no: filters.task_no.trim() || undefined,
       order_no: filters.order_no.trim() || undefined,
+      apply_no: filters.apply_no.trim() || undefined,
+      vin: filters.vin.trim() || undefined,
       carrier_id: filters.carrier_id ?? undefined,
+      task_status: filters.task_status ?? undefined,
       reconcile_status: filters.reconcile_status ?? undefined,
       start_time: filters.create_range?.[0],
       end_time: filters.create_range?.[1],
@@ -106,7 +114,6 @@ async function loadPage() {
     const result = await listFreightBillRows(query)
     rows.value = result?.list ?? []
     total.value = result?.total ?? 0
-    summary.value = { amount: result?.amount ?? null, plan_amount: result?.plan_amount ?? null }
     adjustInfo.value = {}
     // 按行补齐调整信息（当前页 ≤ pageSize 条，allSettled 保证单行失败不影响整页）
     const list = rows.value
@@ -130,7 +137,6 @@ async function loadPage() {
     loadError.value = error instanceof Error ? error.message : String(error)
     rows.value = []
     total.value = 0
-    summary.value = { amount: null, plan_amount: null }
   } finally {
     loading.value = false
   }
@@ -145,7 +151,10 @@ function handleReset() {
   filters.freight_no = ''
   filters.task_no = ''
   filters.order_no = ''
+  filters.apply_no = ''
+  filters.vin = ''
   filters.carrier_id = null
+  filters.task_status = null
   filters.reconcile_status = null
   filters.create_range = null
   page.value = 1
@@ -398,28 +407,27 @@ const adjustLogs = computed<FreightAdjustLog[]>(() =>
   ),
 )
 
-/** 调整记录列表列定义（按时间倒序展示，最近一次在最上） */
+/** 费用调整记录列表列定义（按时间倒序展示，最近一次在最上） */
 const adjustColumns = computed<DataTableColumns<FreightAdjustLog>>(() => [
   {
-    title: '调整时间',
+    title: '操作时间',
     key: 'create_time',
     width: 180,
     render: (row) => datetime(row.create_time),
   },
   {
-    title: '原运费',
+    title: '调整前运费（元）',
     key: 'before_freight',
-    width: 96,
+    width: 120,
     align: 'right',
-    render: (row) => `¥${money(row.before_freight)}`,
+    render: (row) => money(row.before_freight),
   },
   {
-    title: '调整后',
+    title: '调整后运费（元）',
     key: 'after_freight',
-    width: 96,
+    width: 120,
     align: 'right',
-    render: (row) =>
-      h('span', { class: 'freight-adjust-cell' }, `¥${money(row.after_freight)}`),
+    render: (row) => h('span', { class: 'freight-adjust-cell' }, money(row.after_freight)),
   },
   {
     title: '调整原因',
@@ -541,6 +549,7 @@ async function submitReconcile() {
 }
 
 onMounted(() => {
+  dictStore.ensureLoaded().catch(() => {})
   loadCarrierOptions()
   loadPage()
 })
@@ -573,14 +582,6 @@ onActivated(() => {
             @keyup.enter="handleSearch"
           />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="订单号">
-          <n-input
-            v-model:value="filters.order_no"
-            clearable
-            placeholder="请输入订单号"
-            @keyup.enter="handleSearch"
-          />
-        </QueryField>
         <QueryField label="承运商">
           <n-select
             v-model:value="filters.carrier_id"
@@ -590,12 +591,12 @@ onActivated(() => {
             :options="carrierOptions"
           />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="创建时间">
-          <n-date-picker
-            v-model:formatted-value="filters.create_range"
-            type="daterange"
-            value-format="yyyy-MM-dd"
+        <QueryField label="任务状态">
+          <n-select
+            v-model:value="filters.task_status"
             clearable
+            placeholder="请选择任务状态"
+            :options="taskStatusOptions"
           />
         </QueryField>
         <QueryField label="对账状态">
@@ -604,6 +605,38 @@ onActivated(() => {
             clearable
             placeholder="请选择对账状态"
             :options="reconcileOptions"
+          />
+        </QueryField>
+        <QueryField v-show="filterExpanded" label="订单号">
+          <n-input
+            v-model:value="filters.order_no"
+            clearable
+            placeholder="请输入订单号"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
+        <QueryField v-show="filterExpanded" label="发运申请单号">
+          <n-input
+            v-model:value="filters.apply_no"
+            clearable
+            placeholder="请输入发运申请单号"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
+        <QueryField v-show="filterExpanded" label="VIN">
+          <n-input
+            v-model:value="filters.vin"
+            clearable
+            placeholder="请输入 VIN"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
+        <QueryField v-show="filterExpanded" label="创建时间">
+          <n-date-picker
+            v-model:formatted-value="filters.create_range"
+            type="daterange"
+            value-format="yyyy-MM-dd"
+            clearable
           />
         </QueryField>
         <template #actions>
@@ -620,12 +653,6 @@ onActivated(() => {
     <!-- 列表 -->
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
-        <div class="table-summary">
-          <span>共 {{ total }} 笔</span>
-          <span>计划运费合计：<b>¥{{ money(summary.plan_amount) }}</b></span>
-          <span>实际运费合计：<b class="freight-summary__actual">¥{{ money(summary.amount) }}</b></span>
-          <span class="table-toolbar__hint">运费单于任务到达时自动生成；仅「待对账」可修改运费</span>
-        </div>
         <div class="table-toolbar__actions">
           <n-button :loading="exporting" @click="handleExport">导出</n-button>
         </div>
@@ -653,7 +680,7 @@ onActivated(() => {
 
     <!-- 详情抽屉 -->
     <n-drawer v-model:show="showDrawer" :width="'min(860px, 94vw)'" placement="right">
-      <n-drawer-content :title="`费用明细 · ${drawerBill?.freight_no ?? ''}`" closable>
+      <n-drawer-content title="费用明细" closable>
         <n-spin :show="drawerLoading">
           <div v-if="drawerError" class="freight-error freight-error--drawer">
             <span>{{ drawerError }}</span>
@@ -662,7 +689,7 @@ onActivated(() => {
             </n-button>
           </div>
           <template v-else-if="drawerBill">
-            <DetailSection title="基本信息" :column="2">
+            <DetailSection title="运费信息" :column="2">
               <n-descriptions-item label="运费单号">{{ drawerBill.freight_no }}</n-descriptions-item>
               <n-descriptions-item label="任务单号">{{ drawerBill.task_no }}</n-descriptions-item>
               <n-descriptions-item label="订单号">{{ drawerBill.order_no || '-' }}</n-descriptions-item>
@@ -675,11 +702,11 @@ onActivated(() => {
               <n-descriptions-item label="司机">{{ drawerBill.driver_name || '-' }}</n-descriptions-item>
               <n-descriptions-item label="起始地" :span="2">{{ drawerBill.start_location || '-' }}</n-descriptions-item>
               <n-descriptions-item label="讫地" :span="2">{{ drawerBill.end_location || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="里程">
-                {{ drawerBill.mileage ? `${drawerBill.mileage} km` : '-' }}
+              <n-descriptions-item label="里程（km）">
+                {{ drawerBill.mileage || '-' }}
               </n-descriptions-item>
-              <n-descriptions-item label="计划运费">¥{{ money(drawerBill.plan_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="实际运费">¥{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="计划运费（元）">{{ money(drawerBill.plan_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="实际运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
               <n-descriptions-item label="任务状态">
                 <StatusTag type="task" :value="drawerBill.task_status ?? null" />
               </n-descriptions-item>
@@ -697,7 +724,7 @@ onActivated(() => {
 
             <div class="freight-section">
               <div class="freight-section__header">
-                <span class="stp-section-title">调整记录</span>
+                <span class="stp-section-title">费用调整记录</span>
                 <span class="freight-muted">共 {{ adjustLogs.length }} 条（每次修改运费留痕）</span>
               </div>
               <n-data-table
@@ -708,9 +735,9 @@ onActivated(() => {
                 :row-key="adjustRowKey"
                 :bordered="false"
                 :single-line="false"
-                :scroll-x="620"
+                :scroll-x="680"
               />
-              <n-empty v-else description="暂无调整记录（未修改过运费）" style="padding: 16px 0" />
+              <n-empty v-else description="暂无费用调整记录（未修改过运费）" style="padding: 16px 0" />
             </div>
           </template>
           <div v-else class="freight-drawer-skeleton">
@@ -794,21 +821,6 @@ onActivated(() => {
 </template>
 
 <style scoped>
-.freight .table-summary {
-  flex: 1;
-  min-width: 0;
-}
-
-.table-summary b {
-  color: #2d3033;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.table-summary b.freight-summary__actual {
-  color: #f0a020;
-}
-
 .freight-error {
   display: flex;
   align-items: center;

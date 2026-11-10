@@ -13,10 +13,10 @@ const { timelinessSnapshot } = require('../services/timelinessSnapshot');
 
 const router = Router();
 
-/** 子页面范围 → 任务状态（transit 在途监控 / history 历史轨迹） */
+/** 子页面范围 → 任务状态（transit 在途监控 / history 运输完成：已到达+已完结） */
 const SCOPE_STATUSES = {
   transit: ['IN_TRANSIT'],
-  history: ['FINISHED'],
+  history: ['ARRIVED', 'FINISHED'],
 };
 const TRACKING_QUERY_ALIASES = {
   taskNo: 'task_no',
@@ -45,13 +45,13 @@ const LATEST_TRACK_JOIN = `LEFT JOIN (
      ) lm ON lm.task_id = t.id
      LEFT JOIN transport_track tr ON tr.id = lm.max_id`;
 
-/** 列表公共 SELECT 片段（VIN/车型取车辆明细聚合） */
+/** 列表公共 SELECT 片段（一车一单，VIN/车型取首条有效车辆明细） */
 const LIST_FIELDS = `t.id, t.task_no, t.order_no, t.apply_no, t.customer_name, t.status,
             t.ship_location, t.delivery_address, t.plan_freight, t.mileage,
             t.plan_pickup_date, t.ship_time,
             t.outbound_date, t.arrive_time, t.finish_time, t.create_time, t.version,
-            (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
-            (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
+            (SELECT v.vin FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vins,
+            (SELECT v.vehicle_model FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vehicle_models,
             c.carrier_name, d.driver_name, d.phone AS driver_phone,
             tr.transport_no, tr.location_desc, tr.longitude, tr.latitude, tr.speed, tr.report_time`;
 
@@ -71,19 +71,13 @@ function withLatestTrack(row) {
   };
 }
 
-/** 在途 / 已完结任务列表（scope 区分） */
-const listTrackingTasks = wrap(async (req, res) => {
-  const q = queryOf(req, TRACKING_QUERY_ALIASES);
-  const { page, size, offset } = pageOf(q);
+/** 列表与 counts 共用的筛选条件，保证角标与列表同口径 */
+function taskFiltersOf(q) {
   const {
     task_no = '', transport_no = '', apply_no = '', order_no = '', customer_name = '', carrier_id = '', vin = '',
   } = q;
-  const scope = String(q.scope ?? 'transit').trim() || 'transit';
-  const statuses = SCOPE_STATUSES[scope];
-  if (!statuses) throw errParam('scope 仅支持 transit（在途）或 history（已完结）');
-
-  const where = [`t.deleted = 0`, `t.status IN (${statuses.map(() => '?').join(',')})`];
-  const params = [...statuses];
+  const where = [];
+  const params = [];
   if (task_no) where.push('t.task_no LIKE ?'), params.push(`%${task_no}%`);
   if (apply_no) where.push('t.apply_no LIKE ?'), params.push(`%${apply_no}%`);
   if (order_no) where.push('t.order_no LIKE ?'), params.push(`%${order_no}%`);
@@ -97,10 +91,25 @@ const listTrackingTasks = wrap(async (req, res) => {
     where.push('EXISTS (SELECT 1 FROM transport_track tr WHERE tr.task_id = t.id AND tr.deleted = 0 AND tr.transport_no LIKE ?)');
     params.push(`%${transport_no}%`);
   }
+  return { where, params };
+}
+
+/** 在途 / 已完结任务列表（scope 区分） */
+const listTrackingTasks = wrap(async (req, res) => {
+  const q = queryOf(req, TRACKING_QUERY_ALIASES);
+  const { page, size, offset } = pageOf(q);
+  const scope = String(q.scope ?? 'transit').trim() || 'transit';
+  const statuses = SCOPE_STATUSES[scope];
+  if (!statuses) throw errParam('scope 仅支持 transit（在途）或 history（运输完成）');
+
+  const filters = taskFiltersOf(q);
+  const where = [`t.deleted = 0`, `t.status IN (${statuses.map(() => '?').join(',')})`, ...filters.where];
+  const params = [...statuses, ...filters.params];
   const whereSql = `WHERE ${where.join(' AND ')}`;
   const nowText = shanghaiNowText();
+  /** 已到达单无 finish_time，以到达时间兜底参与倒序 */
   const orderSql = scope === 'history'
-    ? 'ORDER BY t.finish_time DESC, t.id DESC'
+    ? 'ORDER BY COALESCE(t.finish_time, t.arrive_time) DESC, t.id DESC'
     : 'ORDER BY t.create_time DESC, t.id DESC';
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM shipping_task t ${whereSql}`, params);
@@ -128,6 +137,25 @@ router.get('/timeliness', wrap(async (_req, res) => {
   });
 }));
 
+/** 各视角运单数（随筛选联动，与列表共用筛选口径），页签角标展示用 */
+router.get('/counts', wrap(async (req, res) => {
+  const q = queryOf(req, TRACKING_QUERY_ALIASES);
+  const filters = taskFiltersOf(q);
+  const statuses = [...new Set([...SCOPE_STATUSES.transit, ...SCOPE_STATUSES.history])];
+  const rows = await query(
+    `SELECT t.status, COUNT(*) AS n FROM shipping_task t
+     WHERE t.deleted = 0 AND t.status IN (${statuses.map(() => '?').join(',')}) ${filters.where.length ? `AND ${filters.where.join(' AND ')}` : ''}
+     GROUP BY t.status`,
+    [...statuses, ...filters.params]
+  );
+  const byStatus = new Map(rows.map((row) => [row.status, Number(row.n)]));
+  const counts = {};
+  for (const [key, list] of Object.entries(SCOPE_STATUSES)) {
+    counts[key] = list.reduce((sum, status) => sum + (byStatus.get(status) ?? 0), 0);
+  }
+  ok(res, counts);
+}));
+
 router.get('/tasks', listTrackingTasks);
 router.post('/tasks/queryPage', listTrackingTasks);
 
@@ -150,10 +178,10 @@ function simplifyPoints(list) {
 router.get('/overview', wrap(async (req, res) => {
   const scope = String(req.query.scope ?? 'transit').trim() || 'transit';
   const statuses = SCOPE_STATUSES[scope];
-  if (!statuses) throw errParam('scope 仅支持 transit（在途）或 history（已完结）');
+  if (!statuses) throw errParam('scope 仅支持 transit（在途）或 history（运输完成）');
 
   const orderSql = scope === 'history'
-    ? 'ORDER BY t.finish_time DESC, t.id DESC'
+    ? 'ORDER BY COALESCE(t.finish_time, t.arrive_time) DESC, t.id DESC'
     : 'ORDER BY t.create_time DESC, t.id DESC';
 
   const rows = await query(
@@ -201,8 +229,8 @@ router.get('/tasks/:id', wrap(async (req, res) => {
   const nowText = shanghaiNowText();
   const [task] = await query(
     `SELECT t.*, c.carrier_name, d.driver_name, d.phone AS driver_phone,
-            (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
-            (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
+            (SELECT v.vin FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vins,
+            (SELECT v.vehicle_model FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vehicle_models,
             ${timelinessSql(nowText)} AS timeliness
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id

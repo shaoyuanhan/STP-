@@ -42,7 +42,6 @@ export interface MonthOverview {
   month: string
   summary: MonthSummary
   statuses: StatusCountRow[]
-  carriers: CarrierAssessmentRow[]
 }
 
 export function getMonthOverview(month: string) {
@@ -57,6 +56,7 @@ export function getStatusCounts(month: string) {
   return get<{ month: string; list: StatusCountRow[] }>('/reports/status', { month })
 }
 
+/** 承运商月度考核。按到达月归属：仅统计当月到达（已到达/已完结）的任务，在途不计入。 */
 export function getCarrierAssessment(month: string) {
   return get<{ month: string; list: CarrierAssessmentRow[] }>('/reports/carriers', { month })
 }
@@ -87,4 +87,8 @@ export interface WaybillMonthReport {
 /** 不传月份时返回每个有数据的月份。发运按出库月，承运商考核按到达月。 */
 export function getWaybillMonthReport(month?: string | null) {
   return get<{ month: string | null; list: WaybillMonthReport[] }>('/reports/waybills', month ? { month } : {})
+}
+
+export function exportWaybillMonthReport(month?: string | null) {
+  return download('/reports/waybills/export', month ? { month } : {})
 }

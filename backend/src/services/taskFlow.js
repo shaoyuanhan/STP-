@@ -234,7 +234,7 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, mi
     await conn.query(
       `UPDATE shipping_task
          SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
-             mileage = COALESCE(?, mileage), delay_minutes = ?, version = version + 1, update_name = ?
+             mileage = COALESCE(?, mileage), delay_minutes = ?, remaining_minutes = NULL, version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
       [storedArrive, freight, mileageNum, delay, operator, task.id, task.version]
     );

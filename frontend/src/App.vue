@@ -159,12 +159,17 @@ body {
 .query-card__caret {
   display: inline-block;
   margin-left: 4px;
-  font-size: 12px;
-  transition: transform 0.2s;
+  font-size: 0;
+  line-height: 1;
 }
 
-.query-card__caret.is-open {
-  transform: rotate(180deg);
+.query-card__caret::before {
+  content: '▾';
+  font-size: 12px;
+}
+
+.query-card__caret.is-open::before {
+  content: '▴';
 }
 
 /* 列表卡片：工具栏 10/15 内边距，表格与卡片同宽（对齐真实 table-cont） */
@@ -174,18 +179,25 @@ body {
 
 .query-bar {
   width: 100%;
+  container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 15px 20px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 15px;
 }
 
 .query-fields {
-  flex: 1 1 338px;
   min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 15px 20px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 15px 16px;
+  align-items: center;
+}
+
+@container (max-width: 640px) {
+  .query-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .query-item {
@@ -208,18 +220,19 @@ body {
 .query-item > .n-select,
 .query-item > .n-date-picker,
 .query-item > .n-input-number {
-  width: 220px;
-  flex: none;
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .query-buttons {
-  flex: none;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 20px;
-  margin-left: auto;
+  gap: 12px 20px;
+  margin: 0;
+  width: 100%;
 }
 
 /* 列表工具栏：位于列表卡片内右上角（opt-bar），左侧为统计/说明文字 */

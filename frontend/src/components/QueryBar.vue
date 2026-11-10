@@ -1,6 +1,8 @@
 <template>
   <div class="qb">
-    <slot />
+    <div class="qb__fields">
+      <slot />
+    </div>
     <div v-if="$slots.actions" class="qb__actions">
       <slot name="actions" />
     </div>
@@ -8,28 +10,49 @@
 </template>
 
 <style>
-/* 查询区容器：字段按 DOM 顺序自动换行，列宽完全由 QueryField 决定，
-   页面不再关心间距与宽度，因此任意字段数、任意页面都保持同一套对齐规则。 */
+/* 查询区：字段按容器宽度排成 4/2/1 列，展开只增加行，不把按钮挤进半行。
+   操作按钮始终单独占一行，靠右对齐。 */
 .qb {
   --qb-label-width: 110px;
   --qb-control-width: 220px;
   --qb-field-width: calc(var(--qb-label-width) + 8px + var(--qb-control-width));
-  --qb-column-gap: 10px;
+  --qb-column-gap: 16px;
   --qb-row-gap: 15px;
+  container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--qb-row-gap);
+}
+
+.qb__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: var(--qb-row-gap) var(--qb-column-gap);
+  align-items: center;
+}
+
+.qb__fields > .qb-field--wide {
+  grid-column: span 2;
 }
 
 .qb .qb__actions {
-  flex: 0 0 auto;
-  max-width: 100%;
-  margin-left: auto;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 20px;
+  gap: 12px 20px;
+  margin: 0;
+  width: 100%;
+}
+
+@container (max-width: 640px) {
+  .qb__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .qb__fields > .qb-field--wide {
+    grid-column: auto;
+  }
 }
 </style>

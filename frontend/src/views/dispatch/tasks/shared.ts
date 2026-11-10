@@ -29,22 +29,6 @@ export function buildCarrierOptions(
     })
 }
 
-/**
- * PRD 原型示意。运单上还没有电子签列，列表和详情用同一套示例，方便截图。
- * 不读接口、不落库。偶数任务展示已完成/已签，奇数展示签署中/未签。
- */
-export function prototypeEsignSample(task: { id?: number | null; task_no?: string | null }) {
-  const signed = Number(task.id ?? 0) % 2 === 0
-  const no = String(task.task_no || task.id || '').replace(/^FY/, '')
-  return {
-    flowId: no ? `SF${no}` : 'SF202611050001',
-    stage: signed ? '到达后客户签' : '出库后承运签',
-    flowStatus: signed ? '已完成' : '签署中',
-    lion: signed ? '已签' : '未签',
-    signed,
-  }
-}
-
 /** VIN 明细拆分（后端 GROUP_CONCAT 顿号连接） */
 export function splitVins(vins: string | null | undefined): string[] {
   if (!vins) return []

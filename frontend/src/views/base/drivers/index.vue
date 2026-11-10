@@ -503,6 +503,18 @@ onActivated(loadCarrierOptions)
         <QueryField label="手机号">
           <n-input v-model:value="filter.phone" clearable placeholder="请输入手机号" @keydown.enter="handleSearch" />
         </QueryField>
+        <QueryField label="所属承运商">
+          <n-select
+            v-model:value="filter.carrier_id"
+            clearable
+            filterable
+            placeholder="请选择承运商"
+            :options="carrierOptions"
+          />
+        </QueryField>
+        <QueryField label="状态">
+          <n-select v-model:value="filter.status" clearable placeholder="请选择状态" :options="filterStatusOptions" />
+        </QueryField>
         <QueryField v-show="filterExpanded" label="身份证号">
           <n-input v-model:value="filter.id_card" clearable placeholder="请输入身份证号" @keydown.enter="handleSearch" />
         </QueryField>
@@ -516,18 +528,6 @@ onActivated(loadCarrierOptions)
             placeholder="外部系统司机ID"
             @keydown.enter="handleSearch"
           />
-        </QueryField>
-        <QueryField label="所属承运商">
-          <n-select
-            v-model:value="filter.carrier_id"
-            clearable
-            filterable
-            placeholder="请选择承运商"
-            :options="carrierOptions"
-          />
-        </QueryField>
-        <QueryField label="状态">
-          <n-select v-model:value="filter.status" clearable placeholder="请选择状态" :options="filterStatusOptions" />
         </QueryField>
         <template #actions>
           <n-button quaternary class="query-card__toggle" @click="filterExpanded = !filterExpanded">

@@ -10,7 +10,7 @@
  *  - carrier  承运商状态（tinyint 1 合作中 / 0 已停用）
  *  - driver   司机状态（tinyint 1 启用 / 0 停用）
  *  - reconcile 对账状态（tinyint 0 待对账 / 1 已对账）
- *  - esign    电子签状态（WAIT_SIGN / SIGNED / CANCELLED）
+ *  - esign    电子签签署状态（CRM 原文透传：未签署 / 深向-客户-待客户签署 / … / 已完成签署；STP 叠加态：已更换 / 已取消）
  *  - enable   通用启停用（tinyint 1 启用 / 0 停用）
  *
  * 状态使用语义色文字，不叠加标签底色。
@@ -74,14 +74,15 @@ const TIMELINESS_STATUS_MAP: Record<'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE', 
   OVER_GRACE: { label: '超时', color: 'red' },
 }
 
-/** 电子签签署状态。没有草稿。已撤销橙、已过期金、已拒签红。 */
-const ESIGN_STATUS_MAP: Record<EsignStatus | 'REVOKED' | 'EXPIRED' | 'REJECTED', StatusDisplay> = {
-  WAIT_SIGN: { label: '签署中', color: 'blue', textColor: '#1677FF' },
-  SIGNED: { label: '已完成', color: 'green', textColor: '#52C41A' },
-  REVOKED: { label: '已撤销', color: 'orange', textColor: '#FA8C16' },
-  EXPIRED: { label: '已过期', color: 'orange', textColor: '#FAAD14' },
-  REJECTED: { label: '已拒签', color: 'red', textColor: '#FF4D4F' },
-  CANCELLED: { label: '已撤销', color: 'orange', textColor: '#FA8C16' },
+/** 电子签签署状态。没有深向-客户档。未签署中性灰，进行中蓝，完成绿，已废弃橙。 */
+const ESIGN_STATUS_MAP: Record<string, StatusDisplay> = {
+  未签署: { label: '未签署', color: 'gray' },
+  '深向-物流:待物流签署': { label: '深向-物流:待物流签署', color: 'blue', textColor: '#1677FF' },
+  '深向-物流:已完成签署': { label: '深向-物流:已完成签署', color: 'green', textColor: '#52C41A' },
+  '深向-物流-客户:待客户签署': { label: '深向-物流-客户:待客户签署', color: 'blue', textColor: '#1677FF' },
+  '深向-物流-客户:待物流签署': { label: '深向-物流-客户:待物流签署', color: 'blue', textColor: '#1677FF' },
+  已完成签署: { label: '已完成签署', color: 'green', textColor: '#52C41A' },
+  已废弃: { label: '已废弃', color: 'orange', textColor: '#FA8C16' },
 }
 
 /** 承运商/司机/账号/角色 tinyint 状态映射 */

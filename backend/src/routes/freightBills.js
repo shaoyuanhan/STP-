@@ -17,7 +17,9 @@ const FREIGHT_QUERY_ALIASES = {
   freightNo: 'freight_no',
   taskNo: 'task_no',
   orderNo: 'order_no',
+  applyNo: 'apply_no',
   carrierId: 'carrier_id',
+  taskStatus: 'task_status',
   reconcileStatus: 'reconcile_status',
   startTime: 'start_time',
   endTime: 'end_time',
@@ -26,15 +28,21 @@ const FREIGHT_QUERY_ALIASES = {
 /** 列表与导出共用的筛选条件 */
 function freightWhere(q) {
   const {
-    freight_no = '', task_no = '', order_no = '', carrier_id = '', reconcile_status = '',
-    start_time = '', end_time = '',
+    freight_no = '', task_no = '', order_no = '', apply_no = '', vin = '', carrier_id = '', task_status = '',
+    reconcile_status = '', start_time = '', end_time = '',
   } = q;
   const where = ['f.deleted = 0'];
   const params = [];
   if (freight_no) where.push('f.freight_no LIKE ?'), params.push(`%${freight_no}%`);
   if (task_no) where.push('f.task_no LIKE ?'), params.push(`%${task_no}%`);
   if (order_no) where.push('t.order_no LIKE ?'), params.push(`%${order_no}%`);
+  if (apply_no) where.push('t.apply_no LIKE ?'), params.push(`%${apply_no}%`);
+  if (vin) {
+    where.push('EXISTS (SELECT 1 FROM shipping_task_vehicle v WHERE v.task_id = f.task_id AND v.deleted = 0 AND v.vin LIKE ?)');
+    params.push(`%${vin}%`);
+  }
   if (carrier_id) where.push('f.carrier_id = ?'), params.push(Number(carrier_id));
+  if (task_status) where.push('t.status = ?'), params.push(String(task_status));
   if (reconcile_status !== '' && reconcile_status !== undefined && reconcile_status !== null) {
     where.push('f.reconcile_status = ?');
     params.push(Number(reconcile_status));

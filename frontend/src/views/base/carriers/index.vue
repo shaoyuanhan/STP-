@@ -374,6 +374,12 @@ async function confirmStatusChange() {
         <QueryField label="承运商编码">
           <n-input v-model:value="filter.carrier_code" clearable placeholder="如 CAR-001" @keydown.enter="handleSearch" />
         </QueryField>
+        <QueryField label="联系人">
+          <n-input v-model:value="filter.contact_person" clearable placeholder="请输入联系人" @keydown.enter="handleSearch" />
+        </QueryField>
+        <QueryField label="状态">
+          <n-select v-model:value="filter.status" clearable placeholder="请选择状态" :options="statusOptions" />
+        </QueryField>
         <QueryField v-show="filterExpanded" label="第三方承运商ID">
           <n-input
             v-model:value="filter.external_carrier_id"
@@ -382,14 +388,8 @@ async function confirmStatusChange() {
             @keydown.enter="handleSearch"
           />
         </QueryField>
-        <QueryField label="联系人">
-          <n-input v-model:value="filter.contact_person" clearable placeholder="请输入联系人" @keydown.enter="handleSearch" />
-        </QueryField>
         <QueryField v-show="filterExpanded" label="联系电话">
           <n-input v-model:value="filter.contact_phone" clearable placeholder="请输入联系电话" @keydown.enter="handleSearch" />
-        </QueryField>
-        <QueryField label="状态">
-          <n-select v-model:value="filter.status" clearable placeholder="请选择状态" :options="statusOptions" />
         </QueryField>
         <template #actions>
           <n-button quaternary class="query-card__toggle" @click="filterExpanded = !filterExpanded">
@@ -455,7 +455,7 @@ async function confirmStatusChange() {
             <n-descriptions-item label="晚点">{{ Number(detailRow.arrived_late) || 0 }}</n-descriptions-item>
             <n-descriptions-item label="超时"><span class="is-over">{{ Number(detailRow.arrived_over) || 0 }}</span></n-descriptions-item>
             <n-descriptions-item label="准点率">{{ detailRow.on_time_rate || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="说明" :span="3">准点率 = 准点 / 已到达；在途的晚点和超时不计入承运商考核；不足 1 分钟算准点，晚满 1 分钟到 24 小时算晚点，超过 24 小时算超时。</n-descriptions-item>
+            <n-descriptions-item label="说明" :span="3">本组为累计值，不区分月份（按月考核见报表·承运商月报）；准点率 = 准点 / 已到达；时效为订单全链路履约口径，自任务创建时间起算（含派单与出库等待）：不足 1 分钟算准点，晚 1 分钟到 24 小时算晚点，超过 24 小时算超时；在途的晚点和超时不计入。</n-descriptions-item>
           </DetailSection>
 
           <DetailSection title="审计信息" :column="2">

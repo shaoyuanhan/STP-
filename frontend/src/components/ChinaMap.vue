@@ -87,6 +87,8 @@ const props = withDefaults(
     provincesHL?: string[]
     mode?: 'transit' | 'history'
     fit?: boolean
+    /** 当前详情标识；切换运单时即使线路长度相同也重新适配视野 */
+    detailId?: number | null
     /** 适配视野时避让区域 [上, 下, 左, 右]，用于避开浮层面板 */
     fitAvoid?: number[] | null
     heat?: Record<string, number> | null
@@ -113,6 +115,7 @@ const props = withDefaults(
     provincesHL: () => [],
     mode: 'transit',
     fit: true,
+    detailId: null,
     fitAvoid: null,
     heat: null,
     bubbles: () => [],
@@ -172,6 +175,7 @@ let districtKey = ''
 let loca: LocaContainer | null = null
 let pulseLayer: PulseLayer | null = null
 let lines = new Map<number, AMapOverlay>()
+let detailOverlays: AMapOverlay[] = []
 let overlayClicked = false
 let viewKey = ''
 let viewChanged = false
@@ -439,6 +443,7 @@ function addLine(
     lines.set(id, line)
   }
   map.add(line)
+  if (props.fit) detailOverlays.push(line)
   return line
 }
 
@@ -466,6 +471,7 @@ function addMarker(
     })
   }
   map.add(marker)
+  if (props.fit) detailOverlays.push(marker)
 }
 
 function clearPulse() {
@@ -576,13 +582,11 @@ function paintDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
   stops.forEach((stop) => traveled.push([stop.lng, stop.lat]))
   if (cur) traveled.push([cur.lng, cur.lat])
   const tail = traveled[traveled.length - 1]
-  let drewArrival = false
-  if (props.arrived && arrival && traveled.length) {
+  if (props.arrived && arrival && stops.length) {
     const from = traveled[traveled.length - 1]!
     const dist = Math.hypot(arrival.lng - from[0], arrival.lat - from[1])
     if (dist > 0.002) {
       traveled.push([arrival.lng, arrival.lat])
-      drewArrival = true
     }
   }
   addLine(AMap, traveled, { color: '#1890ff', halo: 'rgba(24, 144, 255, 0.4)', weight: 4 })
@@ -591,7 +595,7 @@ function paintDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
     const dist = Math.hypot(dest.lng - tail[0], dest.lat - tail[1])
     if (dist > 0.02) addLine(AMap, remain, { color: '#999999', halo: 'transparent', dashed: true, weight: 3 })
   }
-  if (drewArrival && arrival) {
+  if (arrival) {
     addMarker(AMap, [arrival.lng, arrival.lat], endpointTag('#8a8f99', '到达'), {
       title: arrival.tip || '到达',
       zIndex: 130,
@@ -642,13 +646,13 @@ function paintDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
 
 function endpointTag(color: string, label: string): string {
   return markerBox(
-    `${circle(color, 16)}<div style="position:absolute;left:0;top:-28px;transform:translateX(-50%);padding:2px 8px;border-radius:4px;background:#fff;border:1px solid ${color};color:${color};font:700 13px/18px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 1px 6px rgba(15,23,42,.16)">${label}</div>`,
+    `${circle(color, 22)}<div style="position:absolute;left:0;top:-32px;transform:translateX(-50%);padding:5px 10px;border-radius:4px;background:#fff;border:1px solid ${color};color:${color};font:700 14px/20px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 1px 6px rgba(15,23,42,.16)">${label}</div>`,
   )
 }
 
 function lastReportMarker(): string {
   return markerBox(
-    `${circle('#1890ff', 36)}<div style="position:absolute;left:0;top:0;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;border:3px solid #1890ff;box-shadow:0 0 0 6px rgba(24,144,255,.22)"></div><div style="position:absolute;left:0;top:-46px;transform:translateX(-50%);padding:4px 10px;border-radius:4px;background:#1890ff;color:#fff;font:700 14px/20px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.2)">最后上报</div>`,
+    `${circle('#1890ff', 20)}<div style="position:absolute;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid #1890ff;box-shadow:0 0 0 4px rgba(24,144,255,.18)"></div><div style="position:absolute;left:0;top:-38px;transform:translateX(-50%);padding:3px 8px;border-radius:4px;background:#1890ff;color:#fff;font:700 12px/18px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.2)">最后上报</div>`,
   )
 }
 
@@ -662,16 +666,25 @@ function labeledDot(color: string, label: string, place: 'top' | 'bottom'): stri
 function syncView() {
   if (!map) return
   const avoid = (props.fitAvoid ?? [36, 36, 36, 48]).join(',')
+  const routeKey = [props.origin, props.dest, props.cur, props.arrival, ...(props.stops ?? [])]
+    .map((point) => (point ? `${point.lng ?? ''},${point.lat ?? ''},${point.text ?? point.label ?? ''}` : ''))
+    .join('|')
   const key = props.fit
-    ? `d:${avoid}:${props.routeAlert}:${props.stops?.length ?? 0}:${props.origin?.text ?? ''}:${props.dest?.text ?? ''}:${props.arrival?.lng ?? ''},${props.arrival?.lat ?? ''}`
+    ? `d:${props.detailId ?? ''}:${avoid}:${props.routeAlert}:${routeKey}`
     : `o:${props.links.map((link) => `${link.id}:${link.alert ? 1 : 0}`).join(',')}:${props.bubbles.map((item) => item.key).join(',')}`
   if (key === viewKey) return
   viewKey = key
   viewChanged = true
   map.setPitch?.(props.fit ? 0 : 42, true)
   map.setRotation?.(0, true)
-  if (props.fit || props.links.length || props.bubbles.length) {
-    map.setFitView(null, false, props.fitAvoid ?? [36, 36, 36, 48], props.fit ? 11 : 6.5)
+  if (props.fit) {
+    if (detailOverlays.length) {
+      map.setFitView(detailOverlays, false, props.fitAvoid ?? [36, 36, 36, 48], 11)
+    } else {
+      map.setZoomAndCenter(4.4, [104.2, 36.2], true)
+    }
+  } else if (props.links.length || props.bubbles.length) {
+    map.setFitView(null, false, props.fitAvoid ?? [36, 36, 36, 48], 6.5)
   } else {
     map.setZoomAndCenter(4.4, [104.2, 36.2], true)
   }
@@ -703,6 +716,7 @@ function draw() {
   if (!AMap) return
   dirty = false
   lines = new Map()
+  detailOverlays = []
   const existing = (map.getAllOverlays?.() ?? []).filter((overlay) => overlay !== district)
   if (existing.length) map.remove(existing)
   paintDistrict(AMap)
@@ -845,6 +859,7 @@ watch(
     props.provincesHL,
     props.mode,
     props.fit,
+    props.detailId,
     props.fitAvoid,
     props.heat,
     props.bubbles,

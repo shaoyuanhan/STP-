@@ -3,18 +3,24 @@
  * 运单月报：一张表、一个月份。
  * 发运只看出库月；准点、晚点、超时、准点率只看到达月。
  */
-import { h, onMounted, ref } from 'vue'
+import { h, onMounted, ref, watch } from 'vue'
 import type { DataTableColumns } from 'naive-ui'
 import { useMessage } from 'naive-ui'
+import { useRoute, useRouter } from 'vue-router'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
-import { getWaybillMonthReport, type WaybillMonthReport } from '@/services/reports'
+import { exportWaybillMonthReport, getWaybillMonthReport, type WaybillMonthReport } from '@/services/reports'
 
 const message = useMessage()
+const route = useRoute()
+const router = useRouter()
 
-const month = ref<string | null>(null)
-const appliedMonth = ref<string | null>(null)
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+
+const month = ref<string | null>(typeof route.query.month === 'string' && MONTH_RE.test(route.query.month) ? route.query.month : null)
+const appliedMonth = ref<string | null>(month.value)
 const loading = ref(false)
+const exporting = ref(false)
 const rows = ref<WaybillMonthReport[]>([])
 
 const count = { align: 'right' as const }
@@ -69,9 +75,36 @@ function handleSearch() {
 
 function handleReset() {
   month.value = null
-  appliedMonth.value = null
-  void load()
+  handleSearch()
 }
+
+async function handleExport() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const filename = await exportWaybillMonthReport(appliedMonth.value)
+    message.success(`已导出：${filename}`)
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '导出失败，请稍后重试')
+  } finally {
+    exporting.value = false
+  }
+}
+
+watch(appliedMonth, (value) => {
+  void router.replace({ query: value ? { month: value } : {} })
+})
+
+watch(
+  () => route.query.month,
+  (value) => {
+    const next = typeof value === 'string' && MONTH_RE.test(value) ? value : null
+    if (next === month.value) return
+    month.value = next
+    appliedMonth.value = next
+    void load()
+  },
+)
 
 onMounted(load)
 </script>
@@ -95,7 +128,15 @@ onMounted(load)
     </n-card>
 
     <n-card class="table-card report-card" :bordered="false">
-      <p class="rule">发运和各任务状态按出库月计，承运商考核按到达月计。准点率 = 准点 / 已到达。在途晚点、超时不计入承运商考核。跨月任务不拆进同一列。</p>
+      <div class="table-toolbar">
+        <div class="table-summary">
+          <span>共 {{ rows.length }} 个月</span>
+          <span class="table-toolbar__hint">发运和各任务状态按出库月计，承运商考核按到达月计。准点率 = 准点 / 已到达。在途晚点、超时不计入承运商考核。跨月任务不拆进同一列。</span>
+        </div>
+        <div class="table-toolbar__actions">
+          <n-button :loading="exporting" @click="handleExport">导出</n-button>
+        </div>
+      </div>
       <n-data-table
         class="report-table"
         :columns="columns"
@@ -116,11 +157,6 @@ onMounted(load)
   --qb-control-width: 160px;
 }
 
-.waybill-report :deep(.qb__actions) {
-  margin-left: 0;
-  gap: 8px;
-}
-
 .report-card {
   width: 100%;
 }
@@ -132,13 +168,6 @@ onMounted(load)
 .report-table :deep(table) {
   width: 100% !important;
   table-layout: fixed;
-}
-
-.rule {
-  margin: 12px 15px 10px;
-  color: #999999;
-  font-size: 12px;
-  line-height: 18px;
 }
 
 .report-table :deep(.n-data-table-th) {
