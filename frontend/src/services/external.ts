@@ -30,9 +30,17 @@ export function receiveShippingTask(
   return post<{ taskNo: string }>('/external/shipping-tasks/receive', payload)
 }
 
-/** #2 CRM 同步物流电子签发起（按 VIN+applyNo 匹配任务） */
-export function syncEsign(payload: EsignSyncPayload): Promise<Record<string, never>> {
-  return post<Record<string, never>>('/external/esign/sync', payload)
+/** #2 CRM 同步物流电子签发起（一签多 VIN：vinList 优先兼容单值 vin，按 VIN+applyNo/orderNo 匹配任务） */
+export function syncEsign(payload: EsignSyncPayload): Promise<{
+  esignId: string
+  total: number
+  created: number
+  skipped: number
+}> {
+  return post<{ esignId: string; total: number; created: number; skipped: number }>(
+    '/external/esign/sync',
+    payload,
+  )
 }
 
 /** #3 CRM 取消前查询（响应 {taskNo, status, cancellable, message}） */
@@ -101,7 +109,7 @@ export function finishShippingTask(
   return post<Record<string, unknown>>('/external/shipping-tasks/finish', payload)
 }
 
-/** #14 狮桥电子签状态回传（WAIT_SIGN→SIGNED(回填 sign_time)/CANCELLED） */
+/** #14 CRM 电子签签署状态同步（全量透传 CRM 原文状态；仅「已完成签署」回填 sign_time；签署状态变更由 CRM 推送） */
 export function updateEsignSignStatus(
   payload: EsignSignStatusPayload,
 ): Promise<Record<string, unknown>> {

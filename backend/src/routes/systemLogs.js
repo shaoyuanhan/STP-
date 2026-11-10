@@ -1,0 +1,230 @@
+/**
+ * 系统日志统一查询（外呼记录＋入站调用合并为单一列表）
+ * 一个业务单号可检索两个方向的全部接口调用记录，供排查「这个单全链路发生了什么」。
+ * 方向为筛选条件：OUTBOUND＝外呼（STP 发起，支持重试），INBOUND＝入站（上游发起，仅排查）。
+ * 详情与重试沿用各自既有接口：/api/outboundRecords/:id、/api/inboundLogs/:id、/api/outboundRecords/:id/retry。
+ */
+const { Router } = require('express');
+const { query } = require('../db');
+const { wrap, ok, errBiz, pageOf, pageData } = require('../helpers');
+const { requireAuth } = require('../services/security');
+const { loadAccess } = require('../services/access');
+const { manualRetryAvailability } = require('../services/outboundRetry');
+
+const router = Router();
+const permission = 'outboundRecords:view';
+
+function requireRecordPermission() {
+  return wrap(async (req, res, next) => {
+    const access = await loadAccess(req.auth.sub);
+    if (!access.permissions.includes(permission)) throw errBiz('当前角色没有系统日志查看权限');
+    next();
+  });
+}
+
+router.use(requireAuth(['ADMIN']));
+router.use(requireRecordPermission());
+
+const DIRECTION_LABELS = { OUTBOUND: '外呼', INBOUND: '入站' };
+
+const OUTBOUND_BIZ_TYPES = {
+  TASK_PUSH_SQ: '发运任务推送狮桥',
+  TASK_CANCEL_PUSH_SQ: '取消派单推送狮桥',
+  RECEIPT_PUSH_CRM: '回单推送CRM',
+  OUTBOUND_PUSH_WMS: '出库推送WMS',
+};
+const INBOUND_BIZ_TYPES = {
+  TASK_RECEIVE: '发运任务下发', TASK_CANCEL: '发运任务取消', TASK_CANCEL_CHECK: '取消校验',
+  ESIGN_SYNC: '电子签同步', RECEIPT_SYNC: '回单同步', DRIVER_SYNC: '司机信息同步',
+  TRACKING_REPORT: '在途点位上报', DRIVER_ARRIVE: '司机到达上报', TASK_ACCEPT: '承运商接单上报',
+  TASK_CANCEL_ACCEPT: '承运商取消接单上报', TASK_PICKUP: '提车上报', OUTBOUND_STATUS: '出库状态推送',
+};
+const BIZ_TYPE_LABELS = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES };
+
+const SYSTEM_LABELS = { STP: 'STP', CRM: 'CRM', SQ: '狮桥 TMS', SHIQIAO: '狮桥 TMS', WMS: 'WMS' };
+const FILTER_SYSTEMS = new Set(['STP', 'CRM', 'SHIQIAO', 'WMS']);
+const OUTBOUND_RESULT_LABELS = { WAIT: '待重试', SUCCESS: '调用成功', FAIL: '调用失败' };
+const INBOUND_RESULT_LABELS = { SUCCESS: '处理成功', FAIL: '处理失败' };
+
+function normalizeSystem(value) {
+  const code = String(value).trim().toUpperCase();
+  return code === 'SQ' ? 'SHIQIAO' : code;
+}
+
+function systemLabel(code) {
+  return SYSTEM_LABELS[code] || code || '-';
+}
+
+function hasValue(value) {
+  return value !== undefined && value !== null && String(value).trim() !== '';
+}
+
+function timeValue(value, endOfDay = false) {
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return `${text} ${endOfDay ? '23:59:59' : '00:00:00'}`;
+  }
+  return text;
+}
+
+function inputOf(req) {
+  const source = req.method === 'POST' ? (req.body || {}) : req.query;
+  return {
+    ...source,
+    biz_no: source.biz_no ?? source.bizNo,
+    biz_type: source.biz_type ?? source.bizType,
+    source_system: source.source_system ?? source.sourceSystem,
+    target_system: source.target_system ?? source.targetSystem,
+  };
+}
+
+/** 外呼侧筛选条件（作用于 outbound_retry_record） */
+function outboundWhere(q) {
+  const where = ['deleted = 0'];
+  const params = [];
+  if (hasValue(q.biz_no)) { where.push('biz_no LIKE ?'); params.push(`%${String(q.biz_no).trim()}%`); }
+  if (hasValue(q.biz_type)) { where.push('biz_type = ?'); params.push(String(q.biz_type).trim()); }
+  if (hasValue(q.source_system)) {
+    const sourceSystem = normalizeSystem(q.source_system);
+    if (!FILTER_SYSTEMS.has(sourceSystem) || sourceSystem !== 'STP') where.push('1 = 0');
+  }
+  if (hasValue(q.target_system)) {
+    const targetSystem = normalizeSystem(q.target_system);
+    if (!FILTER_SYSTEMS.has(targetSystem) || targetSystem === 'STP') {
+      where.push('1 = 0');
+    } else if (targetSystem === 'SHIQIAO') {
+      where.push('target_system = ?');
+      params.push('SQ');
+    } else {
+      where.push('target_system = ?');
+      params.push(targetSystem);
+    }
+  }
+  if (hasValue(q.result)) { where.push('status = ?'); params.push(String(q.result).trim()); }
+  if (hasValue(q.keyword)) {
+    where.push('(biz_no LIKE ? OR request_url LIKE ? OR last_error LIKE ?)');
+    const kw = `%${String(q.keyword).trim()}%`;
+    params.push(kw, kw, kw);
+  }
+  if (hasValue(q.start_time)) { where.push('create_at >= ?'); params.push(timeValue(q.start_time)); }
+  if (hasValue(q.end_time)) { where.push('create_at <= ?'); params.push(timeValue(q.end_time, true)); }
+  return { whereSql: where.join(' AND '), params };
+}
+
+/** 入站侧筛选条件（作用于 inbound_call_log） */
+function inboundWhere(q) {
+  const where = ['deleted = 0'];
+  const params = [];
+  if (hasValue(q.biz_no)) { where.push('biz_no LIKE ?'); params.push(`%${String(q.biz_no).trim()}%`); }
+  if (hasValue(q.biz_type)) { where.push('biz_type = ?'); params.push(String(q.biz_type).trim()); }
+  if (hasValue(q.source_system)) {
+    const sourceSystem = normalizeSystem(q.source_system);
+    if (!FILTER_SYSTEMS.has(sourceSystem) || sourceSystem === 'STP') {
+      where.push('1 = 0');
+    } else {
+      where.push('source_system = ?');
+      params.push(sourceSystem);
+    }
+  }
+  if (hasValue(q.target_system)) {
+    const targetSystem = normalizeSystem(q.target_system);
+    if (!FILTER_SYSTEMS.has(targetSystem) || targetSystem !== 'STP') where.push('1 = 0');
+  }
+  if (hasValue(q.result)) { where.push('result_status = ?'); params.push(String(q.result).trim()); }
+  if (hasValue(q.keyword)) {
+    where.push('(biz_no LIKE ? OR api_path LIKE ? OR error_message LIKE ?)');
+    const kw = `%${String(q.keyword).trim()}%`;
+    params.push(kw, kw, kw);
+  }
+  if (hasValue(q.start_time)) { where.push('create_at >= ?'); params.push(timeValue(q.start_time)); }
+  if (hasValue(q.end_time)) { where.push('create_at <= ?'); params.push(timeValue(q.end_time, true)); }
+  return { whereSql: where.join(' AND '), params };
+}
+
+/** 合并两侧子查询；direction 指定时只取一侧 */
+function unionSql(q) {
+  const direction = String(q.direction || '').toUpperCase();
+  const parts = [];
+  if (direction !== 'INBOUND') {
+    const f = outboundWhere(q);
+    parts.push({
+      sql: `SELECT id, 'OUTBOUND' AS direction, biz_type, biz_no,
+                   'STP' AS source_system, target_system,
+                   status AS result_status, last_error AS error_text, create_at,
+                   retry_count, max_retry_count, next_retry_time, request_url, create_name,
+                   NULL AS api_path, NULL AS api_name, NULL AS duration, NULL AS source_ip
+            FROM outbound_retry_record WHERE ${f.whereSql}`,
+      params: f.params,
+    });
+  }
+  if (direction !== 'OUTBOUND') {
+    const f = inboundWhere(q);
+    parts.push({
+      sql: `SELECT id, 'INBOUND' AS direction, biz_type, biz_no,
+                   source_system, 'STP' AS target_system,
+                   result_status, error_message AS error_text, create_at,
+                   NULL AS retry_count, NULL AS max_retry_count, NULL AS next_retry_time,
+                   NULL AS request_url, NULL AS create_name,
+                   api_path, api_name, duration, source_ip
+            FROM inbound_call_log WHERE ${f.whereSql}`,
+      params: f.params,
+    });
+  }
+  if (!parts.length) throw errBiz('方向参数不正确');
+  const body = parts.map((p) => `(${p.sql})`).join(' UNION ALL ');
+  return {
+    sql: body,
+    params: parts.flatMap((p) => p.params),
+  };
+}
+
+function withCamelKeys(row) {
+  const result = {};
+  Object.entries(row).forEach(([key, value]) => {
+    result[key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+  });
+  return result;
+}
+
+function decorate(row) {
+  const record = withCamelKeys(row);
+  const outbound = record.direction === 'OUTBOUND';
+  if (outbound) {
+    const gate = manualRetryAvailability({
+      status: record.resultStatus,
+      retry_count: record.retryCount,
+      max_retry_count: record.maxRetryCount,
+    });
+    record.canRetry = gate.canRetry;
+    record.retryDisabledReason = gate.reason;
+  } else {
+    record.canRetry = false;
+    record.retryDisabledReason = '入站调用由来源系统发起，重试责任在来源系统，STP 侧不重放报文';
+  }
+  record.directionLabel = DIRECTION_LABELS[record.direction] || record.direction;
+  record.bizTypeLabel = BIZ_TYPE_LABELS[record.bizType] || record.bizType;
+  record.sourceSystemLabel = systemLabel(record.sourceSystem);
+  record.targetSystemLabel = systemLabel(record.targetSystem);
+  record.resultStatusLabel = outbound
+    ? (OUTBOUND_RESULT_LABELS[record.resultStatus] || record.resultStatus)
+    : (INBOUND_RESULT_LABELS[record.resultStatus] || record.resultStatus);
+  return record;
+}
+
+async function listSystemLogs(req, res) {
+  const input = inputOf(req);
+  const { page, size, offset } = pageOf(input);
+  const { sql, params } = unionSql(input);
+  const direction = String(input.order).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+  const totalRows = await query(`SELECT COUNT(*) AS n FROM (${sql}) AS t`, params);
+  const rows = await query(
+    `SELECT * FROM (${sql}) AS t ORDER BY create_at ${direction}, id ${direction} LIMIT ? OFFSET ?`,
+    [...params, size, offset]
+  );
+  ok(res, pageData(rows.map(decorate), Number(totalRows[0].n), page, size));
+}
+
+router.get('/', wrap(listSystemLogs));
+router.post('/queryPage', wrap(listSystemLogs));
+
+module.exports = router;

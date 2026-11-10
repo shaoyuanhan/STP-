@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件",
-    "version": "2.13.0"
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件",
+    "version": "2.14.0"
   },
   "servers": [
     {
@@ -53,6 +53,9 @@
     },
     {
       "name": "13 系统管理·账号"
+    },
+    {
+      "name": "14 报表·整车运输"
     }
   ],
   "paths": {
@@ -192,15 +195,39 @@
                     ],
                     "esignStatus": [
                       {
-                        "value": "WAIT_SIGN",
-                        "label": "待签署"
+                        "value": "未签署",
+                        "label": "未签署"
                       },
                       {
-                        "value": "SIGNED",
-                        "label": "已签署"
+                        "value": "深向-客户-待客户签署",
+                        "label": "深向-客户-待客户签署"
                       },
                       {
-                        "value": "CANCELLED",
+                        "value": "深向-物流-待物流签署",
+                        "label": "深向-物流-待物流签署"
+                      },
+                      {
+                        "value": "深向-物流-完成签署",
+                        "label": "深向-物流-完成签署"
+                      },
+                      {
+                        "value": "深向-物流-客户-待客户签署",
+                        "label": "深向-物流-客户-待客户签署"
+                      },
+                      {
+                        "value": "深向-物流-客户-待物流签署",
+                        "label": "深向-物流-客户-待物流签署"
+                      },
+                      {
+                        "value": "已完成签署",
+                        "label": "已完成签署"
+                      },
+                      {
+                        "value": "已更换",
+                        "label": "已更换"
+                      },
+                      {
+                        "value": "已取消",
                         "label": "已取消"
                       }
                     ],
@@ -219,89 +246,182 @@
     },
     "/api/factories": {
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "工厂分页列表",
         "parameters": [
-          { "name": "company_code", "in": "query", "schema": { "type": "string" }, "description": "公司编码，模糊匹配" },
-          { "name": "company_name", "in": "query", "schema": { "type": "string" }, "description": "公司名称，模糊匹配" },
-          { "name": "factory_code", "in": "query", "schema": { "type": "string" }, "description": "工厂编码，模糊匹配" },
-          { "name": "factory_name", "in": "query", "schema": { "type": "string" }, "description": "工厂名称，模糊匹配" },
-          { "name": "contact_person", "in": "query", "schema": { "type": "string" }, "description": "工厂联系人，模糊匹配" },
-          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
-          { "name": "size", "in": "query", "schema": { "type": "integer", "default": 10, "maximum": 100 } }
+          {
+            "name": "company_code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "公司编码，模糊匹配"
+          },
+          {
+            "name": "company_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "公司名称，模糊匹配"
+          },
+          {
+            "name": "factory_code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "工厂编码，模糊匹配"
+          },
+          {
+            "name": "factory_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "工厂名称，模糊匹配"
+          },
+          {
+            "name": "contact_person",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "工厂联系人，模糊匹配"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "maximum": 100
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 Factory" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 Factory"
+          }
         }
       },
       "post": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "新增工厂",
         "description": "工厂编码全局唯一，重复返回 A0002。请求字段同时兼容 camelCase。",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/FactoryPayload" }
+              "schema": {
+                "$ref": "#/components/schemas/FactoryPayload"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "新增成功，data 为完整 Factory" },
-          "400": { "description": "A0001 参数校验失败 / A0002 工厂编码已存在" }
+          "200": {
+            "description": "新增成功，data 为完整 Factory"
+          },
+          "400": {
+            "description": "A0001 参数校验失败 / A0002 工厂编码已存在"
+          }
         }
       }
     },
     "/api/factories/queryPage": {
       "post": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "工厂分页查询（POST）",
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/FactoryQuery" }
+              "schema": {
+                "$ref": "#/components/schemas/FactoryQuery"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 Factory" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 Factory"
+          }
         }
       }
     },
     "/api/factories/{id}": {
       "parameters": [
-        { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
       ],
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "工厂详情",
         "responses": {
-          "200": { "description": "成功，data 为 Factory" },
-          "404": { "description": "D0002 工厂不存在" }
+          "200": {
+            "description": "成功，data 为 Factory"
+          },
+          "404": {
+            "description": "D0002 工厂不存在"
+          }
         }
       },
       "put": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "编辑工厂",
         "description": "所有主数据字段均需传入；工厂编码仍执行全局唯一校验。",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/FactoryPayload" }
+              "schema": {
+                "$ref": "#/components/schemas/FactoryPayload"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "保存成功，data 为更新后的 Factory" },
-          "400": { "description": "A0001 参数校验失败 / A0002 工厂编码已存在" },
-          "404": { "description": "D0002 工厂不存在" }
+          "200": {
+            "description": "保存成功，data 为更新后的 Factory"
+          },
+          "400": {
+            "description": "A0001 参数校验失败 / A0002 工厂编码已存在"
+          },
+          "404": {
+            "description": "D0002 工厂不存在"
+          }
         }
       }
     },
     "/api/factories/export": {
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "导出工厂 Excel（GET）",
         "description": "接受与工厂列表相同的筛选参数，最多导出 50000 条。",
         "responses": {
@@ -309,20 +429,27 @@
             "description": "xlsx 文件",
             "content": {
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-                "schema": { "type": "string", "format": "binary" }
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           }
         }
       },
       "post": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "导出工厂 Excel（POST）",
         "description": "筛选条件可传 JSON，字段同 FactoryQuery，最多导出 50000 条。",
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/FactoryQuery" }
+              "schema": {
+                "$ref": "#/components/schemas/FactoryQuery"
+              }
             }
           }
         },
@@ -331,7 +458,10 @@
             "description": "xlsx 文件",
             "content": {
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-                "schema": { "type": "string", "format": "binary" }
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           }
@@ -340,7 +470,9 @@
     },
     "/api/factories/import": {
       "post": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "工厂 Excel 导入",
         "description": "multipart 字段名为 file，仅支持 .xlsx，文件不超过 5MB。必需表头：公司编码、公司名称、工厂编码、工厂名称、工厂联系人、工厂联系人电话；逐行独立事务。",
         "requestBody": {
@@ -349,23 +481,34 @@
             "multipart/form-data": {
               "schema": {
                 "type": "object",
-                "required": ["file"],
+                "required": [
+                  "file"
+                ],
                 "properties": {
-                  "file": { "type": "string", "format": "binary" }
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "导入完成，data 结构见 FactoryImportResult" },
-          "400": { "description": "A0001 文件缺失、格式错误、表头缺失或无有效数据行" }
+          "200": {
+            "description": "导入完成，data 结构见 FactoryImportResult"
+          },
+          "400": {
+            "description": "A0001 文件缺失、格式错误、表头缺失或无有效数据行"
+          }
         }
       }
     },
     "/api/factories/import/template": {
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "下载工厂导入模板",
         "description": "别名：GET /api/factories/import-template。",
         "responses": {
@@ -373,7 +516,10 @@
             "description": "仅含表头的 xlsx 文件",
             "content": {
               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-                "schema": { "type": "string", "format": "binary" }
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
               }
             }
           }
@@ -382,71 +528,174 @@
     },
     "/api/pickup-points": {
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "发运地点（提车点）分页列表",
         "parameters": [
-          { "name": "factory_id", "in": "query", "schema": { "type": "integer" }, "description": "所属工厂ID" },
-          { "name": "pickup_code", "in": "query", "schema": { "type": "string" }, "description": "提车点编码，模糊匹配" },
-          { "name": "pickup_name", "in": "query", "schema": { "type": "string" }, "description": "提车点名称/仓库，模糊匹配" },
-          { "name": "province_code", "in": "query", "schema": { "type": "string" }, "description": "省级行政区划代码，精确匹配" },
-          { "name": "contact_person", "in": "query", "schema": { "type": "string" }, "description": "提车联系人，模糊匹配" },
-          { "name": "enabled", "in": "query", "schema": { "type": "integer", "enum": [0, 1] }, "description": "1 启用 / 0 停用" },
-          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
-          { "name": "size", "in": "query", "schema": { "type": "integer", "default": 10, "maximum": 100 } }
+          {
+            "name": "factory_id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "所属工厂ID"
+          },
+          {
+            "name": "pickup_code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "提车点编码，模糊匹配"
+          },
+          {
+            "name": "pickup_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "提车点名称/仓库，模糊匹配"
+          },
+          {
+            "name": "province_code",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "省级行政区划代码，精确匹配"
+          },
+          {
+            "name": "contact_person",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "提车联系人，模糊匹配"
+          },
+          {
+            "name": "enabled",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ]
+            },
+            "description": "1 启用 / 0 停用"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "maximum": 100
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 PickupPoint" },
-          "400": { "description": "A0001 启用状态筛选值无效" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 PickupPoint"
+          },
+          "400": {
+            "description": "A0001 启用状态筛选值无效"
+          }
         }
       },
       "post": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "新增发运地点（提车点）",
         "description": "新增后默认启用；省市区代码必须为有效的三级行政区划且层级匹配；城市编码由后端保存，供狮桥 startCityCode 使用。",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/PickupPointPayload" }
+              "schema": {
+                "$ref": "#/components/schemas/PickupPointPayload"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "新增成功，data 为 PickupPoint" },
-          "400": { "description": "A0001 参数或行政区划校验失败 / A0002 提车点编码已存在" },
-          "404": { "description": "D0002 所属工厂不存在" }
+          "200": {
+            "description": "新增成功，data 为 PickupPoint"
+          },
+          "400": {
+            "description": "A0001 参数或行政区划校验失败 / A0002 提车点编码已存在"
+          },
+          "404": {
+            "description": "D0002 所属工厂不存在"
+          }
         }
       }
     },
     "/api/pickup-points/{id}": {
       "parameters": [
-        { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
       ],
       "put": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "编辑发运地点（提车点）",
         "description": "编辑不改变启停状态；设为默认时自动取消同工厂其他提车点的默认标识，停用点不可设为默认。",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/PickupPointPayload" }
+              "schema": {
+                "$ref": "#/components/schemas/PickupPointPayload"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "保存成功，data 为更新后的 PickupPoint" },
-          "400": { "description": "A0001 参数校验失败 / A0002 编码重复或停用点设为默认" },
-          "404": { "description": "D0002 提车点或所属工厂不存在" }
+          "200": {
+            "description": "保存成功，data 为更新后的 PickupPoint"
+          },
+          "400": {
+            "description": "A0001 参数校验失败 / A0002 编码重复或停用点设为默认"
+          },
+          "404": {
+            "description": "D0002 提车点或所属工厂不存在"
+          }
         }
       }
     },
     "/api/pickup-points/{id}/status": {
       "parameters": [
-        { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
       ],
       "put": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "启用/停用发运地点",
         "description": "停用默认提车点时同步取消其默认标识。",
         "requestBody": {
@@ -455,25 +704,44 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["enabled"],
+                "required": [
+                  "enabled"
+                ],
                 "properties": {
-                  "enabled": { "type": "integer", "enum": [0, 1], "description": "1 启用 / 0 停用" }
+                  "enabled": {
+                    "type": "integer",
+                    "enum": [
+                      0,
+                      1
+                    ],
+                    "description": "1 启用 / 0 停用"
+                  }
                 }
               },
-              "example": { "enabled": 0 }
+              "example": {
+                "enabled": 0
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "状态更新成功，data 为 PickupPoint" },
-          "400": { "description": "A0001 状态值无效" },
-          "404": { "description": "D0002 提车点不存在" }
+          "200": {
+            "description": "状态更新成功，data 为 PickupPoint"
+          },
+          "400": {
+            "description": "A0001 状态值无效"
+          },
+          "404": {
+            "description": "D0002 提车点不存在"
+          }
         }
       }
     },
     "/api/pickup-points/regions": {
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "省市区级联选项",
         "responses": {
           "200": {
@@ -483,11 +751,19 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "code": { "type": "string", "example": "00000" },
-                    "message": { "type": "string", "example": "success" },
+                    "code": {
+                      "type": "string",
+                      "example": "00000"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "success"
+                    },
                     "data": {
                       "type": "array",
-                      "items": { "$ref": "#/components/schemas/RegionOption" }
+                      "items": {
+                        "$ref": "#/components/schemas/RegionOption"
+                      }
                     }
                   }
                 }
@@ -499,7 +775,9 @@
     },
     "/api/pickup-points/factory-options": {
       "get": {
-        "tags": ["02 基础数据·工厂与发运地点"],
+        "tags": [
+          "02 基础数据·工厂与发运地点"
+        ],
         "summary": "发运地点所属工厂选项",
         "responses": {
           "200": {
@@ -509,11 +787,19 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "code": { "type": "string", "example": "00000" },
-                    "message": { "type": "string", "example": "success" },
+                    "code": {
+                      "type": "string",
+                      "example": "00000"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "success"
+                    },
                     "data": {
                       "type": "array",
-                      "items": { "$ref": "#/components/schemas/FactoryOption" }
+                      "items": {
+                        "$ref": "#/components/schemas/FactoryOption"
+                      }
                     }
                   }
                 }
@@ -1535,7 +1821,7 @@
                       {
                         "esign_id": "ES202610150001",
                         "vin": "LZXBCGH48P1D20009",
-                        "sign_status": "WAIT_SIGN"
+                        "sign_status": "深向-物流-待物流签署"
                       }
                     ],
                     "allowedActions": []
@@ -1860,13 +2146,97 @@
         }
       }
     },
+    "/api/tracking/counts": {
+      "get": {
+        "tags": [
+          "05 运输调度·在途监控"
+        ],
+        "summary": "各视角运单数（随筛选联动）",
+        "description": "页签角标展示用：按当前筛选条件分别返回在途（IN_TRANSIT）与运输完成（ARRIVED 已到达 + FINISHED 已完结）的运单数；筛选口径与列表接口一致，不携带筛选参数时即全局总数。",
+        "responses": {
+          "200": {
+            "description": "各视角总数",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "success",
+                  "data": {
+                    "transit": 12,
+                    "history": 345
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "task_no",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "任务单号（模糊）"
+          },
+          {
+            "name": "apply_no",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "发运申请单号（模糊）"
+          },
+          {
+            "name": "order_no",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "订单号（模糊）"
+          },
+          {
+            "name": "customer_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "客户名称（模糊）"
+          },
+          {
+            "name": "carrier_id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            },
+            "description": "承运商 ID（精确）"
+          },
+          {
+            "name": "vin",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "VIN（模糊，匹配车辆明细）"
+          },
+          {
+            "name": "transport_no",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "狮桥运输单号（模糊，匹配轨迹）"
+          }
+        ]
+      }
+    },
     "/api/tracking/tasks": {
       "get": {
         "tags": [
           "05 运输调度·在途监控"
         ],
         "summary": "在途任务列表",
-        "description": "未终态任务（不含 FINISHED/CANCELLED）；IN_TRANSIT 最优先；每行含 order_no 订单号与最近一条位置（transport_no/location_desc/longitude/latitude/speed/report_time）",
+        "description": "按视角返回任务列表：scope=transit 仅在途（IN_TRANSIT）；scope=history 运输完成（ARRIVED 已到达 + FINISHED 已完结），按完结/到达时间倒序（已到达无 finish_time 以 arrive_time 兜底）。每行含 order_no 订单号与最近一条位置（transport_no/location_desc/longitude/latitude/speed/report_time）",
         "parameters": [
           {
             "name": "task_no",
@@ -1984,6 +2354,229 @@
           },
           "404": {
             "description": "D0002 运单不存在"
+          }
+        }
+      }
+    },
+    "/api/reports/overview": {
+      "get": {
+        "tags": [
+          "14 报表·整车运输"
+        ],
+        "summary": "当月总量与任务状态总览（按出库月）",
+        "description": "当月总量、准点、晚点、超时与任务状态分布，按出库时间 outbound_date 归月，没有出库时间的任务不进统计；准点情况为查询时计算。承运商考核不在此返回，见 /api/reports/carriers。",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "2026-11"
+            },
+            "description": "统计月份 YYYY-MM，默认当月"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "summary 按出库月统计准点、晚点、超时（含在途与已到达）；statuses 为各任务状态的任务数与台数（台数=车辆明细 VIN 条数）",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "success",
+                  "data": {
+                    "month": "2026-11",
+                    "summary": {
+                      "month": "2026-11",
+                      "total_tasks": 18,
+                      "total_vins": 18,
+                      "punctual_tasks": 10,
+                      "punctual_vins": 10,
+                      "within_grace_tasks": 2,
+                      "within_grace_vins": 2,
+                      "over_grace_tasks": 1,
+                      "over_grace_vins": 1
+                    },
+                    "statuses": [
+                      {
+                        "status": "IN_TRANSIT",
+                        "tasks": 5,
+                        "vins": 5
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/carriers": {
+      "get": {
+        "tags": [
+          "14 报表·整车运输"
+        ],
+        "summary": "承运商月度考核（按到达月）",
+        "description": "仅统计当月到达（已到达/已完结）的任务，按到达时间 arrive_time 归月，跨月任务记入到达当月；在途晚点、超时不计入考核。准点率 = 准点 / 到达。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时；实际到达晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时。",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "2026-11"
+            },
+            "description": "考核月份 YYYY-MM，默认当月"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "task_count 为当月到达任务数；carrier_id 为空表示未分配承运商",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "success",
+                  "data": {
+                    "month": "2026-11",
+                    "list": [
+                      {
+                        "carrier_id": 1,
+                        "carrier_name": "狮桥物流股份有限公司",
+                        "task_count": 12,
+                        "on_time_count": 10,
+                        "within_grace_count": 1,
+                        "over_grace_count": 1,
+                        "on_time_rate": "83.3%"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/carriers/export": {
+      "get": {
+        "tags": [
+          "14 报表·整车运输"
+        ],
+        "summary": "导出承运商考核 Excel",
+        "description": "接受与 /api/reports/carriers 相同的 month 参数，导出当月承运商考核（按到达月）。",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "2026-11"
+            },
+            "description": "考核月份 YYYY-MM，默认当月"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "xlsx 文件",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/waybills": {
+      "get": {
+        "tags": [
+          "14 报表·整车运输"
+        ],
+        "summary": "运单月报",
+        "description": "不传 month 时返回每个有数据的月份。发运与任务状态按出库月计，承运商考核（准点/晚点/超时/准点率）按到达月计。",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "2026-11"
+            },
+            "description": "出库月份 YYYY-MM，不传则返回全部月份"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "月度运单统计列表",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "success",
+                  "data": {
+                    "month": null,
+                    "list": [
+                      {
+                        "month": "2026-11",
+                        "shipped": 16,
+                        "wait_dispatch": 1,
+                        "dispatched": 1,
+                        "carrier_accepted": 1,
+                        "picked": 1,
+                        "outbound": 1,
+                        "in_transit": 4,
+                        "arrived": 3,
+                        "finished": 3,
+                        "cancelled": 1,
+                        "punctual": 5,
+                        "within_grace": 1,
+                        "over_grace": 0,
+                        "arrived_total": 6,
+                        "on_time_rate": "83.3%"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports/waybills/export": {
+      "get": {
+        "tags": [
+          "14 报表·整车运输"
+        ],
+        "summary": "导出运单月报 Excel",
+        "description": "接受与 /api/reports/waybills 相同的 month 参数，导出运单月报（发运按出库月，考核按到达月）。",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "2026-11"
+            },
+            "description": "出库月份 YYYY-MM，不传则导出全部月份"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "xlsx 文件",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         }
       }
@@ -2327,11 +2920,18 @@
             "schema": {
               "type": "string",
               "enum": [
-                "WAIT_SIGN",
-                "SIGNED",
-                "CANCELLED"
+                "未签署",
+                "深向-客户-待客户签署",
+                "深向-物流-待物流签署",
+                "深向-物流-完成签署",
+                "深向-物流-客户-待客户签署",
+                "深向-物流-客户-待物流签署",
+                "已完成签署",
+                "已更换",
+                "已取消"
               ]
-            }
+            },
+            "description": "签署状态：全量透传 CRM 原文（未签署 / 深向-客户-待客户签署 / 深向-物流-待物流签署 / 深向-物流-完成签署 / 深向-物流-客户-待客户签署 / 深向-物流-客户-待物流签署 / 已完成签署）＋ STP 叠加态（已更换 / 已取消），等值匹配（也可传数字码 1/2/3：1 待物流签署 / 2 已完成签署 / 3 已取消）"
           },
           {
             "name": "page",
@@ -2371,7 +2971,7 @@
                         "trigger_node": "CRM完成发运申请审批",
                         "sign_party": "狮桥物流股份有限公司",
                         "initiate_time": "2026-10-19 10:10:00",
-                        "sign_status": "WAIT_SIGN",
+                        "sign_status": "深向-物流-待物流签署",
                         "sign_time": null,
                         "task_status": "WAIT_DISPATCH"
                       }
@@ -2384,7 +2984,8 @@
               }
             }
           }
-        }
+        },
+        "description": "行粒度：以 VIN 为主键挂电子签号，一个电子签+一个 VIN 为一行明细；同一电子签覆盖多个 VIN 时按 VIN 拆为多行，每台车至多一条待签署（当前）电子签；更换电子签时旧明细置为已更换（REPLACED）；签署状态/签署时间/回执时间整签一致；列表按 VIN 分组、同 VIN 最新电子签在前；电子签 ID 优先展示 CRM 同步的真实签号"
       }
     },
     "/api/external/shipping-tasks/receive": {
@@ -2671,7 +3272,7 @@
           "08 外部接口·CRM"
         ],
         "summary": "② 物流电子签同步",
-        "description": "esignId 幂等（重复 → C0001）；按 VIN + orderNo（优先）或 VIN + applyNo 匹配任务（vin 查 shipping_task_vehicle 车辆明细表），未匹配 → D0002；初始状态 WAIT_SIGN",
+        "description": "以 VIN 为主键挂电子签号：vinList（数组）或单值 vin 二选一，每个 VIN 拆一行明细；同步时机（CRM 侧职责）：物流交接单于承运商提车（任务在途）后同步、客户交接单于司机到达后同步，运输前不同步；更换电子签由 CRM 同步——VIN 已有活跃（未更换、未取消）的其他电子签时旧明细置为已更换，新电子签成为该 VIN 当前电子签；按 (esignId, VIN) 幂等：已存在且活跃的明细跳过、曾被更换的明细重新启用（状态按本次推送重置）；每个 VIN 按 VIN+orderNo（优先）或 VIN+applyNo 匹配任务（vin 查 shipping_task_vehicle 车辆明细表），任一 VIN 未匹配 → D0002 整体失败不落库；初始签署状态 signStatus 全量透传 CRM 原文，缺省「未签署」",
         "requestBody": {
           "required": true,
           "content": {
@@ -2686,17 +3287,17 @@
                   },
                   "esignId": {
                     "type": "string",
-                    "description": "电子签 ID（必填，唯一，重复返回 C0001）",
+                    "description": "电子签 ID（必填；同一电子签可覆盖多个 VIN，与 VIN 联合幂等）",
                     "title": "电子签ID"
                   },
                   "vin": {
                     "type": "string",
-                    "description": "车架号（必填，VIN+申请号匹配任务车辆明细）",
+                    "description": "车架号（单 VIN 兼容，与 vinList 二选一；VIN+订单号/申请号匹配任务车辆明细）",
                     "title": "车架号"
                   },
                   "applyNo": {
                     "type": "string",
-                    "description": "发运申请号（必填）",
+                    "description": "发运申请号（与 orderNo 至少其一；VIN+申请号匹配任务）",
                     "title": "发运申请号"
                   },
                   "signType": {
@@ -2713,21 +3314,36 @@
                     "type": "string",
                     "description": "签署方",
                     "title": "签署方"
+                  },
+                  "vinList": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "一签多 VIN：每个 VIN 拆一行明细（与 vin 二选一）；同一 VIN 推送不同 esignId 即为更换电子签",
+                    "title": "车架号列表"
+                  },
+                  "signStatus": {
+                    "type": "string",
+                    "description": "初始签署状态（CRM 原文：未签署 / 深向-客户-待客户签署 / 深向-物流-待物流签署 / 深向-物流-完成签署 / 深向-物流-客户-待客户签署 / 深向-物流-客户-待物流签署 / 已完成签署；缺省「未签署」）",
+                    "title": "初始签署状态"
                   }
                 },
                 "required": [
-                  "esignId",
-                  "vin",
-                  "applyNo"
+                  "esignId"
                 ]
               },
               "example": {
                 "esignId": "ES202610200001",
-                "vin": "LZXBCGH48P1D30001",
+                "vinList": [
+                  "LZXBCGH48P1D20013",
+                  "LZXBCGH48P1D20014"
+                ],
                 "applyNo": "APPLY-20261020-001",
                 "signType": "物流电子签",
                 "triggerNode": "CRM完成发运申请审批",
-                "signParty": "狮桥物流股份有限公司"
+                "signParty": "狮桥物流股份有限公司",
+                "signStatus": "未签署"
               }
             }
           }
@@ -2739,20 +3355,24 @@
               "application/json": {
                 "example": {
                   "code": "00000",
-                  "message": "电子签 ES202610200001 已同步，状态：待签署",
-                  "data": {}
+                  "message": "电子签 ES202610200001 已同步：新增 2 条 VIN 明细，更换 1 条，状态：待签署",
+                  "data": {
+                    "esignId": "ES202610200001",
+                    "total": 2,
+                    "created": 2,
+                    "replaced": 1,
+                    "reactivated": 0,
+                    "skipped": 0
+                  }
                 }
               }
             }
           },
           "400": {
-            "description": "A0001 esignId/vin/applyNo 缺失"
+            "description": "A0001 esignId / vin（或 vinList）/ orderNo（或 applyNo）缺失"
           },
           "404": {
-            "description": "D0002 未匹配到对应任务（VIN 与发运申请号不匹配）"
-          },
-          "409": {
-            "description": "C0001 esignId 已同步过"
+            "description": "D0002 VIN 未匹配到对应任务（任一 VIN 失败整体不落库）"
           }
         }
       }
@@ -2823,7 +3443,7 @@
           "08 外部接口·CRM"
         ],
         "summary": "⑥ 送车发运申请取消",
-        "description": "按取消规则校验（不可取消返回 D0001）；定位优先 orderNo（订单号，一车一单唯一），其次 taskNo，兼容 applyNo（须唯一对应单任务）；可取消时任务置 CANCELLED（cancel_reason/cancel_time），关联待签署电子签同步置 CANCELLED；重复取消幂等成功",
+        "description": "按取消规则校验（不可取消返回 D0001）；定位优先 orderNo（订单号，一车一单唯一），其次 taskNo，兼容 applyNo（须唯一对应单任务）；可取消时任务置 CANCELLED（cancel_reason/cancel_time），关联活跃（未完成签署、未更换）电子签明细置已取消；重复取消幂等成功",
         "requestBody": {
           "required": true,
           "content": {
@@ -3634,7 +4254,7 @@
           "10 外部接口·狮桥物流"
         ],
         "summary": "④ 物流电子签签收回执确认",
-        "description": "狮桥确认收到电子签数据；不改变签署状态，返回当前签署状态；重复回执幂等",
+        "description": "狮桥确认收到电子签数据；不改变签署状态，返回整签汇总签署状态（全部已完成签署→已完成签署；全部已更换→已更换；全部已取消→已取消；否则取第一个活跃明细的当前状态）；一签多 VIN 时整签全部明细行回写 receipt_time；重复回执幂等",
         "requestBody": {
           "required": true,
           "content": {
@@ -3668,7 +4288,7 @@
                   "message": "电子签回执确认成功",
                   "data": {
                     "esignId": "ES202610200001",
-                    "signStatus": "WAIT_SIGN"
+                    "signStatus": "深向-物流-待物流签署"
                   }
                 }
               }
@@ -3683,10 +4303,10 @@
     "/api/external/esign/sign-status": {
       "post": {
         "tags": [
-          "10 外部接口·狮桥物流"
+          "08 外部接口·CRM"
         ],
         "summary": "⑭ 物流电子签签署状态同步",
-        "description": "WAIT_SIGN→SIGNED（回填 sign_time）/ CANCELLED；已是目标状态幂等成功；非待签署状态流转返回 D0001",
+        "description": "签署状态变更由 CRM 同步，全量透传 CRM 原文状态：仅「已完成签署」回填 sign_time，其余状态清空；一签多 VIN 时仅推进活跃明细行（已更换/已取消明细保持不变，STP 叠加态不可被 CRM 透传覆盖）；整签无活跃明细 → D0001；全量已是目标状态幂等成功",
         "requestBody": {
           "required": true,
           "content": {
@@ -3701,11 +4321,7 @@
                   },
                   "signStatus": {
                     "type": "string",
-                    "enum": [
-                      "SIGNED",
-                      "CANCELLED"
-                    ],
-                    "description": "签署结果（必填）：SIGNED 已签署（回填签署时间）/ CANCELLED 已取消",
+                    "description": "签署状态（必填，CRM 原文）：未签署 / 深向-客户-待客户签署 / 深向-物流-待物流签署 / 深向-物流-完成签署 / 深向-物流-客户-待客户签署 / 深向-物流-客户-待物流签署 / 已完成签署",
                     "title": "签署状态"
                   }
                 },
@@ -3716,7 +4332,7 @@
               },
               "example": {
                 "esignId": "ES202610200001",
-                "signStatus": "SIGNED"
+                "signStatus": "已完成签署"
               }
             }
           }
@@ -3901,53 +4517,193 @@
     },
     "/api/operationLog": {
       "get": {
-        "tags": ["11 系统管理·操作日志"],
+        "tags": [
+          "11 系统管理·操作日志"
+        ],
         "summary": "操作日志分页列表（GET）",
         "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。查询结果排除 AUTH 登录日志；响应同时包含 snake_case 和 camelCase 字段。",
         "parameters": [
-          { "name": "trace_id", "in": "query", "schema": { "type": "string" } },
-          { "name": "operation_type", "in": "query", "schema": { "type": "string" } },
-          { "name": "source_system", "in": "query", "schema": { "type": "string", "enum": ["STP", "CRM", "SHIQIAO", "WMS", "CARRIER_PORTAL", "DRIVER_APP", "EXTERNAL"] }, "description": "来源系统，精确匹配" },
-          { "name": "target_system", "in": "query", "schema": { "type": "string" }, "description": "接收系统，精确匹配；当前入站请求为 STP" },
-          { "name": "api_name", "in": "query", "schema": { "type": "string" }, "description": "接口中文名称，模糊匹配" },
-          { "name": "business_type", "in": "query", "schema": { "type": "string" } },
-          { "name": "business_id", "in": "query", "schema": { "type": "string" }, "description": "模糊匹配业务ID或业务单号" },
-          { "name": "business_id_exact", "in": "query", "schema": { "type": "string" }, "description": "业务ID精确匹配，优先于 business_id" },
-          { "name": "operator_id", "in": "query", "schema": { "type": "string" } },
-          { "name": "operator_name", "in": "query", "schema": { "type": "string" }, "description": "模糊匹配" },
-          { "name": "start_time", "in": "query", "schema": { "type": "string" }, "example": "2026-10-01" },
-          { "name": "end_time", "in": "query", "schema": { "type": "string" }, "example": "2026-10-31" },
-          { "name": "result_status", "in": "query", "schema": { "type": "string" } },
-          { "name": "keyword", "in": "query", "schema": { "type": "string" }, "description": "匹配操作描述、请求地址、错误信息和备注" },
-          { "name": "order", "in": "query", "schema": { "type": "string", "enum": ["asc", "desc"], "default": "desc" } },
-          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
-          { "name": "size", "in": "query", "schema": { "type": "integer", "default": 10, "maximum": 100 } }
+          {
+            "name": "trace_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source_system",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "STP",
+                "CRM",
+                "SHIQIAO",
+                "WMS",
+                "CARRIER_PORTAL",
+                "DRIVER_APP",
+                "EXTERNAL"
+              ]
+            },
+            "description": "来源系统，精确匹配"
+          },
+          {
+            "name": "target_system",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "接收系统，精确匹配；当前入站请求为 STP"
+          },
+          {
+            "name": "api_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "接口中文名称，模糊匹配"
+          },
+          {
+            "name": "business_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "business_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "模糊匹配业务ID或业务单号"
+          },
+          {
+            "name": "business_id_exact",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "业务ID精确匹配，优先于 business_id"
+          },
+          {
+            "name": "operator_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operator_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "模糊匹配"
+          },
+          {
+            "name": "start_time",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "2026-10-01"
+          },
+          {
+            "name": "end_time",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "example": "2026-10-31"
+          },
+          {
+            "name": "result_status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "匹配操作描述、请求地址、错误信息和备注"
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "maximum": 100
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog"
+          }
         }
       }
     },
     "/api/operationLog/queryPage": {
       "post": {
-        "tags": ["11 系统管理·操作日志"],
+        "tags": [
+          "11 系统管理·操作日志"
+        ],
         "summary": "操作日志分页查询（POST）",
         "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。查询结果排除 AUTH 登录日志；发运任务支持按任务单号、申请号或订单号关联查询。",
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/OperationLogQuery" }
+              "schema": {
+                "$ref": "#/components/schemas/OperationLogQuery"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog"
+          }
         }
       }
     },
     "/api/operationLog/operators": {
       "get": {
-        "tags": ["11 系统管理·操作日志"],
+        "tags": [
+          "11 系统管理·操作日志"
+        ],
         "summary": "操作人筛选项",
         "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。按最近操作时间倒序，最多返回 500 个操作人。",
         "responses": {
@@ -3958,11 +4714,19 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "code": { "type": "string", "example": "00000" },
-                    "message": { "type": "string", "example": "success" },
+                    "code": {
+                      "type": "string",
+                      "example": "00000"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "success"
+                    },
                     "data": {
                       "type": "array",
-                      "items": { "$ref": "#/components/schemas/OperationLogOperator" }
+                      "items": {
+                        "$ref": "#/components/schemas/OperationLogOperator"
+                      }
                     }
                   }
                 }
@@ -3974,26 +4738,50 @@
     },
     "/api/operationLog/{id}": {
       "get": {
-        "tags": ["11 系统管理·操作日志"],
+        "tags": [
+          "11 系统管理·操作日志"
+        ],
         "summary": "操作日志详情",
         "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 为 OperationLog，包含关联后的 business_no" },
-          "400": { "description": "A0001 日志ID不正确" },
-          "404": { "description": "D0002 操作日志不存在" }
+          "200": {
+            "description": "成功，data 为 OperationLog，包含关联后的 business_no"
+          },
+          "400": {
+            "description": "A0001 日志ID不正确"
+          },
+          "404": {
+            "description": "D0002 操作日志不存在"
+          }
         }
       }
     },
     "/api/operationLog/{id}/retry": {
       "post": {
-        "tags": ["11 系统管理·操作日志"],
+        "tags": [
+          "11 系统管理·操作日志"
+        ],
         "summary": "重新发起外部接口失败请求",
         "description": "需携带有效 ADMIN Bearer Token，并具有 operationLogs:view 权限。仅支持原始外部接口失败日志（/api/external/ 下 POST 且 result_status=FAIL）；重试产生的日志不能再次发起，必须从原失败日志操作。可重试错误仅包含网络连接失败（extra.http_status=0）、408、429、500、502、503、504；400 入参错误、401/403 权限错误及其他非临时故障均拒绝重试。原始入参包含脱敏值或重试已成功/幂等命中后也拒绝重试。后端按日志 ID 读取原始入参并重放，前端不能传入新的请求地址。原失败日志的 result_status 保持不变，每次重试生成独立日志，extra.retry_of 固定指向原日志 ID，extra.retry_by 记录发起人账号ID，extra.retry_outcome 记录本次结果。HTTP 200 表示已执行重试，接口是否成功以 data.result_status 为准，具体业务结果以 data.retry_outcome 为准：PROCESSED 实际处理成功，EXISTING 数据已存在且未重复创建，FAILED 重试失败。",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -4003,43 +4791,89 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "code": { "type": "string", "example": "00000" },
-                    "message": { "type": "string", "example": "success" },
-                    "data": { "$ref": "#/components/schemas/OperationLogRetryResult" }
+                    "code": {
+                      "type": "string",
+                      "example": "00000"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "success"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/OperationLogRetryResult"
+                    }
                   }
                 }
               }
             }
           },
-          "400": { "description": "A0001 日志ID不正确" },
-          "401": { "description": "A0003 未登录、登录失效或非管理端账号" },
-          "404": { "description": "D0002 操作日志不存在" },
-          "409": { "description": "D0001 当前为重试日志、错误不可重试、日志类型不允许或重试链已完成；C0001 同一原日志正在重试" }
+          "400": {
+            "description": "A0001 日志ID不正确"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          },
+          "404": {
+            "description": "D0002 操作日志不存在"
+          },
+          "409": {
+            "description": "D0001 当前为重试日志、错误不可重试、日志类型不允许或重试链已完成；C0001 同一原日志正在重试"
+          }
         }
       }
     },
     "/api/portal/roles/catalog": {
       "get": {
-        "tags": ["13 系统管理·角色"],
+        "tags": [
+          "13 系统管理·角色"
+        ],
         "summary": "角色功能权限目录",
         "description": "需携带有效 ADMIN Bearer Token，并具有 roles:view 权限。传入 role_kind 时按角色端类型过滤权限模块；SUPER 返回全部模块。",
         "parameters": [
-          { "name": "role_kind", "in": "query", "schema": { "type": "string", "enum": ["SUPER", "PLATFORM", "CARRIER", "DRIVER"] }, "required": false }
+          {
+            "name": "role_kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "SUPER",
+                "PLATFORM",
+                "CARRIER",
+                "DRIVER"
+              ]
+            },
+            "required": false
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 包含 modules 和 carriers" },
-          "400": { "description": "A0002 当前角色没有该操作权限" },
-          "401": { "description": "A0003 未登录、登录失效或非管理端账号" }
+          "200": {
+            "description": "成功，data 包含 modules 和 carriers"
+          },
+          "400": {
+            "description": "A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          }
         }
       }
     },
     "/api/portal/roles/{id}/permissions": {
       "put": {
-        "tags": ["13 系统管理·角色"],
+        "tags": [
+          "13 系统管理·角色"
+        ],
         "summary": "保存角色功能权限",
         "description": "需携带有效 ADMIN Bearer Token，并具有 roles:perm 权限。权限编码必须与角色端类型匹配，不能给承运商角色分配平台权限，反之亦然。",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -4047,103 +4881,278 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["permissions"],
+                "required": [
+                  "permissions"
+                ],
                 "properties": {
-                  "permissions": { "type": "array", "items": { "type": "string" }, "example": ["portal.tasks:view", "portal.operationLogs:view"] }
+                  "permissions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "portal.tasks:view",
+                      "portal.operationLogs:view"
+                    ]
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "保存成功" },
-          "400": { "description": "A0001 权限与角色类型不匹配；A0002 当前角色没有该操作权限" },
-          "401": { "description": "A0003 未登录、登录失效或非管理端账号" },
-          "404": { "description": "D0002 角色不存在" }
+          "200": {
+            "description": "保存成功"
+          },
+          "400": {
+            "description": "A0001 权限与角色类型不匹配；A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          },
+          "404": {
+            "description": "D0002 角色不存在"
+          }
         }
       }
     },
     "/api/portal/carrier/logs": {
       "get": {
-        "tags": ["12 承运商端·操作日志"],
+        "tags": [
+          "12 承运商端·操作日志"
+        ],
         "summary": "本承运商操作日志分页列表",
         "description": "需携带承运商端 Bearer Token，并具有 portal.operationLogs:view 权限。仅返回本承运商任务、司机、账号相关日志及当前账号本人操作日志；不支持重新发起。",
         "parameters": [
-          { "name": "trace_id", "in": "query", "schema": { "type": "string" } },
-          { "name": "operation_type", "in": "query", "schema": { "type": "string" } },
-          { "name": "source_system", "in": "query", "schema": { "type": "string" } },
-          { "name": "target_system", "in": "query", "schema": { "type": "string" } },
-          { "name": "api_name", "in": "query", "schema": { "type": "string" } },
-          { "name": "business_type", "in": "query", "schema": { "type": "string" } },
-          { "name": "business_id", "in": "query", "schema": { "type": "string" }, "description": "模糊匹配业务ID或业务单号，仍受本承运商数据范围限制" },
-          { "name": "business_id_exact", "in": "query", "schema": { "type": "string" } },
-          { "name": "operator_id", "in": "query", "schema": { "type": "string" } },
-          { "name": "operator_name", "in": "query", "schema": { "type": "string" } },
-          { "name": "start_time", "in": "query", "schema": { "type": "string" } },
-          { "name": "end_time", "in": "query", "schema": { "type": "string" } },
-          { "name": "result_status", "in": "query", "schema": { "type": "string" } },
-          { "name": "keyword", "in": "query", "schema": { "type": "string" } },
-          { "name": "order", "in": "query", "schema": { "type": "string", "enum": ["asc", "desc"], "default": "desc" } },
-          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
-          { "name": "size", "in": "query", "schema": { "type": "integer", "default": 10, "maximum": 100 } }
+          {
+            "name": "trace_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source_system",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target_system",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "api_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "business_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "business_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "模糊匹配业务ID或业务单号，仍受本承运商数据范围限制"
+          },
+          {
+            "name": "business_id_exact",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operator_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operator_name",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start_time",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end_time",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "result_status",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "maximum": 100
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog" },
-          "400": { "description": "A0002 当前角色没有日志查看权限" },
-          "401": { "description": "A0003 未登录、登录失效或非承运商端账号" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 OperationLog"
+          },
+          "400": {
+            "description": "A0002 当前角色没有日志查看权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非承运商端账号"
+          }
         }
       }
     },
     "/api/portal/carrier/logs/queryPage": {
       "post": {
-        "tags": ["12 承运商端·操作日志"],
+        "tags": [
+          "12 承运商端·操作日志"
+        ],
         "summary": "本承运商操作日志分页查询",
         "description": "权限和数据范围同 GET /api/portal/carrier/logs。",
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/OperationLogQuery" }
+              "schema": {
+                "$ref": "#/components/schemas/OperationLogQuery"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "成功，data 为 {list,total,page,size}" },
-          "400": { "description": "A0002 当前角色没有日志查看权限" },
-          "401": { "description": "A0003 未登录或登录失效" }
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}"
+          },
+          "400": {
+            "description": "A0002 当前角色没有日志查看权限"
+          },
+          "401": {
+            "description": "A0003 未登录或登录失效"
+          }
         }
       }
     },
     "/api/portal/carrier/logs/operators": {
       "get": {
-        "tags": ["12 承运商端·操作日志"],
+        "tags": [
+          "12 承运商端·操作日志"
+        ],
         "summary": "本承运商日志操作人筛选项",
         "description": "需 portal.operationLogs:view 权限，只统计本承运商可见日志中的操作人，最多返回 500 个。",
         "responses": {
-          "200": { "description": "成功，data 为 OperationLogOperator 数组" },
-          "400": { "description": "A0002 当前角色没有日志查看权限" },
-          "401": { "description": "A0003 未登录或登录失效" }
+          "200": {
+            "description": "成功，data 为 OperationLogOperator 数组"
+          },
+          "400": {
+            "description": "A0002 当前角色没有日志查看权限"
+          },
+          "401": {
+            "description": "A0003 未登录或登录失效"
+          }
         }
       }
     },
     "/api/portal/carrier/logs/{id}": {
       "get": {
-        "tags": ["12 承运商端·操作日志"],
+        "tags": [
+          "12 承运商端·操作日志"
+        ],
         "summary": "本承运商操作日志详情",
         "description": "需 portal.operationLogs:view 权限。日志不属于本承运商可见范围时按不存在返回，避免泄露其他承运商数据。",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "成功，data 为 OperationLog，can_retry 固定为 false" },
-          "400": { "description": "A0001 日志ID不正确；A0002 当前角色没有日志查看权限" },
-          "401": { "description": "A0003 未登录或登录失效" },
-          "404": { "description": "D0002 日志不存在或不在本承运商数据范围内" }
+          "200": {
+            "description": "成功，data 为 OperationLog，can_retry 固定为 false"
+          },
+          "400": {
+            "description": "A0001 日志ID不正确；A0002 当前角色没有日志查看权限"
+          },
+          "401": {
+            "description": "A0003 未登录或登录失效"
+          },
+          "404": {
+            "description": "D0002 日志不存在或不在本承运商数据范围内"
+          }
         }
       }
     },
     "/api/portal/accounts": {
       "post": {
-        "tags": ["13 系统管理·账号"],
+        "tags": [
+          "13 系统管理·账号"
+        ],
         "summary": "新增后台登录账号",
         "description": "需携带有效 ADMIN Bearer Token，并具有 accounts:create 权限。无需提交 username，系统按 U- + 8 位用户ID自动生成全局唯一登录账号；传入 username 也不会生效。司机账号仍由司机档案自动维护。后台登录支持使用登录账号或手机号加密码。",
         "requestBody": {
@@ -4152,14 +5161,40 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["role_id", "display_name", "phone", "password"],
+                "required": [
+                  "role_id",
+                  "display_name",
+                  "phone",
+                  "password"
+                ],
                 "properties": {
-                  "role_id": { "type": "integer", "example": 2 },
-                  "display_name": { "type": "string", "example": "张三" },
-                  "phone": { "type": "string", "example": "13800000000" },
-                  "password": { "type": "string", "minLength": 6, "example": "123456" },
-                  "carrier_id": { "type": "integer", "nullable": true, "description": "承运商角色必填" },
-                  "driver_id": { "type": "integer", "nullable": true, "description": "预留司机档案关联字段；司机账号请通过司机管理维护" }
+                  "role_id": {
+                    "type": "integer",
+                    "example": 2
+                  },
+                  "display_name": {
+                    "type": "string",
+                    "example": "张三"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "example": "13800000000"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 6,
+                    "example": "123456"
+                  },
+                  "carrier_id": {
+                    "type": "integer",
+                    "nullable": true,
+                    "description": "承运商角色必填"
+                  },
+                  "driver_id": {
+                    "type": "integer",
+                    "nullable": true,
+                    "description": "预留司机档案关联字段；司机账号请通过司机管理维护"
+                  }
                 }
               }
             }
@@ -4173,23 +5208,39 @@
                 "example": {
                   "code": "00000",
                   "message": "账号已创建",
-                  "data": { "id": 101, "username": "U-00000101" }
+                  "data": {
+                    "id": 101,
+                    "username": "U-00000101"
+                  }
                 }
               }
             }
           },
-          "400": { "description": "A0001 参数校验失败；A0002 手机号重复、角色不可用或归属校验失败" },
-          "401": { "description": "A0003 未登录、登录失效或非平台管理员" }
+          "400": {
+            "description": "A0001 参数校验失败；A0002 手机号重复、角色不可用或归属校验失败"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非平台管理员"
+          }
         }
       }
     },
     "/api/portal/accounts/{id}": {
       "put": {
-        "tags": ["13 系统管理·账号"],
+        "tags": [
+          "13 系统管理·账号"
+        ],
         "summary": "编辑后台登录账号",
         "description": "需携带有效 ADMIN Bearer Token，并具有 accounts:edit 权限。登录账号创建后不可修改，username 入参不会生效，已有账号保持不变；手机号、角色、归属、状态和密码可按需更新。",
         "parameters": [
-          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -4198,23 +5249,57 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "role_id": { "type": "integer", "example": 2 },
-                  "display_name": { "type": "string", "example": "张三" },
-                  "phone": { "type": "string", "example": "13800000000" },
-                  "password": { "type": "string", "minLength": 6, "description": "不修改密码时留空或不传" },
-                  "carrier_id": { "type": "integer", "nullable": true },
-                  "driver_id": { "type": "integer", "nullable": true },
-                  "status": { "type": "integer", "enum": [0, 1], "description": "1 启用，0 停用" }
+                  "role_id": {
+                    "type": "integer",
+                    "example": 2
+                  },
+                  "display_name": {
+                    "type": "string",
+                    "example": "张三"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "example": "13800000000"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 6,
+                    "description": "不修改密码时留空或不传"
+                  },
+                  "carrier_id": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "driver_id": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "status": {
+                    "type": "integer",
+                    "enum": [
+                      0,
+                      1
+                    ],
+                    "description": "1 启用，0 停用"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "更新成功，data 为 {id}" },
-          "400": { "description": "A0001 参数校验失败；A0002 手机号重复、角色不可用或归属校验失败" },
-          "401": { "description": "A0003 未登录、登录失效或非平台管理员" },
-          "404": { "description": "D0002 账号或角色不存在" }
+          "200": {
+            "description": "更新成功，data 为 {id}"
+          },
+          "400": {
+            "description": "A0001 参数校验失败；A0002 手机号重复、角色不可用或归属校验失败"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非平台管理员"
+          },
+          "404": {
+            "description": "D0002 账号或角色不存在"
+          }
         }
       }
     },
@@ -4238,27 +5323,80 @@
       "Factory": {
         "type": "object",
         "properties": {
-          "id": { "type": "integer", "example": 1 },
-          "company_code": { "type": "string", "example": "SX" },
-          "company_name": { "type": "string", "example": "深向科技" },
-          "factory_code": { "type": "string", "example": "JH" },
-          "factory_name": { "type": "string", "example": "江淮工厂" },
-          "contact_person": { "type": "string", "example": "张三" },
-          "contact_phone": { "type": "string", "example": "13800000000" },
-          "create_time": { "type": "string", "example": "2026-10-29 10:00:00" },
-          "update_time": { "type": "string", "example": "2026-10-29 10:00:00" }
+          "id": {
+            "type": "integer",
+            "example": 1
+          },
+          "company_code": {
+            "type": "string",
+            "example": "SX"
+          },
+          "company_name": {
+            "type": "string",
+            "example": "深向科技"
+          },
+          "factory_code": {
+            "type": "string",
+            "example": "JH"
+          },
+          "factory_name": {
+            "type": "string",
+            "example": "江淮工厂"
+          },
+          "contact_person": {
+            "type": "string",
+            "example": "张三"
+          },
+          "contact_phone": {
+            "type": "string",
+            "example": "13800000000"
+          },
+          "create_time": {
+            "type": "string",
+            "example": "2026-10-29 10:00:00"
+          },
+          "update_time": {
+            "type": "string",
+            "example": "2026-10-29 10:00:00"
+          }
         }
       },
       "FactoryPayload": {
         "type": "object",
-        "required": ["company_code", "company_name", "factory_code", "factory_name", "contact_person", "contact_phone"],
+        "required": [
+          "company_code",
+          "company_name",
+          "factory_code",
+          "factory_name",
+          "contact_person",
+          "contact_phone"
+        ],
         "properties": {
-          "company_code": { "type": "string", "maxLength": 32 },
-          "company_name": { "type": "string", "maxLength": 128 },
-          "factory_code": { "type": "string", "maxLength": 32, "description": "全局唯一" },
-          "factory_name": { "type": "string", "maxLength": 128 },
-          "contact_person": { "type": "string", "maxLength": 64 },
-          "contact_phone": { "type": "string", "maxLength": 20 }
+          "company_code": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "company_name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "factory_code": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "全局唯一"
+          },
+          "factory_name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "contact_person": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "contact_phone": {
+            "type": "string",
+            "maxLength": 20
+          }
         },
         "example": {
           "company_code": "SX",
@@ -4272,31 +5410,72 @@
       "FactoryQuery": {
         "type": "object",
         "properties": {
-          "company_code": { "type": "string", "description": "模糊匹配" },
-          "company_name": { "type": "string", "description": "模糊匹配" },
-          "factory_code": { "type": "string", "description": "模糊匹配" },
-          "factory_name": { "type": "string", "description": "模糊匹配" },
-          "contact_person": { "type": "string", "description": "模糊匹配" },
-          "page": { "type": "integer", "default": 1 },
-          "size": { "type": "integer", "default": 10, "maximum": 100 }
+          "company_code": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "company_name": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "factory_code": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "factory_name": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "contact_person": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "page": {
+            "type": "integer",
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "default": 10,
+            "maximum": 100
+          }
         }
       },
       "FactoryImportResult": {
         "type": "object",
         "properties": {
-          "total": { "type": "integer" },
-          "success": { "type": "integer" },
-          "failed": { "type": "integer" },
+          "total": {
+            "type": "integer"
+          },
+          "success": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
           "results": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "row": { "type": "integer", "description": "Excel 行号" },
-                "success": { "type": "boolean" },
-                "code": { "type": "string", "example": "00000" },
-                "message": { "type": "string" },
-                "factoryId": { "type": "integer", "description": "导入成功时返回" }
+                "row": {
+                  "type": "integer",
+                  "description": "Excel 行号"
+                },
+                "success": {
+                  "type": "boolean"
+                },
+                "code": {
+                  "type": "string",
+                  "example": "00000"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "factoryId": {
+                  "type": "integer",
+                  "description": "导入成功时返回"
+                }
               }
             }
           }
@@ -4305,54 +5484,169 @@
       "FactoryOption": {
         "type": "object",
         "properties": {
-          "id": { "type": "integer" },
-          "factory_code": { "type": "string" },
-          "factory_name": { "type": "string" },
-          "company_name": { "type": "string" }
+          "id": {
+            "type": "integer"
+          },
+          "factory_code": {
+            "type": "string"
+          },
+          "factory_name": {
+            "type": "string"
+          },
+          "company_name": {
+            "type": "string"
+          }
         }
       },
       "PickupPoint": {
         "type": "object",
         "properties": {
-          "id": { "type": "integer" },
-          "factory_id": { "type": "integer" },
-          "factory_code": { "type": "string" },
-          "factory_name": { "type": "string" },
-          "company_code": { "type": "string" },
-          "company_name": { "type": "string" },
-          "pickup_code": { "type": "string", "example": "JH-HF-SCK" },
-          "pickup_name": { "type": "string", "example": "合肥-生产库" },
-          "province_code": { "type": "string", "example": "340000" },
-          "province_name": { "type": "string", "example": "安徽省" },
-          "city_code": { "type": "string", "example": "340100", "description": "地级行政区划代码，供狮桥 startCityCode 使用" },
-          "city_name": { "type": "string", "example": "合肥市" },
-          "district_code": { "type": "string", "example": "340104" },
-          "district_name": { "type": "string", "example": "蜀山区" },
-          "detail_address": { "type": "string" },
-          "contact_person": { "type": "string" },
-          "contact_phone": { "type": "string" },
-          "is_default": { "type": "integer", "enum": [0, 1] },
-          "enabled": { "type": "integer", "enum": [0, 1] },
-          "remark": { "type": "string", "nullable": true },
-          "create_time": { "type": "string" },
-          "update_time": { "type": "string" }
+          "id": {
+            "type": "integer"
+          },
+          "factory_id": {
+            "type": "integer"
+          },
+          "factory_code": {
+            "type": "string"
+          },
+          "factory_name": {
+            "type": "string"
+          },
+          "company_code": {
+            "type": "string"
+          },
+          "company_name": {
+            "type": "string"
+          },
+          "pickup_code": {
+            "type": "string",
+            "example": "JH-HF-SCK"
+          },
+          "pickup_name": {
+            "type": "string",
+            "example": "合肥-生产库"
+          },
+          "province_code": {
+            "type": "string",
+            "example": "340000"
+          },
+          "province_name": {
+            "type": "string",
+            "example": "安徽省"
+          },
+          "city_code": {
+            "type": "string",
+            "example": "340100",
+            "description": "地级行政区划代码，供狮桥 startCityCode 使用"
+          },
+          "city_name": {
+            "type": "string",
+            "example": "合肥市"
+          },
+          "district_code": {
+            "type": "string",
+            "example": "340104"
+          },
+          "district_name": {
+            "type": "string",
+            "example": "蜀山区"
+          },
+          "detail_address": {
+            "type": "string"
+          },
+          "contact_person": {
+            "type": "string"
+          },
+          "contact_phone": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "enabled": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "remark": {
+            "type": "string",
+            "nullable": true
+          },
+          "create_time": {
+            "type": "string"
+          },
+          "update_time": {
+            "type": "string"
+          }
         }
       },
       "PickupPointPayload": {
         "type": "object",
-        "required": ["factory_id", "pickup_code", "pickup_name", "province_code", "city_code", "district_code", "detail_address", "contact_person", "contact_phone"],
+        "required": [
+          "factory_id",
+          "pickup_code",
+          "pickup_name",
+          "province_code",
+          "city_code",
+          "district_code",
+          "detail_address",
+          "contact_person",
+          "contact_phone"
+        ],
         "properties": {
-          "factory_id": { "type": "integer" },
-          "pickup_code": { "type": "string", "maxLength": 32, "description": "全局唯一" },
-          "pickup_name": { "type": "string", "maxLength": 128 },
-          "province_code": { "type": "string", "pattern": "^\\d{6}$" },
-          "city_code": { "type": "string", "pattern": "^\\d{6}$", "description": "地级行政区划代码" },
-          "district_code": { "type": "string", "pattern": "^\\d{6}$" },
-          "detail_address": { "type": "string", "maxLength": 255 },
-          "contact_person": { "type": "string", "maxLength": 64 },
-          "contact_phone": { "type": "string", "maxLength": 20 },
-          "is_default": { "type": "boolean", "default": false, "description": "同一工厂最多一个默认提车点；停用点不可设为默认" },
-          "remark": { "type": "string", "maxLength": 512 }
+          "factory_id": {
+            "type": "integer"
+          },
+          "pickup_code": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "全局唯一"
+          },
+          "pickup_name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "province_code": {
+            "type": "string",
+            "pattern": "^\\d{6}$"
+          },
+          "city_code": {
+            "type": "string",
+            "pattern": "^\\d{6}$",
+            "description": "地级行政区划代码"
+          },
+          "district_code": {
+            "type": "string",
+            "pattern": "^\\d{6}$"
+          },
+          "detail_address": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "contact_person": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "contact_phone": {
+            "type": "string",
+            "maxLength": 20
+          },
+          "is_default": {
+            "type": "boolean",
+            "default": false,
+            "description": "同一工厂最多一个默认提车点；停用点不可设为默认"
+          },
+          "remark": {
+            "type": "string",
+            "maxLength": 512
+          }
         },
         "example": {
           "factory_id": 1,
@@ -4371,105 +5665,362 @@
       "PickupPointQuery": {
         "type": "object",
         "properties": {
-          "factory_id": { "type": "integer" },
-          "pickup_code": { "type": "string", "description": "模糊匹配" },
-          "pickup_name": { "type": "string", "description": "模糊匹配" },
-          "province_code": { "type": "string", "description": "精确匹配" },
-          "contact_person": { "type": "string", "description": "模糊匹配" },
-          "enabled": { "type": "integer", "enum": [0, 1] },
-          "page": { "type": "integer", "default": 1 },
-          "size": { "type": "integer", "default": 10, "maximum": 100 }
+          "factory_id": {
+            "type": "integer"
+          },
+          "pickup_code": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "pickup_name": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "province_code": {
+            "type": "string",
+            "description": "精确匹配"
+          },
+          "contact_person": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "enabled": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "page": {
+            "type": "integer",
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "default": 10,
+            "maximum": 100
+          }
         }
       },
       "RegionOption": {
         "type": "object",
         "properties": {
-          "label": { "type": "string", "example": "安徽省" },
-          "value": { "type": "string", "example": "340000" },
+          "label": {
+            "type": "string",
+            "example": "安徽省"
+          },
+          "value": {
+            "type": "string",
+            "example": "340000"
+          },
           "children": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/RegionOption" }
+            "items": {
+              "$ref": "#/components/schemas/RegionOption"
+            }
           }
         }
       },
       "OperationLogQuery": {
         "type": "object",
         "properties": {
-          "trace_id": { "type": "string" },
-          "operation_type": { "type": "string" },
-          "source_system": { "type": "string", "enum": ["STP", "CRM", "SHIQIAO", "WMS", "CARRIER_PORTAL", "DRIVER_APP", "EXTERNAL"], "description": "来源系统，精确匹配" },
-          "target_system": { "type": "string", "description": "接收系统，精确匹配；当前入站请求为 STP" },
-          "api_name": { "type": "string", "description": "接口中文名称，模糊匹配" },
-          "business_type": { "type": "string", "example": "SHIPPING_TASK" },
-          "business_id": { "type": "string", "description": "模糊匹配业务ID或业务单号；发运任务可匹配任务单号、申请号、订单号" },
-          "business_id_exact": { "type": "string", "description": "业务ID精确匹配，优先于 business_id" },
-          "operator_id": { "type": "string" },
-          "operator_name": { "type": "string", "description": "模糊匹配" },
-          "start_time": { "type": "string", "example": "2026-10-01" },
-          "end_time": { "type": "string", "example": "2026-10-31" },
-          "result_status": { "type": "string", "example": "SUCCESS" },
-          "keyword": { "type": "string", "description": "匹配操作描述、请求地址、错误信息和备注" },
-          "order": { "type": "string", "enum": ["asc", "desc"], "default": "desc" },
-          "page": { "type": "integer", "default": 1 },
-          "size": { "type": "integer", "default": 10, "maximum": 100 }
+          "trace_id": {
+            "type": "string"
+          },
+          "operation_type": {
+            "type": "string"
+          },
+          "source_system": {
+            "type": "string",
+            "enum": [
+              "STP",
+              "CRM",
+              "SHIQIAO",
+              "WMS",
+              "CARRIER_PORTAL",
+              "DRIVER_APP",
+              "EXTERNAL"
+            ],
+            "description": "来源系统，精确匹配"
+          },
+          "target_system": {
+            "type": "string",
+            "description": "接收系统，精确匹配；当前入站请求为 STP"
+          },
+          "api_name": {
+            "type": "string",
+            "description": "接口中文名称，模糊匹配"
+          },
+          "business_type": {
+            "type": "string",
+            "example": "SHIPPING_TASK"
+          },
+          "business_id": {
+            "type": "string",
+            "description": "模糊匹配业务ID或业务单号；发运任务可匹配任务单号、申请号、订单号"
+          },
+          "business_id_exact": {
+            "type": "string",
+            "description": "业务ID精确匹配，优先于 business_id"
+          },
+          "operator_id": {
+            "type": "string"
+          },
+          "operator_name": {
+            "type": "string",
+            "description": "模糊匹配"
+          },
+          "start_time": {
+            "type": "string",
+            "example": "2026-10-01"
+          },
+          "end_time": {
+            "type": "string",
+            "example": "2026-10-31"
+          },
+          "result_status": {
+            "type": "string",
+            "example": "SUCCESS"
+          },
+          "keyword": {
+            "type": "string",
+            "description": "匹配操作描述、请求地址、错误信息和备注"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          },
+          "page": {
+            "type": "integer",
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "default": 10,
+            "maximum": 100
+          }
         }
       },
       "OperationLog": {
         "type": "object",
         "description": "响应同时包含 snake_case 和 camelCase 字段；business_no 为关联后的业务单号。retry_status、retry_count、can_retry 等字段由后端根据原日志及重试日志实时汇总，不修改原日志的 result_status。",
         "properties": {
-          "id": { "type": "integer" },
-          "trace_id": { "type": "string", "nullable": true },
-          "operation_type": { "type": "string", "nullable": true },
-          "business_type": { "type": "string", "nullable": true },
-          "business_id": { "type": "string", "nullable": true },
-          "business_no": { "type": "string", "nullable": true },
-          "operation_desc": { "type": "string", "nullable": true, "description": "由业务名称和操作名称拼接，例如“工厂新增”" },
-          "source_system": { "type": "string", "nullable": true, "description": "由后端根据请求路径及登录端类型识别" },
-          "target_system": { "type": "string", "nullable": true, "description": "当前入站请求固定为 STP，出站日志可显式写入" },
-          "api_name": { "type": "string", "nullable": true, "description": "由请求方法和路径映射；无专属映射时回退为操作内容" },
-          "operator_id": { "type": "string", "nullable": true },
-          "operator_name": { "type": "string", "nullable": true },
-          "operator_ip": { "type": "string", "nullable": true },
-          "operator_time": { "type": "string" },
-          "request_url": { "type": "string", "nullable": true },
-          "request_method": { "type": "string", "nullable": true },
-          "result_status": { "type": "string", "nullable": true },
-          "error_message": { "type": "string", "nullable": true },
-          "duration": { "type": "integer", "nullable": true },
-          "before_data": { "type": "string", "nullable": true, "description": "JSON 字符串" },
-          "after_data": { "type": "string", "nullable": true, "description": "出参/操作后数据 JSON 字符串" },
-          "changed_fields": { "type": "string", "nullable": true, "description": "JSON 字符串" },
-          "request_params": { "type": "string", "nullable": true, "description": "入参 JSON 字符串，包含 query 和 body" },
-          "extra": { "type": "string", "nullable": true, "description": "JSON 字符串；重试日志包含 retry_of 原日志ID、retry_by 发起人账号ID和 retry_outcome 重试结果类型（PROCESSED/EXISTING/FAILED）" },
-          "remark": { "type": "string", "nullable": true },
-          "retry_of": { "type": "integer", "nullable": true, "description": "当前为重试日志时，指向原始失败日志ID；原日志为 null" },
-          "retry_outcome": { "type": "string", "enum": ["PROCESSED", "EXISTING", "FAILED"], "nullable": true, "description": "当前重试日志的业务结果类型" },
-          "retry_status": { "type": "string", "enum": ["NOT_RETRIED", "RETRYING", "RETRY_FAILED", "RETRY_SUCCESS", "RETRY_EXISTING", "RETRY_ATTEMPT"], "nullable": true, "description": "原日志：未重试/重试中/重试失败/重试成功/已存在；重试日志固定为 RETRY_ATTEMPT；不适用时为 null" },
-          "retry_count": { "type": "integer", "description": "原日志关联的重试次数；重试日志为 0" },
-          "last_retry_time": { "type": "string", "nullable": true, "description": "原日志最近一次重试时间" },
-          "last_retry_log_id": { "type": "integer", "nullable": true, "description": "原日志最近一次重试生成的日志ID" },
-          "can_retry": { "type": "boolean", "description": "后端综合日志类型、HTTP 错误、重试链状态及并发状态得出的最终重试许可" },
-          "retry_disabled_reason": { "type": "string", "nullable": true, "description": "不可重试原因；可重试时为 null" }
+          "id": {
+            "type": "integer"
+          },
+          "trace_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "operation_type": {
+            "type": "string",
+            "nullable": true
+          },
+          "business_type": {
+            "type": "string",
+            "nullable": true
+          },
+          "business_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "business_no": {
+            "type": "string",
+            "nullable": true
+          },
+          "operation_desc": {
+            "type": "string",
+            "nullable": true,
+            "description": "由业务名称和操作名称拼接，例如“工厂新增”"
+          },
+          "source_system": {
+            "type": "string",
+            "nullable": true,
+            "description": "由后端根据请求路径及登录端类型识别"
+          },
+          "target_system": {
+            "type": "string",
+            "nullable": true,
+            "description": "当前入站请求固定为 STP，出站日志可显式写入"
+          },
+          "api_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "由请求方法和路径映射；无专属映射时回退为操作内容"
+          },
+          "operator_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator_name": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator_ip": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator_time": {
+            "type": "string"
+          },
+          "request_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "request_method": {
+            "type": "string",
+            "nullable": true
+          },
+          "result_status": {
+            "type": "string",
+            "nullable": true
+          },
+          "error_message": {
+            "type": "string",
+            "nullable": true
+          },
+          "duration": {
+            "type": "integer",
+            "nullable": true
+          },
+          "before_data": {
+            "type": "string",
+            "nullable": true,
+            "description": "JSON 字符串"
+          },
+          "after_data": {
+            "type": "string",
+            "nullable": true,
+            "description": "出参/操作后数据 JSON 字符串"
+          },
+          "changed_fields": {
+            "type": "string",
+            "nullable": true,
+            "description": "JSON 字符串"
+          },
+          "request_params": {
+            "type": "string",
+            "nullable": true,
+            "description": "入参 JSON 字符串，包含 query 和 body"
+          },
+          "extra": {
+            "type": "string",
+            "nullable": true,
+            "description": "JSON 字符串；重试日志包含 retry_of 原日志ID、retry_by 发起人账号ID和 retry_outcome 重试结果类型（PROCESSED/EXISTING/FAILED）"
+          },
+          "remark": {
+            "type": "string",
+            "nullable": true
+          },
+          "retry_of": {
+            "type": "integer",
+            "nullable": true,
+            "description": "当前为重试日志时，指向原始失败日志ID；原日志为 null"
+          },
+          "retry_outcome": {
+            "type": "string",
+            "enum": [
+              "PROCESSED",
+              "EXISTING",
+              "FAILED"
+            ],
+            "nullable": true,
+            "description": "当前重试日志的业务结果类型"
+          },
+          "retry_status": {
+            "type": "string",
+            "enum": [
+              "NOT_RETRIED",
+              "RETRYING",
+              "RETRY_FAILED",
+              "RETRY_SUCCESS",
+              "RETRY_EXISTING",
+              "RETRY_ATTEMPT"
+            ],
+            "nullable": true,
+            "description": "原日志：未重试/重试中/重试失败/重试成功/已存在；重试日志固定为 RETRY_ATTEMPT；不适用时为 null"
+          },
+          "retry_count": {
+            "type": "integer",
+            "description": "原日志关联的重试次数；重试日志为 0"
+          },
+          "last_retry_time": {
+            "type": "string",
+            "nullable": true,
+            "description": "原日志最近一次重试时间"
+          },
+          "last_retry_log_id": {
+            "type": "integer",
+            "nullable": true,
+            "description": "原日志最近一次重试生成的日志ID"
+          },
+          "can_retry": {
+            "type": "boolean",
+            "description": "后端综合日志类型、HTTP 错误、重试链状态及并发状态得出的最终重试许可"
+          },
+          "retry_disabled_reason": {
+            "type": "string",
+            "nullable": true,
+            "description": "不可重试原因；可重试时为 null"
+          }
         }
       },
       "OperationLogRetryResult": {
         "type": "object",
-        "required": ["result_status", "retry_outcome", "message", "trace_id"],
+        "required": [
+          "result_status",
+          "retry_outcome",
+          "message",
+          "trace_id"
+        ],
         "properties": {
-          "result_status": { "type": "string", "enum": ["SUCCESS", "FAIL"], "description": "本次重试的接口执行结果" },
-          "retry_outcome": { "type": "string", "enum": ["PROCESSED", "EXISTING", "FAILED"], "description": "PROCESSED 实际处理成功；EXISTING 数据已存在且未重复创建；FAILED 重试失败" },
-          "message": { "type": "string", "description": "与 retry_outcome 对应的结果说明；EXISTING 时明确提示未重复创建" },
-          "trace_id": { "type": "string", "description": "本次重试生成日志的链路ID" }
+          "result_status": {
+            "type": "string",
+            "enum": [
+              "SUCCESS",
+              "FAIL"
+            ],
+            "description": "本次重试的接口执行结果"
+          },
+          "retry_outcome": {
+            "type": "string",
+            "enum": [
+              "PROCESSED",
+              "EXISTING",
+              "FAILED"
+            ],
+            "description": "PROCESSED 实际处理成功；EXISTING 数据已存在且未重复创建；FAILED 重试失败"
+          },
+          "message": {
+            "type": "string",
+            "description": "与 retry_outcome 对应的结果说明；EXISTING 时明确提示未重复创建"
+          },
+          "trace_id": {
+            "type": "string",
+            "description": "本次重试生成日志的链路ID"
+          }
         }
       },
       "OperationLogOperator": {
         "type": "object",
         "properties": {
-          "operator_id": { "type": "string", "nullable": true },
-          "operator_name": { "type": "string" },
-          "operation_count": { "type": "integer" },
-          "last_operation_time": { "type": "string" }
+          "operator_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "operator_name": {
+            "type": "string"
+          },
+          "operation_count": {
+            "type": "integer"
+          },
+          "last_operation_time": {
+            "type": "string"
+          }
         }
       },
       "DriverSyncItem": {

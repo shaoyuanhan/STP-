@@ -132,9 +132,9 @@ const SYSTEM_GROUPS: MenuGroup[] = [
         icon: '<circle cx="9" cy="8" r="3"/><path d="M3.5 19c.6-3 2.8-4.8 5.5-4.8S14 16 14.5 19"/><path d="M17 8h4M19 6v4"/>',
       },
       {
-        path: '/operation-logs',
-        title: '操作日志',
-        perm: 'operationLogs:view',
+        path: '/outbound-records',
+        title: '系统日志',
+        perm: 'outboundRecords:view',
         icon: '<path d="M7 3h10v4H7z"/><path d="M5 5H3v16h18V5h-2M8 12h8M8 16h6"/>',
       },
     ],

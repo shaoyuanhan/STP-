@@ -1,186 +1,173 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from 'vue'
-import type { DataTableColumns } from 'naive-ui'
-import { NButton, NTag, useDialog, useMessage } from 'naive-ui'
+import { computed, h, reactive, ref } from 'vue'
+import type { DataTableColumns, SelectOption } from 'naive-ui'
+import { NButton, NTag, NTooltip, useDialog, useMessage } from 'naive-ui'
 import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import DetailSection from '@/components/DetailSection.vue'
-import {
-  getOperationLog,
-  listOperationLogs,
-  listOperationOperators,
-  retryOperationLog,
-} from '@/services/operationLogs'
-import type { OperationLog, OperationLogOperator, OperationLogQuery } from '@/types/api'
+import { listSystemLogs } from '@/services/systemLogs'
+import { getOutboundRecord, retryOutboundRecord } from '@/services/outboundRecords'
+import { getInboundCall } from '@/services/inboundLogs'
+import type { InboundCallLog, OutboundRetryRecord, SystemLogEntry, SystemLogQuery } from '@/types/api'
 import { datetime } from '@/utils/format'
 
 interface PageTableHandle {
   refresh: () => Promise<void>
 }
 
-type AppliedQuery = OperationLogQuery & { _t: number }
+type AppliedQuery = SystemLogQuery & { _t: number }
 
 const message = useMessage()
 const dialog = useDialog()
 
-const BUSINESS_LABELS: Record<string, string> = {
-  FACTORY: '工厂',
-  PICKUP_POINT: '发运地点',
-  CARRIER: '承运商',
-  DRIVER: '司机',
-  SHIPPING_TASK: '发运任务',
-  FREIGHT_BILL: '运费单',
-  ESIGN: '电子签',
-  ACCOUNT: '账号',
-  ROLE: '角色',
-  FILE: '文件',
-  SYSTEM: '系统',
+const OUTBOUND_BIZ_TYPES: Record<string, string> = {
+  TASK_PUSH_SQ: '发运任务推送狮桥',
+  TASK_CANCEL_PUSH_SQ: '取消派单推送狮桥',
+  RECEIPT_PUSH_CRM: '回单推送CRM',
+  OUTBOUND_PUSH_WMS: '出库推送WMS',
 }
+const OUTBOUND_API_NAMES: Record<string, string> = {
+  TASK_PUSH_SQ: '/open-api/task/push',
+  TASK_CANCEL_PUSH_SQ: '/open-api/task/cancel-push',
+  RECEIPT_PUSH_CRM: '/open-api/receipt/push',
+  OUTBOUND_PUSH_WMS: '/open-api/outbound/notify',
+}
+const INBOUND_BIZ_TYPES: Record<string, string> = {
+  TASK_RECEIVE: '发运任务下发',
+  TASK_CANCEL: '发运任务取消',
+  TASK_CANCEL_CHECK: '取消校验',
+  ESIGN_SYNC: '电子签同步',
+  RECEIPT_SYNC: '回单同步',
+  DRIVER_SYNC: '司机信息同步',
+  TRACKING_REPORT: '在途点位上报',
+  DRIVER_ARRIVE: '司机到达上报',
+  TASK_ACCEPT: '承运商接单上报',
+  TASK_CANCEL_ACCEPT: '承运商取消接单上报',
+  TASK_PICKUP: '提车上报',
+  OUTBOUND_STATUS: '出库状态推送',
+}
+const BIZ_TYPE_LABELS: Record<string, string> = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES }
+// 筛选下拉展示接口名称：外呼＝请求地址，入站＝接口中文名
+const API_NAME_LABELS: Record<string, string> = { ...OUTBOUND_API_NAMES, ...INBOUND_BIZ_TYPES }
 
 const SYSTEM_LABELS: Record<string, string> = {
   STP: 'STP',
   CRM: 'CRM',
-  SHIQIAO: '狮桥',
+  SQ: '狮桥 TMS',
+  SHIQIAO: '狮桥 TMS',
   WMS: 'WMS',
-  CARRIER_PORTAL: '承运商端',
-  DRIVER_APP: '司机端',
-  EXTERNAL: '外部系统',
 }
+const systemOptions = [
+  { value: 'STP', label: 'STP' },
+  { value: 'CRM', label: 'CRM' },
+  { value: 'SHIQIAO', label: '狮桥 TMS' },
+  { value: 'WMS', label: 'WMS' },
+]
+const OUTBOUND_STATUS_META = {
+  WAIT: { label: '待重试', type: 'warning' },
+  SUCCESS: { label: '调用成功', type: 'success' },
+  FAIL: { label: '调用失败', type: 'error' },
+} as const
+const INBOUND_RESULT_META = {
+  SUCCESS: { label: '处理成功', type: 'success' },
+  FAIL: { label: '处理失败', type: 'error' },
+} as const
 
-const OPERATION_LABELS: Record<string, string> = {
-  INSERT: '新增',
-  UPDATE: '编辑',
-  DELETE: '删除',
-  STATUS: '状态变更',
-  IMPORT: '导入',
-  EXPORT: '导出',
-  DISPATCH: '派单',
-  BATCH_DISPATCH: '批量派单',
-  CANCEL_DISPATCH: '取消派单',
-  REASSIGN: '改派',
-  ACCEPT: '接单',
-  CANCEL_ACCEPT: '取消接单',
-  CANCEL: '取消',
-  PICKUP: '确认提车',
-  ARRIVE: '确认到达',
-  FINISH: '结单',
-  RECONCILE: '对账',
-  PERMISSION_UPDATE: '配置权限',
-  DATA_SCOPE_UPDATE: '配置数据权限',
-  READ: '标记已读',
-  RECEIVE: '接收',
-  SYNC: '同步',
-  RECEIPT_SYNC: '同步回单',
-  SIGN_STATUS: '同步签署状态',
-  TRACKING: '同步轨迹',
-  UPLOAD: '上传',
-  OTHER: '其他',
-}
-
-const businessOptions = Object.entries(BUSINESS_LABELS).map(([value, label]) => ({ value, label }))
-const systemOptions = Object.entries(SYSTEM_LABELS).map(([value, label]) => ({ value, label }))
-const operationOptions = Object.entries(OPERATION_LABELS).map(([value, label]) => ({ value, label }))
+const directionOptions = [
+  { value: 'OUTBOUND', label: '外呼' },
+  { value: 'INBOUND', label: '入站' },
+]
+const bizTypeOptions: SelectOption[] = [
+  {
+    type: 'group',
+    label: '外呼',
+    key: 'group-outbound',
+    children: Object.entries(OUTBOUND_API_NAMES).map(([value, label]) => ({ value, label })),
+  },
+  {
+    type: 'group',
+    label: '入站',
+    key: 'group-inbound',
+    children: Object.entries(INBOUND_BIZ_TYPES).map(([value, label]) => ({ value, label })),
+  },
+]
 const resultOptions = [
   { value: 'SUCCESS', label: '成功' },
   { value: 'FAIL', label: '失败' },
+  { value: 'WAIT', label: '待重试' },
 ]
-const RETRY_STATUS_META = {
-  NOT_RETRIED: { label: '未重试', type: 'default' },
-  RETRYING: { label: '重试中', type: 'info' },
-  RETRY_FAILED: { label: '重试失败', type: 'error' },
-  RETRY_SUCCESS: { label: '重试成功', type: 'success' },
-  RETRY_EXISTING: { label: '已存在', type: 'warning' },
-  RETRY_ATTEMPT: { label: '重试记录', type: 'default' },
-} as const
 
 const tableRef = ref<PageTableHandle | null>(null)
-const showAdvanced = ref(false)
-const operatorRows = ref<OperationLogOperator[]>([])
 const filters = reactive({
-  operator_name: null as string | null,
-  operator_id: '',
-  business_type: null as string | null,
-  operation_type: null as string | null,
+  direction: null as string | null,
+  biz_no: '',
+  biz_type: null as string | null,
   source_system: null as string | null,
   target_system: null as string | null,
-  api_name: '',
-  business_id: '',
-  result_status: null as string | null,
+  result: null as string | null,
   range: null as [number, number] | null,
-  keyword: '',
 })
 const applied = ref<AppliedQuery>({ _t: 0 })
 
-const operatorOptions = computed(() => {
-  const options = new Map<string, { label: string; value: string }>()
-  operatorRows.value.forEach((row) => {
-    if (!options.has(row.operator_name)) {
-      options.set(row.operator_name, {
-        label: row.operator_id ? `${row.operator_name}（ID ${row.operator_id}）` : row.operator_name,
-        value: row.operator_name,
-      })
-    }
-  })
-  return [...options.values()]
-})
-
 const detailOpen = ref(false)
 const detailLoading = ref(false)
-const detail = ref<OperationLog | null>(null)
+const detailDirection = ref<'OUTBOUND' | 'INBOUND'>('OUTBOUND')
+const outboundDetail = ref<OutboundRetryRecord | null>(null)
+const inboundDetail = ref<InboundCallLog | null>(null)
 const retrying = ref(false)
-const canRetry = computed(() => detail.value?.can_retry === true)
 
-function businessLabel(value?: string | null) {
-  return value ? BUSINESS_LABELS[value] || value : '-'
-}
-
-function operationLabel(value?: string | null) {
-  return value ? OPERATION_LABELS[value] || value : '-'
+function bizTypeLabel(value?: string | null) {
+  return value ? BIZ_TYPE_LABELS[value] || value : '-'
 }
 
 function systemLabel(value?: string | null) {
   return value ? SYSTEM_LABELS[value] || value : '-'
 }
 
-function businessNo(row: OperationLog) {
-  return row.business_no || row.business_id || '-'
-}
-
-function resultTag(value?: string | null) {
-  const success = value === 'SUCCESS'
-  return h(NTag, { size: 'small', type: success ? 'success' : 'error', bordered: false }, {
-    default: () => success ? '成功' : '失败',
+function directionTag(value: string) {
+  const isOutbound = value === 'OUTBOUND'
+  return h(NTag, { size: 'small', type: isOutbound ? 'info' : 'default', bordered: false }, {
+    default: () => (isOutbound ? '外呼' : '入站'),
   })
 }
 
-function retryStatusMeta(row: OperationLog) {
-  const status = row.retry_status || ''
-  const meta = RETRY_STATUS_META[status as keyof typeof RETRY_STATUS_META]
-    || { label: status || '-', type: 'default' as const }
-  if (status === 'NOT_RETRIED' && !row.can_retry && row.retry_disabled_reason) {
-    return { label: '不可重试', type: 'default' as const }
+function resultMeta(row: SystemLogEntry) {
+  if (row.direction === 'OUTBOUND') {
+    return OUTBOUND_STATUS_META[(row.resultStatus || '') as keyof typeof OUTBOUND_STATUS_META]
+      || { label: row.resultStatus || '-', type: 'default' as const }
   }
-  if (status === 'RETRY_FAILED' && row.retry_count) {
-    return { ...meta, label: `${meta.label}（${row.retry_count}次）` }
-  }
-  return meta
+  return INBOUND_RESULT_META[(row.resultStatus || '') as keyof typeof INBOUND_RESULT_META]
+    || { label: row.resultStatus || '-', type: 'default' as const }
 }
 
-function retryStatusTag(row: OperationLog) {
-  if (!row.retry_status) return '-'
-  const meta = retryStatusMeta(row)
-  return h(NTag, {
-    size: 'small',
-    type: meta.type,
-    bordered: false,
-    title: row.retry_disabled_reason || undefined,
-  }, { default: () => meta.label })
+function resultTag(row: SystemLogEntry) {
+  const meta = resultMeta(row)
+  return h(NTag, { size: 'small', type: meta.type, bordered: false }, { default: () => meta.label })
 }
 
-function methodTag(value?: string | null) {
-  const type = value === 'GET' ? 'default' : value === 'DELETE' ? 'error' : 'info'
-  return h(NTag, { size: 'small', type, bordered: false }, { default: () => value || '-' })
+function endpointCell(row: SystemLogEntry) {
+  if (row.direction === 'OUTBOUND') return row.requestUrl || '-'
+  return row.apiName || row.apiPath || '-'
+}
+
+function retryCountCell(row: SystemLogEntry) {
+  if (row.direction !== 'OUTBOUND') return '-'
+  return `${row.retryCount ?? 0}/${row.maxRetryCount ?? 0}`
+}
+
+function nextRetryCell(row: SystemLogEntry) {
+  if (row.direction !== 'OUTBOUND') return '-'
+  return row.nextRetryTime ? datetime(row.nextRetryTime) : '-'
+}
+
+function durationCell(row: SystemLogEntry) {
+  if (row.direction !== 'INBOUND') return '-'
+  return row.duration != null ? `${row.duration} ms` : '-'
+}
+
+function canRetryRow(row: SystemLogEntry) {
+  return row.direction === 'OUTBOUND' && row.canRetry === true
 }
 
 function localDateTime(timestamp: number) {
@@ -189,20 +176,16 @@ function localDateTime(timestamp: number) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
-function buildQuery(): OperationLogQuery {
+function buildQuery(): SystemLogQuery {
   return {
-    operator_name: filters.operator_name,
-    operator_id: filters.operator_id.trim(),
-    business_type: filters.business_type,
-    operation_type: filters.operation_type,
-    source_system: filters.source_system,
-    target_system: filters.target_system,
-    api_name: filters.api_name.trim(),
-    business_id: filters.business_id.trim(),
-    result_status: filters.result_status,
-    start_time: filters.range ? localDateTime(filters.range[0]) : '',
-    end_time: filters.range ? localDateTime(filters.range[1]) : '',
-    keyword: filters.keyword.trim(),
+    direction: filters.direction,
+    bizNo: filters.biz_no.trim(),
+    bizType: filters.biz_type,
+    sourceSystem: filters.source_system,
+    targetSystem: filters.target_system,
+    result: filters.result,
+    startTime: filters.range ? localDateTime(filters.range[0]) : '',
+    endTime: filters.range ? localDateTime(filters.range[1]) : '',
   }
 }
 
@@ -212,57 +195,60 @@ function search() {
 
 function reset() {
   Object.assign(filters, {
-    operator_name: null,
-    operator_id: '',
-    business_type: null,
-    operation_type: null,
+    direction: null,
+    biz_no: '',
+    biz_type: null,
     source_system: null,
     target_system: null,
-    api_name: '',
-    business_id: '',
-    result_status: null,
+    result: null,
     range: null,
-    keyword: '',
-    })
+  })
   search()
 }
 
-async function openDetail(row: OperationLog) {
+async function openDetail(row: SystemLogEntry) {
   detailOpen.value = true
   detailLoading.value = true
-  detail.value = row
+  detailDirection.value = row.direction
+  outboundDetail.value = null
+  inboundDetail.value = null
   try {
-    detail.value = await getOperationLog(row.id)
+    if (row.direction === 'OUTBOUND') {
+      outboundDetail.value = await getOutboundRecord(row.id)
+    } else {
+      inboundDetail.value = await getInboundCall(row.id)
+    }
   } finally {
     detailLoading.value = false
   }
 }
 
-function confirmRetry() {
-  const log = detail.value
-  if (!log || !canRetry.value || retrying.value) return
+function confirmRetry(row: SystemLogEntry) {
+  if (!canRetryRow(row) || retrying.value) return
+  const retryCount = row.retryCount ?? 0
+  const maxRetryCount = row.maxRetryCount ?? 0
   dialog.warning({
-    title: '重新发起接口请求',
-    content: `确认按原入参重新发起“${log.api_name || log.operation_desc || '接口请求'}”？业务单号：${log.business_no || '-'}；原请求时间：${datetime(log.operator_time)}。原失败日志将保留，并生成一条新的重试日志。`,
-    positiveText: '确认重新发起',
+    title: '立即重试',
+    content: `确认对「${bizTypeLabel(row.bizType)} / ${row.bizNo || '—'}」按原报文立即重新发起外呼？自动重试已达上限（${retryCount}/${maxRetryCount}）。成功后记录转为调用成功；仍失败则保持当前状态、仅刷新最近错误。`,
+    positiveText: '确认重试',
     negativeText: '取消',
     onPositiveClick: async () => {
       retrying.value = true
       try {
-        const result = await retryOperationLog(log.id)
-        if (result.retry_outcome === 'EXISTING') {
-          message.warning(`${result.message}，已生成新的重试日志`)
-        } else if (result.result_status === 'SUCCESS') {
-          message.success(`${result.message}，已生成新的重试日志`)
+        const result = await retryOutboundRecord(row.id)
+        if (result.result_status === 'SUCCESS') {
+          message.success(result.message)
         } else {
-          message.error(`${result.message}，已生成新的重试失败日志`)
+          message.error(result.message)
         }
         await Promise.all([
           tableRef.value?.refresh(),
-          getOperationLog(log.id).then((updated) => { detail.value = updated }),
+          detailOpen.value && detailDirection.value === 'OUTBOUND' && outboundDetail.value?.id === row.id
+            ? getOutboundRecord(row.id).then((updated) => { outboundDetail.value = updated })
+            : Promise.resolve(),
         ])
       } catch (error) {
-        message.error(error instanceof Error ? error.message : '重新发起失败，请稍后重试')
+        message.error(error instanceof Error ? error.message : '重试失败，请稍后重试')
       } finally {
         retrying.value = false
       }
@@ -279,136 +265,168 @@ function prettyJson(value?: string | null) {
   }
 }
 
-const columns: DataTableColumns<OperationLog> = [
+const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
   {
-    title: '操作时间',
-    key: 'operator_time',
-    width: 175,
+    title: '调用时间',
+    key: 'createAt',
+    width: 170,
     fixed: 'left',
-    render: (row) => datetime(row.operator_time),
+    render: (row) => datetime(row.createAt),
   },
   {
-    title: '来源系统',
-    key: 'source_system',
-    width: 120,
-    render: (row) => systemLabel(row.source_system),
+    title: '方向',
+    key: 'direction',
+    width: 70,
+    align: 'center',
+    render: (row) => directionTag(row.direction),
   },
   {
-    title: '接收系统',
-    key: 'target_system',
-    width: 120,
-    render: (row) => systemLabel(row.target_system),
-  },
-  {
-    title: '接口名称',
-    key: 'api_name',
-    width: 190,
-    ellipsis: { tooltip: true },
-    render: (row) => row.api_name || '-',
+    title: '业务类型',
+    key: 'bizTypeLabel',
+    width: 165,
+    render: (row) => bizTypeLabel(row.bizType),
   },
   {
     title: '业务单号',
-    key: 'business_id',
-    width: 165,
+    key: 'bizNo',
+    width: 145,
     ellipsis: { tooltip: true },
-    render: (row) => businessNo(row),
+    render: (row) => row.bizNo || '-',
   },
   {
-    title: '操作人',
-    key: 'operator_name',
-    width: 150,
-    render: (row) => h('div', { class: 'operator-cell' }, [
-      h('span', row.operator_name || '-'),
-      row.operator_id ? h('small', `ID ${row.operator_id}`) : null,
-    ]),
+    title: '来源系统',
+    key: 'sourceSystemLabel',
+    width: 110,
+    render: (row) => row.sourceSystemLabel || systemLabel(row.sourceSystem),
   },
   {
-    title: '操作结果',
-    key: 'result_status',
-    width: 95,
-    align: 'center',
-    render: (row) => resultTag(row.result_status),
+    title: '目标系统',
+    key: 'targetSystemLabel',
+    width: 110,
+    render: (row) => row.targetSystemLabel || systemLabel(row.targetSystem),
   },
   {
-    title: '重试状态',
-    key: 'retry_status',
-    width: 135,
-    align: 'center',
-    render: (row) => retryStatusTag(row),
+    title: '接口/地址',
+    key: 'endpoint',
+    width: 180,
+    ellipsis: { tooltip: true },
+    render: (row) => endpointCell(row),
   },
   {
-    title: '请求方式',
-    key: 'request_method',
+    title: '结果',
+    key: 'resultStatus',
     width: 100,
     align: 'center',
-    render: (row) => methodTag(row.request_method),
+    render: (row) => resultTag(row),
   },
   {
-    title: '请求接口',
-    key: 'request_url',
-    width: 260,
+    title: '失败原因',
+    key: 'errorText',
+    width: 220,
     ellipsis: { tooltip: true },
-    render: (row) => row.request_url || '-',
+    render: (row) => row.errorText || '-',
+  },
+  {
+    title: () => h(NTooltip, { trigger: 'hover' }, {
+      trigger: () => h('span', { class: 'col-help' }, '重试次数'),
+      default: () => '外呼已重试／最大自动重试次数；自动次数未用完时不可手动重试，达上限后可人工重试；入站记录不重试、显示「—」',
+    }),
+    key: 'retryCount',
+    width: 95,
+    align: 'center',
+    render: (row) => retryCountCell(row),
+  },
+  {
+    title: () => h(NTooltip, { trigger: 'hover' }, {
+      trigger: () => h('span', { class: 'col-help' }, '下次重试时间'),
+      default: () => '外呼待重试记录到达该时间后由系统自动重试；入站记录不重试、显示「—」',
+    }),
+    key: 'nextRetryTime',
+    width: 165,
+    render: (row) => nextRetryCell(row),
   },
   {
     title: '耗时',
     key: 'duration',
-    width: 90,
+    width: 85,
     align: 'right',
-    render: (row) => row.duration === null || row.duration === undefined ? '-' : `${row.duration} ms`,
+    render: (row) => durationCell(row),
   },
   {
     title: '操作',
     key: '__actions',
-    width: 70,
+    width: 120,
     fixed: 'right',
-    render: (row) => h(NButton, {
-      text: true,
-      type: 'primary',
-      size: 'tiny',
-      onClick: () => openDetail(row),
-    }, { default: () => '详情' }),
+    render: (row) => {
+      const actions = []
+      if (row.direction === 'OUTBOUND') {
+        // 禁用时用 NTooltip 包一层 span：disabled 按钮本身不触发鼠标事件，原生 title 不展示
+        actions.push(h(NTooltip, {
+          disabled: !row.retryDisabledReason,
+          placement: 'top',
+        }, {
+          trigger: () => h('span', { style: 'display: inline-block; margin-right: 10px;' }, [
+            h(NButton, {
+              text: true,
+              type: 'primary',
+              size: 'tiny',
+              disabled: !canRetryRow(row) || retrying.value,
+              onClick: () => confirmRetry(row),
+            }, { default: () => '重试' }),
+          ]),
+          default: () => row.retryDisabledReason,
+        }))
+      }
+      actions.push(h(NButton, {
+        text: true,
+        type: 'primary',
+        size: 'tiny',
+        onClick: () => openDetail(row),
+      }, { default: () => '详情' }))
+      return actions
+    },
   },
-]
-
-onMounted(() => {
-  listOperationOperators().then((rows) => { operatorRows.value = rows }).catch(() => {})
-})
+])
 </script>
 
 <template>
   <div class="logs-page">
-    <n-alert class="log-notice" type="info" :bordered="false">
-      输入发运单号等业务单号后，列表逐条展示每个环节的操作时间、接口名称、操作人和操作结果。
+    <n-alert class="page-notice" type="info" :bordered="false">
+      系统日志统一记录 STP 与外部系统（CRM、狮桥 TMS、WMS）的双向接口调用，输入业务单号即可检索该单全部接口调用记录。外呼：STP 主动发起，待重试记录到达「下次重试时间」后自动补偿，失败顺延 5 分钟再试、达最大重试次数转调用失败终态；自动重试次数未用完时不可手动重试，已达最大次数后可人工重试。入站：来源系统调用 STP，失败时 STP 返回错误响应、由来源系统自行重试，STP 侧仅记录排查、不提供重试。
     </n-alert>
 
     <QueryBar>
-      <QueryField label="业务单号">
-        <n-input v-model:value="filters.business_id" clearable placeholder="请输入发运单号 / 业务单号" @keyup.enter="search" />
+      <QueryField label="方向">
+        <n-select v-model:value="filters.direction" :options="directionOptions" clearable placeholder="全部方向" />
       </QueryField>
-      <QueryField label="操作人">
+      <QueryField label="来源系统">
         <n-select
-          v-model:value="filters.operator_name"
-          :options="operatorOptions"
+          v-model:value="filters.source_system"
+          :options="systemOptions"
           clearable
           filterable
-          placeholder="请选择或输入操作人"
-          @keyup.enter="search"
+          placeholder="全部来源"
         />
       </QueryField>
-      <QueryField label="业务类型">
-        <n-select v-model:value="filters.business_type" :options="businessOptions" clearable placeholder="全部业务类型" />
+      <QueryField label="目标系统">
+        <n-select
+          v-model:value="filters.target_system"
+          :options="systemOptions"
+          clearable
+          filterable
+          placeholder="全部目标"
+        />
       </QueryField>
-      <QueryField label="操作类型">
-        <n-select v-model:value="filters.operation_type" :options="operationOptions" clearable filterable placeholder="全部操作类型" />
+      <QueryField label="业务单号">
+        <n-input v-model:value="filters.biz_no" clearable placeholder="任务单号，检索该单全链路调用" @keyup.enter="search" />
       </QueryField>
-      <QueryField label="操作结果">
-        <n-select v-model:value="filters.result_status" :options="resultOptions" clearable placeholder="全部结果" />
+      <QueryField label="接口名称（业务类型）">
+        <n-select v-model:value="filters.biz_type" :options="bizTypeOptions" clearable placeholder="全部接口" />
       </QueryField>
-      <QueryField label="操作人 ID">
-        <n-input v-model:value="filters.operator_id" clearable placeholder="请输入操作人 ID" @keyup.enter="search" />
+      <QueryField label="结果">
+        <n-select v-model:value="filters.result" :options="resultOptions" clearable placeholder="全部结果" />
       </QueryField>
-      <QueryField label="操作时间" wide>
+      <QueryField label="调用时间" wide>
         <n-date-picker
           v-model:value="filters.range"
           type="datetimerange"
@@ -417,24 +435,7 @@ onMounted(() => {
           end-placeholder="结束时间"
         />
       </QueryField>
-      <template v-if="showAdvanced">
-        <QueryField label="来源系统">
-          <n-select v-model:value="filters.source_system" :options="systemOptions" clearable placeholder="全部来源系统" />
-        </QueryField>
-        <QueryField label="接收系统">
-          <n-select v-model:value="filters.target_system" :options="systemOptions" clearable placeholder="全部接收系统" />
-        </QueryField>
-        <QueryField label="接口名称">
-          <n-input v-model:value="filters.api_name" clearable placeholder="请输入接口名称" @keyup.enter="search" />
-        </QueryField>
-        <QueryField label="关键字">
-          <n-input v-model:value="filters.keyword" clearable placeholder="操作内容、接口或错误信息" @keyup.enter="search" />
-        </QueryField>
-      </template>
       <template #actions>
-        <n-button text type="primary" @click="showAdvanced = !showAdvanced">
-          {{ showAdvanced ? '收起 ▴' : '展开 ▾' }}
-        </n-button>
         <n-button @click="reset">重置</n-button>
         <n-button type="primary" @click="search">查询</n-button>
       </template>
@@ -447,7 +448,7 @@ onMounted(() => {
       :columns="columns"
       :remote="({ page, pageSize }) => {
         const { _t, ...query } = applied
-        return listOperationLogs({ ...query, page, size: pageSize })
+        return listSystemLogs({ ...query, page, size: pageSize })
       }"
       :query="applied"
       :scroll-x="1740"
@@ -456,76 +457,113 @@ onMounted(() => {
 
     <n-drawer v-model:show="detailOpen" :width="760" placement="right">
       <n-drawer-content :native-scrollbar="false" closable>
-        <template #header>操作日志详情</template>
+        <template #header>{{ detailDirection === 'OUTBOUND' ? '外呼记录详情' : '入站调用详情' }}</template>
         <n-spin :show="detailLoading">
-          <template v-if="detail">
-            <DetailSection title="操作信息" :column="2">
-              <n-descriptions-item label="操作内容">{{ detail.operation_desc || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="来源系统">{{ systemLabel(detail.source_system) }}</n-descriptions-item>
-              <n-descriptions-item label="接收系统">{{ systemLabel(detail.target_system) }}</n-descriptions-item>
-              <n-descriptions-item label="接口名称">{{ detail.api_name || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="操作结果">
-                <n-tag :type="detail.result_status === 'SUCCESS' ? 'success' : 'error'" size="small" :bordered="false">
-                  {{ detail.result_status === 'SUCCESS' ? '成功' : '失败' }}
+          <template v-if="detailDirection === 'OUTBOUND' && outboundDetail">
+            <DetailSection title="调用信息" :column="2">
+              <n-descriptions-item label="方向">外呼</n-descriptions-item>
+              <n-descriptions-item label="业务类型">{{ bizTypeLabel(outboundDetail.bizType) }}</n-descriptions-item>
+              <n-descriptions-item label="业务单号">{{ outboundDetail.bizNo }}</n-descriptions-item>
+              <n-descriptions-item label="来源系统">STP</n-descriptions-item>
+              <n-descriptions-item label="目标系统">{{ systemLabel(outboundDetail.targetSystem) }}</n-descriptions-item>
+              <n-descriptions-item label="请求地址">{{ outboundDetail.requestUrl || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="状态">
+                <n-tag :type="OUTBOUND_STATUS_META[outboundDetail.status].type" size="small" :bordered="false">
+                  {{ OUTBOUND_STATUS_META[outboundDetail.status].label }}
                 </n-tag>
               </n-descriptions-item>
-              <n-descriptions-item v-if="detail.retry_status" label="重试状态">
-                <n-tag :type="retryStatusMeta(detail).type" size="small" :bordered="false">
-                  {{ retryStatusMeta(detail).label }}
-                </n-tag>
+              <n-descriptions-item label="重试次数">{{ outboundDetail.retryCount }}/{{ outboundDetail.maxRetryCount }}</n-descriptions-item>
+              <n-descriptions-item label="下次重试时间">
+                {{ outboundDetail.nextRetryTime ? datetime(outboundDetail.nextRetryTime) : '-' }}
               </n-descriptions-item>
-              <n-descriptions-item label="操作人">{{ detail.operator_name || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="操作人 ID">{{ detail.operator_id || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="业务类型">{{ businessLabel(detail.business_type) }}</n-descriptions-item>
-              <n-descriptions-item label="操作类型">{{ operationLabel(detail.operation_type) }}</n-descriptions-item>
-              <n-descriptions-item label="业务单号">{{ businessNo(detail) }}</n-descriptions-item>
-              <n-descriptions-item label="操作时间">{{ datetime(detail.operator_time) }}</n-descriptions-item>
-              <n-descriptions-item label="执行耗时">{{ detail.duration ?? '-' }} ms</n-descriptions-item>
-              <n-descriptions-item label="请求方式">{{ detail.request_method || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="请求接口" :span="2">{{ detail.request_url || '-' }}</n-descriptions-item>
-              <n-descriptions-item v-if="detail.retry_of" label="原失败日志">#{{ detail.retry_of }}</n-descriptions-item>
-              <n-descriptions-item v-if="detail.retry_count" label="重试次数">{{ detail.retry_count }} 次</n-descriptions-item>
-              <n-descriptions-item v-if="detail.last_retry_time" label="最近重试">
-                {{ datetime(detail.last_retry_time) }}<template v-if="detail.last_retry_log_id">（日志 #{{ detail.last_retry_log_id }}）</template>
+              <n-descriptions-item label="创建人">{{ outboundDetail.createName || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="创建时间">{{ datetime(outboundDetail.createAt) }}</n-descriptions-item>
+              <n-descriptions-item label="最近更新人">{{ outboundDetail.updateName || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="最近更新时间">{{ datetime(outboundDetail.updateAt) }}</n-descriptions-item>
+              <n-descriptions-item v-if="outboundDetail.lastError" label="最近错误" :span="2">
+                <span class="error-text">{{ outboundDetail.lastError }}</span>
               </n-descriptions-item>
               <n-descriptions-item
-                v-if="detail.retry_disabled_reason && detail.result_status === 'FAIL' && !detail.can_retry"
+                v-if="outboundDetail.retryDisabledReason && outboundDetail.status !== 'SUCCESS'"
                 label="重试说明"
                 :span="2"
               >
-                {{ detail.retry_disabled_reason }}
+                {{ outboundDetail.retryDisabledReason }}
               </n-descriptions-item>
-              <n-descriptions-item v-if="detail.error_message" label="失败原因" :span="2">
-                <span class="error-text">{{ detail.error_message }}</span>
-              </n-descriptions-item>
-              <n-descriptions-item v-if="detail.remark" label="结果说明" :span="2">{{ detail.remark }}</n-descriptions-item>
             </DetailSection>
 
-            <section v-if="detail.request_params" class="payload-section">
-              <h3>入参</h3>
-              <pre>{{ prettyJson(detail.request_params) }}</pre>
+            <section v-if="outboundDetail.requestBody" class="payload-section">
+              <h3>请求报文</h3>
+              <pre>{{ prettyJson(outboundDetail.requestBody) }}</pre>
             </section>
-            <section v-if="detail.before_data" class="payload-section">
-              <h3>操作前数据</h3>
-              <pre>{{ prettyJson(detail.before_data) }}</pre>
+            <section v-if="outboundDetail.responseBody" class="payload-section">
+              <h3>响应报文</h3>
+              <pre>{{ prettyJson(outboundDetail.responseBody) }}</pre>
             </section>
-            <section v-if="detail.after_data" class="payload-section">
-              <h3>出参</h3>
-              <pre>{{ prettyJson(detail.after_data) }}</pre>
+          </template>
+
+          <template v-else-if="detailDirection === 'INBOUND' && inboundDetail">
+            <DetailSection title="调用信息" :column="2">
+              <n-descriptions-item label="方向">入站</n-descriptions-item>
+              <n-descriptions-item label="来源系统">{{ inboundDetail.sourceSystemLabel }}</n-descriptions-item>
+              <n-descriptions-item label="目标系统">STP</n-descriptions-item>
+              <n-descriptions-item label="接口">{{ inboundDetail.apiName || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="接口路径">{{ inboundDetail.apiPath }}</n-descriptions-item>
+              <n-descriptions-item label="业务类型">{{ inboundDetail.bizTypeLabel || bizTypeLabel(inboundDetail.bizType) }}</n-descriptions-item>
+              <n-descriptions-item label="业务单号">{{ inboundDetail.bizNo || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="结果">
+                <n-tag :type="INBOUND_RESULT_META[inboundDetail.resultStatus].type" size="small" :bordered="false">
+                  {{ INBOUND_RESULT_META[inboundDetail.resultStatus].label }}
+                </n-tag>
+              </n-descriptions-item>
+              <n-descriptions-item label="耗时">{{ inboundDetail.duration != null ? `${inboundDetail.duration} ms` : '-' }}</n-descriptions-item>
+              <n-descriptions-item label="来源IP">{{ inboundDetail.sourceIp || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="调用时间">{{ datetime(inboundDetail.createAt) }}</n-descriptions-item>
+              <n-descriptions-item
+                v-if="inboundDetail.errorMessage"
+                label="失败原因"
+                :span="2"
+              >
+                <span class="error-text">{{ inboundDetail.errorMessage }}</span>
+              </n-descriptions-item>
+            </DetailSection>
+
+            <section v-if="inboundDetail.requestBody" class="payload-section">
+              <h3>请求报文</h3>
+              <pre>{{ prettyJson(inboundDetail.requestBody) }}</pre>
+            </section>
+            <section v-if="inboundDetail.responseBody" class="payload-section">
+              <h3>响应报文</h3>
+              <pre>{{ prettyJson(inboundDetail.responseBody) }}</pre>
             </section>
           </template>
         </n-spin>
         <template #footer>
           <n-space justify="end">
-            <n-button v-if="canRetry" type="primary" :loading="retrying" @click="confirmRetry">
-              重新发起
-            </n-button>
+            <n-tooltip
+              v-if="detailDirection === 'OUTBOUND' && outboundDetail"
+              :disabled="!outboundDetail.retryDisabledReason"
+              placement="top"
+            >
+              <template #trigger>
+                <span>
+                  <n-button
+                    type="primary"
+                    :disabled="!outboundDetail.canRetry"
+                    :loading="retrying"
+                    @click="confirmRetry({ id: outboundDetail.id, direction: 'OUTBOUND', bizType: outboundDetail.bizType, bizNo: outboundDetail.bizNo, resultStatus: outboundDetail.status, retryCount: outboundDetail.retryCount, maxRetryCount: outboundDetail.maxRetryCount, canRetry: outboundDetail.canRetry } as SystemLogEntry)"
+                  >
+                    立即重试
+                  </n-button>
+                </span>
+              </template>
+              {{ outboundDetail.retryDisabledReason }}
+            </n-tooltip>
             <n-button @click="detailOpen = false">关闭</n-button>
           </n-space>
         </template>
       </n-drawer-content>
     </n-drawer>
-
   </div>
 </template>
 
@@ -543,18 +581,14 @@ onMounted(() => {
   font-size: clamp(13px, calc(11px + 0.35cqw), 15px);
 }
 
-.log-notice {
+.page-notice {
   margin-bottom: 16px;
 }
 
-.operator-cell {
-  display: flex;
-  flex-direction: column;
-  line-height: 20px;
-}
-
-.operator-cell small {
-  color: #999999;
+.logs-page :deep(.col-help) {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
 }
 
 .error-text {

@@ -16,18 +16,19 @@ const carrierRoutes = require('./routes/carriers');
 const driverRoutes = require('./routes/drivers');
 const factoryRoutes = require('./routes/factories');
 const pickupPointRoutes = require('./routes/pickupPoints');
-const { operationLogMiddleware } = require('./services/operationLogger');
 const shippingTaskRoutes = require('./routes/shippingTasks');
 const trackingRoutes = require('./routes/tracking');
 const freightBillRoutes = require('./routes/freightBills');
 const esignRoutes = require('./routes/esigns');
 const externalRoutes = require('./routes/external');
+const { inboundLogMiddleware } = require('./services/inboundLogger');
 const portalAuthRoutes = require('./routes/portalAuth');
 const accountRoutes = require('./routes/accounts');
 const roleRoutes = require('./routes/roles');
-const operationLogRoutes = require('./routes/operationLogs');
+const outboundRecordRoutes = require('./routes/outboundRecords');
 const { ensureAccess } = require('./services/access');
 const { startTrackingSync } = require('./services/trackingSync');
+const { startOutboundRetryJob } = require('./services/outboundRetryJob');
 const portalCarrierRoutes = require('./routes/portalCarrier');
 const portalDriverRoutes = require('./routes/portalDriver');
 const portalCommonRoutes = require('./routes/portalCommon');
@@ -39,7 +40,6 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(cors());
 // 门户图片以 base64 上传，放宽请求体上限（单张 ≤8MB）
 app.use(express.json({ limit: '25mb' }));
-app.use(operationLogMiddleware);
 
 // 提车照片等静态资源（演示环境；生产由 OSS 承载）
 app.use('/static', express.static(path.join(__dirname, '../public')));
@@ -80,11 +80,11 @@ const ALL_ENUMS = {
       { value: 1, label: '已对账' },
     ],
     esignStatus: [
-      { value: 'WAIT_SIGN', label: '签署中' },
-      { value: 'SIGNED', label: '已完成' },
-      { value: 'REVOKED', label: '已撤销' },
-      { value: 'EXPIRED', label: '已过期' },
-      { value: 'REJECTED', label: '已拒签' },
+      { value: '深向-物流:待物流签署', label: '深向-物流:待物流签署' },
+      { value: '深向-物流:已完成签署', label: '深向-物流:已完成签署' },
+      { value: '深向-物流-客户:待客户签署', label: '深向-物流-客户:待客户签署' },
+      { value: '深向-物流-客户:待物流签署', label: '深向-物流-客户:待物流签署' },
+      { value: '已完成签署', label: '已完成签署' },
     ],
   cancelReasons: ['承运商无法履约', '调度调整', '其他'],
 };
@@ -103,9 +103,11 @@ app.use('/api/shipping-tasks', shippingTaskRoutes);
 app.use('/api/tracking', trackingRoutes);
 app.use('/api/freight-bills', freightBillRoutes);
 app.use('/api/esign-records', esignRoutes);
-app.use('/api/external', externalRoutes);
+app.use('/api/external', inboundLogMiddleware, externalRoutes);
 app.use('/api/bos/file', require('./routes/files'));
-app.use('/api/operationLog', operationLogRoutes);
+app.use('/api/outboundRecords', outboundRecordRoutes);
+app.use('/api/inboundLogs', require('./routes/inboundLogs'));
+app.use('/api/systemLogs', require('./routes/systemLogs'));
 app.use('/api/app', require('./routes/cities'));
 
 // 承运商端/司机端（JWT 登录态，数据按 token 内的 carrier_id / driver_id 隔离）
@@ -129,6 +131,7 @@ ensureAccess()
       console.log(`[STP] 数据库: ${process.env.DB_HOST || '127.0.0.1'}:${process.env.DB_PORT || 3306}/${process.env.DB_NAME || 'tms_vehicle'}`);
     });
     startTrackingSync();
+    startOutboundRetryJob();
   })
   .catch((error) => {
     console.error('[STP] 角色权限初始化失败', error);

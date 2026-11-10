@@ -49,8 +49,8 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 - 取消接单（承运商 #12 POST /shipping-tasks/cancel-accept）：CARRIER_ACCEPTED→DISPATCHED，清除接单时回填的司机、承运单号、计划提车日期和预计到达时间
 - 提车（#12 POST /shipping-tasks/pickup，=司机提车发运+拍照）：CARRIER_ACCEPTED→PICKED，回填 ship_time（实际提车日期=发运时间，允许早于计划提车日期，不得晚于当前日期）；照片 URL 结构化写 status_log.photos；提车后待仓库出库
 - 出库（WMS #8）：PICKED→OUTBOUND→IN_TRANSIT，回填 outbound_date（出库时间不得早于发运时间，不得晚于当前时间）；OUTBOUND 为出库瞬时留痕节点，任务当前状态直接置 IN_TRANSIT（PRD：在途=确认发车后、未到达前）
-- 到达（#12 POST /shipping-tasks/arrive）：→ARRIVED，回填 arrive_time；可选 actualFreight/mileage/arriveTime 回填实际运费、里程、到达时间；mileage 覆盖 CRM 下发里程，未传沿用任务主表里程；一车一单，vehicles 兼容传入但仅允许 1 台且 VIN/金额须与任务一致；缺省按计划运费/当前时间/任务里程生成待对账运费单；到达时间须晚于提车发运/出库时间且不得晚于当前时间
-- 完结（#12 POST /shipping-tasks/finish）：ARRIVED→FINISHED，回填 finish_time，同步运费单 finish_time；当前时间须晚于到达时间
+- 到达（#12 POST /shipping-tasks/arrive）：→ARRIVED，回填 arrive_time；可选 actualFreight/mileage/arriveTime 回填实际运费、里程、到达时间；到达照片 photos（http(s) URL 数组）结构化写 status_log.photos，重复回传同样同步照片；mileage 覆盖 CRM 下发里程，未传沿用任务主表里程；一车一单，vehicles 兼容传入但仅允许 1 台且 VIN/金额须与任务一致；缺省按计划运费/当前时间/任务里程生成待对账运费单；到达时间须晚于提车发运/出库时间且不得晚于当前时间
+- 完结（#12 POST /shipping-tasks/finish）：ARRIVED→FINISHED，回填 finish_time，同步运费单 finish_time；交接照片 photos（http(s) URL 数组）结构化写 status_log.photos，重复回传同样同步照片；当前时间须晚于到达时间
 
 **时间校验**：各节点时间只能顺着流程往后，且不得回传未来时间（违反返回 A0001/A0002）。
 
@@ -61,7 +61,7 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 - DISPATCHED：不可，提示"请先在 STP 取消派单"
 - CARRIER_ACCEPTED：不可，提示"需联系承运商取消接单"
 - OUTBOUND 及之后：不可，"车辆已出库发运，不可取消"
-- 取消时：任务置 CANCELLED（cancel_reason/cancel_time），关联待签署电子签置 CANCELLED
+- 取消时：任务置 CANCELLED（cancel_reason/cancel_time），关联活跃（未完成签署、未更换）电子签明细置已取消
 
 **取消派单（STP 内部）**：仅 DISPATCHED（司机未接单）→ WAIT_DISPATCH；原因枚举：承运商无法履约/调度调整/其他 + 补充说明（非必填）；清空 carrier_id/driver_id。此时尚未接单，不清除 CRM 已下发的计划提车日期。承运商取消接单走 #12 cancel-accept，会清除接单回填信息。
 
@@ -96,14 +96,14 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 | transport_track | task_id, task_no, transport_no(狮桥 SQ+日期+任务补零), longitude, latitude, location_desc, speed, report_time | |
 | freight_bill | freight_no(uk), task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, plan_freight, actual_freight, finish_time, reconcile_status tinyint 0 待对账/1 已对账, reconcile_time, reconciler | 到达时生成；mileage 继承任务主表（回传值优先） |
 | freight_adjust_log | freight_bill_id, freight_no, before_freight, after_freight, adjust_reason, operator | 每次修改一条 |
-| esign_record | esign_id(uk), task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party, initiate_time, sign_status **WAIT_SIGN/SIGNED/CANCELLED**, sign_time, receipt_time | 按 VIN+orderNo（优先）或 VIN+applyNo 匹配任务 |
+| esign_record | esign_id+vin(uk), task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party, initiate_time, sign_status **全量透传 CRM 原文**（未签署 / 深向-客户-待客户签署 / 深向-物流-待物流签署 / 深向-物流-完成签署 / 深向-物流-客户-待客户签署 / 深向-物流-客户-待物流签署 / 已完成签署）＋STP 叠加态（已更换 / 已取消）, sign_time, receipt_time | **以 VIN 为主键挂电子签号**：一个电子签+一个 VIN 为一行明细（一签多 VIN 拆行），每台车至多一条活跃（当前）电子签；**存在时机（CRM 侧按运输节点同步）**：物流交接单于承运商提车（任务在途）后同步、客户交接单于司机到达后同步，运输前不同步；按 VIN+orderNo（优先）或 VIN+applyNo 匹配任务；签署状态变更与更换电子签均由 CRM 同步（更换时该 VIN 活跃旧明细置已更换；已更换/已取消明细不可被 CRM 状态透传覆盖）；回执按 esign_id 整签回写全部 VIN 行 |
 
 ## 5. 内部管理接口（/api，snake_case）
 
 ### 5.1 通用
 - `GET /api/health` → `{ok:true}`
-- `GET /api/stats` → 工作台统计：各状态任务数、今日新增、待对账笔数/金额、在途数、电子签待签署数（结构自定，前端适配）
-- `GET /api/dictionaries` 与 `GET /api/app/allEnums` → `{ taskStatus:[{value,label}], carrierStatus:[{value:1,label:'合作中'},{value:0,label:'已停用'}], driverStatus:[...], driverSource:[{value:1,label:'自建'},{value:2,label:'狮桥同步'}], reconcileStatus:[{value:0,label:'待对账'},{value:1,label:'已对账'}], esignStatus:[{value:'WAIT_SIGN',label:'待签署'},...], cancelReasons:['承运商无法履约','调度调整','其他'] }`
+- `GET /api/stats` → 工作台统计：各状态任务数、今日新增、待对账笔数/金额、在途数、电子签待签署份数（非终态：未完成签署且未更换/未取消，按 esign_id 去重，一签多 VIN 不重复计；结构自定，前端适配）
+- `GET /api/dictionaries` 与 `GET /api/app/allEnums` → `{ taskStatus:[{value,label}], carrierStatus:[{value:1,label:'合作中'},{value:0,label:'已停用'}], driverStatus:[...], driverSource:[{value:1,label:'自建'},{value:2,label:'狮桥同步'}], reconcileStatus:[{value:0,label:'待对账'},{value:1,label:'已对账'}], esignStatus:[{value:'未签署',label:'未签署'},…（CRM 原文 7 态）…,{value:'已更换',label:'已更换'},{value:'已取消',label:'已取消'}], cancelReasons:['承运商无法履约','调度调整','其他'] }`
 
 ### 5.2 承运商
 - `GET /api/carriers?carrier_name=&carrier_code=&external_carrier_id=&contact_person=&contact_phone=&status=&page=&size=` → 按字段分项模糊筛选；list 含 driver_count（关联启用司机数）。同时支持 `POST /api/carriers/queryPage`（body 可用 camelCase，`pageSize` 映射为 `size`）与 `POST /api/carriers/export`
@@ -143,14 +143,15 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 - **点位来源**：STP 定时拉取狮桥（`LQ_TRACKING_URL`，默认每 5 分钟，`LQ_TRACKING_INTERVAL_MS` 可调），按订单号→任务单号→VIN 匹配任务，同任务同上报时间幂等，仅「在途」任务落库（其余状态不记点位）；未配置 `LQ_TRACKING_URL` 则不启用，原推送接口 `/api/external/tracking/report` 仅保留兼容
 
 ### 5.6 结算管理
-- `GET /api/freight-bills?freight_no=&task_no=&order_no=&carrier_id=&reconcile_status=&start_time=&end_time=&page=&size=` → 含合计 amount。同时支持 `POST /api/freight-bills/queryPage` 与 `POST /api/freight-bills/export`
+- `GET /api/freight-bills?freight_no=&task_no=&order_no=&apply_no=&vin=&carrier_id=&reconcile_status=&start_time=&end_time=&page=&size=` → 含合计 amount。同时支持 `POST /api/freight-bills/queryPage` 与 `POST /api/freight-bills/export`（vin 按任务车辆模糊匹配）
 - `GET /api/freight-bills/:id/detail` → `{ bill, adjustLogs:[] }`（无修改则空数组）
 - `PUT /api/freight-bills/:id/freight` `{actual_freight*, reason*}` → 仅待对账可改（已对账 A0002），写调整记录
 - `POST /api/freight-bills/:id/reconcile` → 0→1，reconciler=系统管理员
 
 ### 5.7 电子签台账
 - `GET /api/esign-records?esign_id=&task_no=&order_no=&vin=&apply_no=&sign_status=&page=&size=`
-  同时支持 `POST /api/esign-records/queryPage` 与 `POST /api/esign-records/export`。sign_status 也可传 1/2/3（待签署/已签署/已取消）
+  同时支持 `POST /api/esign-records/queryPage` 与 `POST /api/esign-records/export`。sign_status 全量透传 CRM 原文等值匹配，也可传数字码 1/2/3（1 深向-物流-待物流签署 / 2 已完成签署 / 3 已取消）
+- 行粒度：**以 VIN 为主键挂电子签号**，一个电子签+一个 VIN 为一行明细；同一电子签覆盖多个 VIN 时按 VIN 拆为多行，每台车至多一条活跃（当前）电子签；签署状态为 CRM 原文透传（一签多 VIN 时整签活跃明细状态一致），签署时间/回执时间整签一致；**存在时机**：物流交接单仅出现于在途及以后（在途/已到达/已完结/取消前已在途）的任务，客户交接单仅出现于司机到达及以后（已到达/已完结/取消前已到达）的任务；列表按 VIN 分组、同 VIN 最新电子签在前，**VIN 为台账首列**（列表与导出一致，电子签 ID 次之）；电子签 ID 优先展示 CRM 同步的真实签号，缺失时回退原型编号
 
 ### 5.8 管理查询兼容与公共支撑接口
 - 承运商、司机、发运任务、运费单、电子签台账保留原 GET 列表，同时支持 `POST {资源路径}/queryPage`，请求体使用 camelCase，`pageSize` 自动映射为 `size`
@@ -169,19 +170,19 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 | # | 方法 路径 | 调用方 | 请求（关键字段） | 响应 data |
 | --- | --- | --- | --- | --- |
 | 1 | POST /shipping-tasks/receive | CRM | applyNo*, customerName*, vehicles*:[{vin*, orderNo*, reportNo, planFreight, mileage?, shipLocation*（或顶层统一提供）, vehicleModel, engineConfig, cabinType}]（**一申请多订单，每个订单一台车并生成独立任务，单次 ≤200**）, region, salesPerson, salesPhone, deliveryArea, deliveryAddress*, receiverName, receiverPhone, factory*, storageLocation*, shipMethod, pickupArea（提车地区，格式：省|市|区）, pickupAddress（提车详细地址）, pickupContact（提车联系人）, pickupPhone（提车联系电话）, customerExpectedPickupTime?（CRM 客户预计提车时间，兼容旧字段 planPickupDate）, startLongitude/startLatitude/endLongitude/endLatitude?, mileage?, operator?, remark | `{applyNo, total, mileage, tasks:[{orderNo, taskNo, vin, status, created}]}`；orderNo 全局幂等，同一申请重复下发返回原任务（created=false），订单已属于其他申请 → C0001 |
-| 2 | POST /esign/sync | CRM | esignId*, vin*, orderNo*（VIN+订单号定位任务，推荐）或 applyNo（VIN+申请号，须唯一对应单任务；vin 查车辆明细）, signType='物流电子签', triggerNode, signParty | `{}`；esignId 重复 → C0001 |
+| 2 | POST /esign/sync | CRM | esignId*, vin*（单 VIN 兼容）或 vinList*:[vin]（**一签多 VIN，每个 VIN 拆一行明细**，与 vin 二选一）, orderNo*（VIN+订单号定位任务，推荐）或 applyNo（VIN+申请号，须唯一对应单任务；vin 查车辆明细）, signType='物流电子签', triggerNode, signParty, signStatus（初始签署状态，CRM 原文，缺省「未签署」） | `{esignId, total, signStatus, created, replaced, reactivated, skipped}`；**同步时机（CRM 侧职责）**：物流交接单于承运商提车（任务在途）后同步，客户交接单于司机到达后同步，运输前不同步；**以 VIN 为主键挂电子签号，更换电子签由 CRM 同步**：VIN 已有活跃（未更换、未取消）的其他电子签时旧明细置为已更换、新电子签成为该 VIN 当前电子签；按 (esignId, VIN) 幂等：已存在且活跃的明细跳过、曾被更换的明细重新启用（状态按本次推送重置）；任一 VIN 未匹配到任务 → D0002 整体失败不落库 |
 | 3 | GET /shipping-tasks/cancel-check?orderNo= | CRM | -（定位优先 orderNo，兼容 applyNo/taskNo） | `{taskNo, status, cancellable, message}` |
-| 4 | POST /esign/receipt-sync | 狮桥 | esignId*, receiptTime?, operator? | `{esignId, signStatus, receiptTime, idempotent}`（回执确认并写入 receipt_time，重复回执幂等） |
-| 5 | POST /shipping-tasks/cancel | CRM | orderNo*（推荐）/ applyNo / taskNo, cancelReason*, operator?（CRM 操作人账号，写状态日志展示） | 按取消规则校验；关联待签署电子签置 CANCELLED |
+| 4 | POST /esign/receipt-sync | 狮桥 | esignId*, receiptTime?, operator? | `{esignId, signStatus, receiptTime, idempotent}`（回执确认并写入 receipt_time，一签多 VIN 时整签全部明细行回写；重复回执幂等；signStatus 为整签汇总口径：全部已完成签署→已完成签署、全部已更换→已更换、全部已取消→已取消、否则取第一个活跃明细的当前状态） |
+| 5 | POST /shipping-tasks/cancel | CRM | orderNo*（推荐）/ applyNo / taskNo, cancelReason*, operator?（CRM 操作人账号，写状态日志展示） | 按取消规则校验；关联活跃（未完成签署、未更换）电子签明细置已取消 |
 | 6 | POST /wms/outbound-status | WMS | orderNo/taskNo（兼容 applyNo）, outboundTime? | PICKED→OUTBOUND→IN_TRANSIT（司机提车在前、仓库出库在后，出库完成即进在途），回填 outbound_date（不得早于发运时间）；未提车返回 D0001；重复回传仅补记日志（幂等） |
 | 7 | POST /drivers/sync | 狮桥 | 单条：司机对象；批量：司机对象数组或 `{drivers:[...]}`（≤200 条）。字段 `externalDriverId?`（第三方司机ID，推荐；传入时优先按其 UPSERT）, driverName*, phone*, idCard*, licenseNo, licenseType, licenseValidFrom, licenseValidTo, carrierId? / carrierIds? / externalCarrierId?；**兼容 snake_case 写法**（`name`/`driver_name`、`id_card`、`external_driver_id`、`carrier_id`、`carrier_ids` 等，camelCase 优先） | **按承运商逐份建档**：carrierIds 有 N 家就维护 N 份独立档案（匹配顺序 external_driver_id → 承运商内 external_driver_id → 承运商内 id_card）；未传承运商时沿用已有档案归属，仍无法确定则报错；source=2；自动保证司机登录账号存在（sys_account，account_type=DRIVER，按承运商隔离，不设密码、仅支持手机号验证码登录）；批量逐条独立事务，返回 `{total,success,created,updated,failed,results[]}` |
 | 8 | POST /tracking/report（**已停用，兼容保留**） | 狮桥 | orderNo/taskNo（兼容 applyNo）, longitude*（-180~180）, latitude*（-90~90）, locationDesc?, speed?, reportTime?（缺省当前时间，不得晚于当前时间、不得早于上次上报） | 原推送模式：写 transport_track（transport_no=`SQ+yyyyMMdd+任务id补零4位`），**不改任务状态**；点位取数已改为 STP 定时拉取，本接口后续停用 |
 | 9 | POST /shipping-tasks/accept | 承运商通用（狮桥/任意三方物流） | orderNo/taskNo（兼容 applyNo）；carrierId / externalCarrierId / carrierCode / carrierName；driverId / externalDriverId / phone；planPickupDate（任务尚无计划提车日期时必填）, transportNo, estimatedArriveTime；新司机可传 driverName+phone+idCard+驾驶证有效期，按任务承运商自动建档并生成登录账号 | DISPATCHED→CARRIER_ACCEPTED，回填司机、承运单号、计划提车日期和预计到达时间；司机须启用且属于任务承运商；重复接单幂等补记 |
 | 9b | POST /shipping-tasks/cancel-accept | 承运商通用 | orderNo/taskNo（兼容 applyNo）, cancelReason? | 仅 CARRIER_ACCEPTED→DISPATCHED；清除司机、承运单号、计划提车日期和预计到达时间；已是 DISPATCHED 时幂等返回 |
 | 10 | POST /shipping-tasks/pickup | 承运商通用 | orderNo/taskNo（兼容 applyNo）, carrierName?, actualPickupDate?（实际提车时间=发运时间，YYYY-MM-DD HH:mm:ss，兼容仅日期；允许早于计划提车日期，不得晚于当前时间）, photos?:[](提车照片) | 仅 CARRIER_ACCEPTED→PICKED，回填 ship_time，待仓库出库；重复回传仅补记日志 |
-| 11 | POST /shipping-tasks/arrive | 承运商通用 | orderNo/taskNo（兼容 applyNo）, carrierName?, actualFreight?/mileage?/arriveTime?, vehicles?:[{vin*, actualFreight*}]（兼容，仅 1 台） | IN_TRANSIT→ARRIVED，回填 arrive_time 与实际运费/里程并生成待对账运费单（里程优先取回传值，否则继承 CRM 下发里程）；到达时间须晚于提车/出库时间且不得晚于当前时间；一车一单，VIN/金额须与任务一致 |
-| 12 | POST /shipping-tasks/finish | 承运商通用 | orderNo/taskNo（兼容 applyNo）, carrierName? | ARRIVED→FINISHED，回填 finish_time 并同步运费单；当前时间须晚于到达时间 |
-| 13 | POST /esign/sign-status | 狮桥 | esignId*, signStatus:`SIGNED|CANCELLED` | WAIT_SIGN→SIGNED(回填 sign_time)/CANCELLED |
+| 11 | POST /shipping-tasks/arrive | 承运商通用 | orderNo/taskNo（兼容 applyNo）, carrierName?, actualFreight?/mileage?/arriveTime?, photos?:[](到达照片，http(s) URL), vehicles?:[{vin*, actualFreight*}]（兼容，仅 1 台） | IN_TRANSIT→ARRIVED，回填 arrive_time 与实际运费/里程并生成待对账运费单（里程优先取回传值，否则继承 CRM 下发里程）；到达照片结构化写 status_log.photos；到达时间须晚于提车/出库时间且不得晚于当前时间；一车一单，VIN/金额须与任务一致 |
+| 12 | POST /shipping-tasks/finish | 承运商通用 | orderNo/taskNo（兼容 applyNo）, carrierName?, photos?:[](交接照片，http(s) URL) | ARRIVED→FINISHED，回填 finish_time 并同步运费单；交接照片结构化写 status_log.photos；当前时间须晚于到达时间 |
+| 13 | POST /esign/sign-status | CRM | esignId*, signStatus*（CRM 原文状态：未签署 / 深向-客户-待客户签署 / 深向-物流-待物流签署 / 深向-物流-完成签署 / 深向-物流-客户-待客户签署 / 深向-物流-客户-待物流签署 / 已完成签署） | **签署状态变更由 CRM 同步，全量透传原文**：仅「已完成签署」回填 sign_time，其余状态清空；一签多 VIN 时仅推进活跃明细行（已更换/已取消明细保持不变，STP 叠加态不可被 CRM 透传覆盖）；整签无活跃明细 → D0001；全量已是目标状态幂等成功 |
 
 **点位拉取（替代原上报）**：STP 服务启动后按固定周期请求狮桥点位接口（`LQ_TRACKING_URL`；`LQ_TRACKING_INTERVAL_MS` 默认 300000），按订单号→任务单号→VIN 匹配任务，去重后写入 `transport_track` 供运输监控地图与轨迹使用；仅「在途」任务落库。联调可用 `POST /api/tracking/pull?from=&to=` 手动触发一次；未配置 `LQ_TRACKING_URL` 则定时任务不启用。
 

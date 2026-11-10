@@ -13,6 +13,7 @@ const { loadAccess, applyTaskScope } = require('../services/access');
 const { assignDriver, withStatusLogNames } = require('../services/taskFlow');
 const { ensureDriverAccount, assertAccountReady } = require('../services/driverAccount');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
+const { groupEsignRowsByVin } = require('../services/esignVin');
 
 const router = Router();
 router.use(requireAuth(['CARRIER', 'ADMIN']));
@@ -140,25 +141,83 @@ router.get('/esigns', wrap(async (req, res) => {
   like('t.order_no LIKE ?', req.query.order_no);
   like('e.vin LIKE ?', req.query.vin);
   const signStatus = String(req.query.sign_status ?? '').trim();
-  if (signStatus === 'REVOKED') where.push("e.sign_status IN ('REVOKED','CANCELLED')");
-  else if (signStatus) {
+  if (signStatus) {
     where.push('e.sign_status = ?');
     params.push(signStatus);
   }
+  where.push(`e.sign_status NOT LIKE '深向-客户:%'`);
+  where.push(`e.sign_status NOT LIKE '深向-客户-%'`);
+  where.push(`(
+    e.sign_status = '已废弃'
+    OR (e.sign_status IN ('深向-物流:待物流签署','深向-物流:已完成签署')
+      AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
+    OR (e.sign_status IN ('深向-物流-客户:待客户签署','深向-物流-客户:待物流签署')
+      AND t.status IN ('ARRIVED','FINISHED'))
+    OR (e.sign_status = '已完成签署' AND e.party_customer IS NULL
+      AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
+    OR (e.sign_status = '已完成签署' AND e.party_customer IS NOT NULL
+      AND t.status IN ('ARRIVED','FINISHED'))
+  )`);
   const whereSql = `WHERE ${where.join(' AND ')}`;
   const fromSql = `FROM esign_record e JOIN shipping_task t ON t.id = e.task_id`;
-  const totalRows = await query(`SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, params);
-  const list = await query(
-    `SELECT e.id, e.esign_id, e.task_id, e.task_no, e.vin, e.apply_no, e.sign_party, e.sign_status,
-            e.initiate_time, e.sign_time, e.party_consignor, e.party_carrier, e.party_customer,
-            t.order_no, t.customer_name, t.status AS task_status
-     ${fromSql}
-     ${whereSql}
-     ORDER BY e.task_no, FIELD(e.sign_party, '深向、狮桥', '狮桥、客户'), e.id DESC
-     LIMIT ? OFFSET ?`,
+  const selectSql = `SELECT e.id, e.esign_id, e.task_id, e.task_no, e.vin, e.apply_no, e.sign_party, e.sign_status,
+            e.sign_type, e.initiate_time, e.sign_time, e.logistics_sign_time, e.customer_sign_time,
+            e.party_consignor, e.party_carrier, e.party_customer,
+            t.order_no, t.customer_name, t.status AS task_status`;
+  const ungrouped = req.query.ungrouped === '1' || req.query.ungrouped === 1 || req.query.ungrouped === 'true';
+  if (ungrouped) {
+    const totalRows = await query(`SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, params);
+    const list = await query(
+      `${selectSql}
+       ${fromSql}
+       ${whereSql}
+       ORDER BY e.vin, e.id ASC
+       LIMIT ? OFFSET ?`,
+      [...params, size, offset]
+    );
+    ok(res, pageData(list, Number(totalRows[0].n), page, size));
+    return;
+  }
+  const totalRows = await query(
+    `SELECT COUNT(*) AS n FROM (SELECT e.vin ${fromSql} ${whereSql} GROUP BY e.vin) grouped`,
+    params
+  );
+  const vinRows = await query(
+    `SELECT e.vin ${fromSql} ${whereSql} GROUP BY e.vin ORDER BY e.vin ASC LIMIT ? OFFSET ?`,
     [...params, size, offset]
   );
-  ok(res, pageData(list, Number(totalRows[0].n), page, size));
+  const vins = vinRows.map((row) => row.vin);
+  if (!vins.length) {
+    ok(res, pageData([], Number(totalRows[0].n), page, size));
+    return;
+  }
+  const visWhere = ['e.deleted = 0', 't.deleted = 0', filter.sql];
+  visWhere.push(`e.sign_status NOT LIKE '深向-客户:%'`);
+  visWhere.push(`e.sign_status NOT LIKE '深向-客户-%'`);
+  visWhere.push(`(
+    e.sign_status = '已废弃'
+    OR (e.sign_status IN ('深向-物流:待物流签署','深向-物流:已完成签署')
+      AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
+    OR (e.sign_status IN ('深向-物流-客户:待客户签署','深向-物流-客户:待物流签署')
+      AND t.status IN ('ARRIVED','FINISHED'))
+    OR (e.sign_status = '已完成签署' AND e.party_customer IS NULL
+      AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
+    OR (e.sign_status = '已完成签署' AND e.party_customer IS NOT NULL
+      AND t.status IN ('ARRIVED','FINISHED'))
+  )`);
+  const placeholders = vins.map(() => '?').join(',');
+  const records = await query(
+    `${selectSql}
+     ${fromSql}
+     WHERE ${visWhere.join(' AND ')}
+       AND e.vin IN (${placeholders})
+     ORDER BY e.vin, e.id ASC`,
+    [...filter.params, ...vins]
+  );
+  const byVin = groupEsignRowsByVin(records);
+  const order = new Map(vins.map((vin, index) => [vin, index]));
+  byVin.sort((a, b) => (order.get(a.vin) ?? 0) - (order.get(b.vin) ?? 0));
+  ok(res, pageData(byVin, Number(totalRows[0].n), page, size));
 }));
 
 /** 各状态数量（工作台） */

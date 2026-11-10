@@ -102,10 +102,10 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '角色管理', group: '系统管理' },
       },
       {
-        path: 'operation-logs',
-        name: 'operation-logs',
+        path: 'outbound-records',
+        name: 'outbound-records',
         component: () => import('@/views/system/logs/index.vue'),
-        meta: { title: '操作日志', group: '系统管理' },
+        meta: { title: '系统日志', group: '系统管理' },
       },
     ],
   },

@@ -328,12 +328,16 @@ export interface CarrierEsignRow {
   sign_status: string
   initiate_time?: string | null
   sign_time?: string | null
+  logistics_sign_time?: string | null
+  customer_sign_time?: string | null
   order_no?: string | null
   customer_name?: string | null
   party_consignor?: string | null
   party_carrier?: string | null
   party_customer?: string | null
   task_status?: string | null
+  logistics_sign_status?: string | null
+  customer_sign_status?: string | null
 }
 
 export function fetchCarrierEsigns(params: {
@@ -343,6 +347,7 @@ export function fetchCarrierEsigns(params: {
   order_no?: string
   vin?: string
   sign_status?: string
+  ungrouped?: 1 | 0 | boolean
 }): Promise<PageData<CarrierEsignRow>> {
   return get('/portal/carrier/esigns', params)
 }

@@ -77,8 +77,15 @@ export type DriverSource = 1 | 2
 /** 运费对账状态（tinyint：0 待对账 / 1 已对账） */
 export type ReconcileStatus = 0 | 1
 
-/** 电子签流程状态：签署中 / 已完成 / 已撤销 / 已过期 / 已拒签。CANCELLED 是旧的已取消，台账按已撤销展示。 */
-export type EsignStatus = 'WAIT_SIGN' | 'SIGNED' | 'REVOKED' | 'EXPIRED' | 'REJECTED' | 'CANCELLED'
+/** 电子签签署状态。没有深向-客户档。 */
+export type EsignStatus =
+  | '未签署'
+  | '深向-物流:待物流签署'
+  | '深向-物流:已完成签署'
+  | '深向-物流-客户:待客户签署'
+  | '深向-物流-客户:待物流签署'
+  | '已完成签署'
+  | '已废弃'
 
 /** 任务当前允许的操作（后端按状态计算，契约 3.1） */
 export type TaskAllowedAction = 'DISPATCH' | 'BATCH_DISPATCH' | 'CANCEL_DISPATCH' | 'REASSIGN'
@@ -202,75 +209,101 @@ export interface CarrierQuery extends PageQuery {
 }
 
 // ---------------------------------------------------------------------------
-// 操作日志（/api/operationLog）
+// 系统日志（/api/outboundRecords，内容口径为外呼调用记录，对齐正式环境 outbound_retry_record 表）
 // ---------------------------------------------------------------------------
 
-export interface OperationLog {
+export interface OutboundRetryRecord {
   id: number
-  trace_id?: string | null
-  operation_type?: string | null
-  business_type?: string | null
-  business_id?: string | null
-  business_no?: string | null
-  operation_desc?: string | null
-  source_system?: string | null
-  target_system?: string | null
-  api_name?: string | null
-  operator_id?: number | null
-  operator_name?: string | null
-  operator_ip?: string | null
-  operator_time: string
-  before_data?: string | null
-  after_data?: string | null
-  changed_fields?: string | null
-  request_url?: string | null
-  request_method?: string | null
-  request_params?: string | null
-  result_status?: string | null
-  error_message?: string | null
-  duration?: number | null
-  extra?: string | null
-  remark?: string | null
-  retry_of?: number | null
-  retry_outcome?: 'PROCESSED' | 'EXISTING' | 'FAILED' | null
-  retry_status?: 'NOT_RETRIED' | 'RETRYING' | 'RETRY_FAILED' | 'RETRY_SUCCESS' | 'RETRY_EXISTING' | 'RETRY_ATTEMPT' | null
-  retry_count?: number
-  last_retry_time?: string | null
-  last_retry_log_id?: number | null
-  can_retry?: boolean
-  retry_disabled_reason?: string | null
+  bizType: string
+  bizNo: string
+  targetSystem: string
+  requestUrl?: string | null
+  requestBody?: string | null
+  responseBody?: string | null
+  retryCount: number
+  maxRetryCount: number
+  nextRetryTime?: string | null
+  status: 'WAIT' | 'SUCCESS' | 'FAIL'
+  lastError?: string | null
+  createId?: number | null
+  createName?: string | null
+  createAt: string
+  updateId?: number | null
+  updateName?: string | null
+  updateAt: string
+  carrierId?: number | null
+  canRetry?: boolean
+  retryDisabledReason?: string | null
+  superseded?: boolean
 }
 
-export interface OperationRetryResult {
-  result_status: 'SUCCESS' | 'FAIL'
-  retry_outcome: 'PROCESSED' | 'EXISTING' | 'FAILED'
+export interface OutboundRetryResult {
+  result_status: 'SUCCESS' | 'FAIL' | 'WAIT'
+  retry_count: number
   message: string
-  trace_id: string
 }
 
-export interface OperationLogQuery extends PageQuery {
-  trace_id?: string
-  operation_type?: string | null
-  source_system?: string | null
-  target_system?: string | null
-  api_name?: string
-  business_type?: string | null
-  business_id?: string
-  business_id_exact?: string
-  operator_id?: string
-  operator_name?: string | null
-  start_time?: string
-  end_time?: string
-  result_status?: string | null
-  keyword?: string
-  order?: 'asc' | 'desc'
+// 系统日志 · 入站调用（/api/inboundLogs，上游系统调用 STP 接口的日志，只查不可重试）
+
+export interface InboundCallLog {
+  id: number
+  sourceSystem: string
+  sourceSystemLabel: string
+  apiPath: string
+  apiName?: string | null
+  bizType?: string | null
+  bizTypeLabel?: string | null
+  bizNo?: string | null
+  requestBody?: string | null
+  responseBody?: string | null
+  resultStatus: 'SUCCESS' | 'FAIL'
+  resultStatusLabel: string
+  errorMessage?: string | null
+  duration?: number | null
+  sourceIp?: string | null
+  createAt: string
 }
 
-export interface OperationLogOperator {
-  operator_id?: number | null
-  operator_name: string
-  operation_count: number
-  last_operation_time: string
+// 系统日志统一列表（外呼记录＋入站调用合并，一个业务单号可检索两个方向的全部接口调用）
+
+export interface SystemLogEntry {
+  id: number
+  direction: 'OUTBOUND' | 'INBOUND'
+  directionLabel: string
+  bizType: string
+  bizTypeLabel: string
+  bizNo?: string | null
+  sourceSystem: string
+  sourceSystemLabel: string
+  targetSystem: string
+  targetSystemLabel: string
+  resultStatus: string
+  resultStatusLabel: string
+  errorText?: string | null
+  createAt: string
+  retryCount?: number | null
+  maxRetryCount?: number | null
+  nextRetryTime?: string | null
+  requestUrl?: string | null
+  createName?: string | null
+  canRetry?: boolean
+  retryDisabledReason?: string | null
+  superseded?: boolean
+  apiPath?: string | null
+  apiName?: string | null
+  duration?: number | null
+  sourceIp?: string | null
+}
+
+export interface SystemLogQuery extends PageQuery {
+  direction?: string | null
+  bizNo?: string
+  bizType?: string | null
+  sourceSystem?: string | null
+  targetSystem?: string | null
+  result?: string | null
+  startTime?: string
+  endTime?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -783,7 +816,10 @@ export interface FreightBillQuery extends PageQuery {
   freight_no?: string
   task_no?: string
   order_no?: string
+  apply_no?: string
+  vin?: string
   carrier_id?: number | '' | null
+  task_status?: TaskStatus | '' | null
   reconcile_status?: ReconcileStatus | '' | null
   start_time?: string
   end_time?: string
@@ -813,10 +849,11 @@ export interface FreightAdjustPayload {
 /** 电子签记录（esign_record，按 VIN+applyNo 匹配任务） */
 export interface EsignRecord extends AuditFields {
   id?: number
-  /** 电子签 ID（唯一） */
+  /** 电子签 ID（CRM 同步，同一电子签可覆盖多个 VIN，与 VIN 联合唯一） */
   esign_id: string
   task_id?: number | null
   task_no?: string | null
+  /** VIN（业务主键，每台车至多一条待签署（当前）电子签明细） */
   vin: string
   apply_no: string
   sign_type?: string | null
@@ -834,12 +871,18 @@ export interface EsignQuery extends PageQuery {
   order_no?: string
   apply_no?: string
   sign_status?: EsignStatus | '' | null
+  /** 关联运单状态，对应 shipping_task.status */
+  task_status?: TaskStatus | '' | null
   /** 签署类型筛选：logistics 物流交接单，customer 客户交接单 */
   handover?: 'logistics' | 'customer' | '' | null
   /** 签署人列：委托方，当前展示值为深向 */
   consignor?: string
+  /** 签署人列：承运商，读电子签记录上的名称 */
+  carrier?: string
   /** 签署人列：客户。物流交接单该列为空 */
   signer_customer?: string
+  /** 1 时按电子签记录返回，不按 VIN 合并（详情用） */
+  ungrouped?: 1 | 0 | boolean
 }
 
 // ---------------------------------------------------------------------------
@@ -903,11 +946,15 @@ export interface ReceiveTaskPayload {
   remark?: string
 }
 
-/** #2 CRM 同步物流电子签发起 */
+/** #2 CRM 同步物流电子签发起（一签多 VIN：vinList 优先，兼容单值 vin，二选一） */
 export interface EsignSyncPayload {
   esignId: string
-  vin: string
+  /** 单 VIN（兼容旧调用） */
+  vin?: string
+  /** 一签多 VIN：每个 VIN 拆一行明细 */
+  vinList?: string[]
   applyNo: string
+  orderNo?: string
   signType?: string
   triggerNode?: string
   signParty?: string
@@ -980,8 +1027,9 @@ export interface ExternalArrivePayload extends ExternalTaskRef {
 /** #12 司机完结 */
 export type ExternalFinishPayload = ExternalTaskRef
 
-/** #14 狮桥电子签状态回传 */
+/** #14 CRM 电子签签署状态同步 */
 export interface EsignSignStatusPayload {
   esignId: string
-  signStatus: Exclude<EsignStatus, 'WAIT_SIGN'>
+  /** CRM 原文签署状态（未签署 / 深向-客户-待客户签署 / 深向-物流-待物流签署 / 深向-物流-完成签署 / 深向-物流-客户-待客户签署 / 深向-物流-客户-待物流签署 / 已完成签署）；仅「已完成签署」回填签署时间 */
+  signStatus: string
 }

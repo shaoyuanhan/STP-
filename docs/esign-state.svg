@@ -15,20 +15,17 @@
   <path d="M68 120H112" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#stateArrow)"/>
   <text x="90" y="106" text-anchor="middle" font-size="11.5" fill="#94A3B8">发起</text>
 
-  <!-- 待签署 -->
+  <!-- 未签署 -->
   <rect x="116" y="88" width="196" height="64" rx="32" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.5"/>
-  <text x="214" y="115" text-anchor="middle" font-size="16" font-weight="700" fill="#92400E">待签署</text>
-  <text x="214" y="135" text-anchor="middle" font-size="10.5" letter-spacing="0.5" fill="#B45309">WAIT_SIGN</text>
+  <text x="214" y="125" text-anchor="middle" font-size="16" font-weight="700" fill="#92400E">未签署</text>
 
-  <!-- 已签署 -->
+  <!-- 已完成签署 -->
   <rect x="520" y="28" width="196" height="64" rx="32" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.5"/>
-  <text x="618" y="55" text-anchor="middle" font-size="16" font-weight="700" fill="#065F46">已签署</text>
-  <text x="618" y="75" text-anchor="middle" font-size="10.5" letter-spacing="0.5" fill="#047857">SIGNED</text>
+  <text x="618" y="65" text-anchor="middle" font-size="16" font-weight="700" fill="#065F46">已完成签署</text>
 
   <!-- 已取消 -->
   <rect x="520" y="148" width="196" height="64" rx="32" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
-  <text x="618" y="175" text-anchor="middle" font-size="16" font-weight="700" fill="#334155">已取消</text>
-  <text x="618" y="195" text-anchor="middle" font-size="10.5" letter-spacing="0.5" fill="#64748B">CANCELLED</text>
+  <text x="618" y="185" text-anchor="middle" font-size="16" font-weight="700" fill="#334155">已取消</text>
 
   <!-- 流转线 -->
   <path d="M312 108C390 108 440 60 514 60" stroke="#94A3B8" stroke-width="1.8" fill="none" marker-end="url(#stateArrow)"/>

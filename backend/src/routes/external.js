@@ -3,10 +3,10 @@
  *
  * 调用方与接口清单：
  *   CRM  ① POST /shipping-tasks/receive        发运申请任务接收（orderNo 幂等，一个订单一个任务一台车；同路径另挂 /crm/*）
- *   CRM  ② POST /esign/sync                     物流电子签同步（esignId 幂等，VIN+applyNo 匹配，vin 查车辆明细表）
+ *   CRM  ② POST /esign/sync                     物流电子签同步（以 VIN 为主键挂电子签号；一签多 VIN vin/vinList；更换电子签时该 VIN 旧明细逻辑删除、台账只保留当前签；签署状态透传 CRM 原文，缺省「未签署」）
  *   CRM  ③ GET  /shipping-tasks/cancel-check    送车发运申请取消前状态查询
- *   狮桥 ④ POST /esign/receipt-sync             物流电子签签收回执确认（幂等）
- *   CRM  ⑥ POST /shipping-tasks/cancel          送车发运申请取消（按取消规则，关联待签署电子签置 CANCELLED）
+ *   狮桥 ④ POST /esign/receipt-sync             物流电子签签收回执确认（幂等，整签全部 VIN 明细回写）
+ *   CRM  ⑥ POST /shipping-tasks/cancel          送车发运申请取消（按取消规则，不改动电子签签署状态）
  *   WMS  ⑧ POST /wms/outbound-status            WMS 出库状态同步（PICKED→OUTBOUND→IN_TRANSIT，司机提车在前、仓库出库在后）
  *   狮桥 ⑩ POST /drivers/sync                   司机信息同步（支持单条/批量，承运商内按身份证号/第三方ID UPSERT，source=2）
  *   狮桥 ⑪ POST /tracking/report                在途点位上报（写 transport_track，仅记录轨迹不改状态）
@@ -15,7 +15,7 @@
  *   狮桥 ⑫ POST /shipping-tasks/pickup          司机提车（CARRIER_ACCEPTED→PICKED，含提车照片）
  *   狮桥 ⑫ POST /shipping-tasks/arrive          司机到达（IN_TRANSIT→ARRIVED，回填实际运费/里程）
  *   狮桥 ⑫ POST /shipping-tasks/finish          司机完结（ARRIVED→FINISHED）
- *   狮桥 ⑭ POST /esign/sign-status              电子签签署状态同步（WAIT_SIGN→SIGNED/CANCELLED）
+ *   CRM  ⑭ POST /esign/sign-status              电子签签署状态同步（全量透传 CRM 原文状态；一签多 VIN 推进活跃明细行，仅「已完成签署」回填 sign_time）
  *
  * 统一定位（契约第 6 节）：优先 applyNo（发运申请号，CRM 业务主键），兼容 taskNo；都无 → A0001。
  * 系统触发写入时 create_name/update_name 记来源系统：CRM 系统 / 狮桥物流 / WMS 系统。
@@ -316,53 +316,129 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
 
 
 /* ======================= ② CRM：物流电子签同步 ======================= */
-// POST /api/external/esign/sync  （esignId 幂等；VIN+applyNo 匹配任务，vin 查车辆明细表）
+// POST /api/external/esign/sync  （以 VIN 为主键挂电子签号：一签多 VIN vinList/单值 vin，(esignId,VIN) 幂等；更换电子签时该 VIN 旧明细逻辑删除；签署状态全量透传 CRM 原文）
 router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
   const b = req.body || {};
   const esignId = String(b.esignId ?? '').trim();
   if (!esignId) throw errParam('电子签 ID esignId 必填');
-  const vin = String(b.vin ?? '').trim().toUpperCase();
   const applyNo = String(b.applyNo ?? '').trim();
   const orderNo = String(b.orderNo ?? '').trim();
-  if (!vin || (!applyNo && !orderNo)) throw errParam('VIN 必填，并提供订单号 orderNo 或发运申请号 applyNo');
+  // 一签多 VIN：vinList/vins 数组优先，兼容单值 vin
+  const rawList = Array.isArray(b.vinList ?? b.vins ?? b.vin_list)
+    ? (b.vinList ?? b.vins ?? b.vin_list)
+    : [b.vinList ?? b.vins ?? b.vin_list ?? b.vin];
+  const vinList = [...new Set(rawList.map((v) => String(v ?? '').trim().toUpperCase()).filter(Boolean))];
+  if (!vinList.length) throw errParam('VIN 必填：传 vin（单个）或 vinList（一签多 VIN，每个 VIN 一行明细）');
+  if (!applyNo && !orderNo) throw errParam('须提供订单号 orderNo 或发运申请号 applyNo');
+  const ALLOWED_SIGN_STATUS = new Set([
+    '深向-物流:待物流签署',
+    '深向-物流:已完成签署',
+    '深向-物流-客户:待客户签署',
+    '深向-物流-客户:待物流签署',
+    '已完成签署',
+  ]);
+  const signParty = cutStr(String(b.signParty ?? '').trim(), 128) || null;
+  const customerHandover = String(signParty || '').includes('客户')
+    || Boolean(b.customerName || b.customer_name)
+    || String(b.signType || b.sign_type || '').includes('客户');
+  const initStatus = normalizeSignStatus(
+    cutStr(String(b.signStatus ?? b.sign_status ?? '').trim(), 64),
+    customerHandover,
+  );
+  if (initStatus.startsWith('深向-客户')) throw errParam('不支持深向-客户签署状态');
+  if (!ALLOWED_SIGN_STATUS.has(initStatus)) throw errParam(`签署状态不支持：${initStatus}`);
 
-  const dup = await query('SELECT id FROM esign_record WHERE esign_id = ? AND deleted = 0', [esignId]);
-  if (dup.length) throw errDup(`电子签 ID ${esignId} 已同步过，请勿重复推送`);
+  const stat = { created: 0, replaced: 0, reactivated: 0, skipped: 0 };
 
   await withTransaction(async (conn) => {
-    // 按 VIN + 发运申请号匹配任务：vin 查 shipping_task_vehicle 明细表（既有需求 8）
-    const [vrows] = await conn.query(
-      `SELECT v.task_id, v.task_no, t.apply_no FROM shipping_task_vehicle v
-        JOIN shipping_task t ON t.id = v.task_id AND t.deleted = 0
-       WHERE v.vin = ? AND v.deleted = 0
-         AND (? = '' OR t.order_no = ?)
-         AND (? = '' OR t.apply_no = ?)`,
-      [vin, orderNo, orderNo, applyNo, applyNo]
-    );
-    if (!vrows.length) throw errNotFound('未匹配到对应任务，请核对 VIN、订单号和发运申请号');
-    if (vrows.length > 1) throw errParam('该 VIN 对应多个订单任务，请提供订单号 orderNo');
-    const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo } = vrows[0];
-    const signParty = cutStr(String(b.signParty ?? '').trim(), 128) || null;
-    const customerHandover = String(signParty || '').includes('客户') || b.customerName || b.customer_name;
     const consignorName = cutStr(String(b.consignorName ?? b.consignor_name ?? '').trim(), 128) || null;
     const carrierName = cutStr(String(b.carrierName ?? b.carrier_name ?? '').trim(), 128) || null;
     const customerName = customerHandover
       ? (cutStr(String(b.customerName ?? b.customer_name ?? '').trim(), 128) || null)
       : null;
+    const signType = cutStr(String(b.signType ?? '物流电子签').trim(), 32) || '物流电子签';
+    const triggerNode = cutStr(String(b.triggerNode ?? '').trim(), 64) || null;
 
-    await conn.query(
-      `INSERT INTO esign_record
-        (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
-         party_consignor, party_carrier, party_customer, initiate_time, sign_status, create_name, update_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'WAIT_SIGN', 'CRM 系统', 'CRM 系统')`,
-      [esignId, taskId, taskNo, vin, applyNo || matchedApplyNo,
-       cutStr(String(b.signType ?? '物流电子签').trim(), 32) || '物流电子签',
-       cutStr(String(b.triggerNode ?? '').trim(), 64) || null,
-       signParty, consignorName, carrierName, customerName]
-    );
+    for (const vin of vinList) {
+      const [vinRows] = await conn.query(
+        'SELECT id, esign_id, deleted, sign_status, party_customer, sign_party, sign_type, task_id FROM esign_record WHERE vin = ? FOR UPDATE',
+        [vin]
+      );
+      const samePair = vinRows.find((r) => r.esign_id === esignId);
+      // 同一张电子签已在，或已废弃后不再改状态
+      if (samePair) { stat.skipped += 1; continue; }
+
+      // 按 VIN + 订单号/发运申请号匹配任务：vin 查 shipping_task_vehicle 明细表（既有需求 8）
+      const [vrows] = await conn.query(
+        `SELECT v.task_id, v.task_no, t.apply_no, t.status FROM shipping_task_vehicle v
+          JOIN shipping_task t ON t.id = v.task_id AND t.deleted = 0
+         WHERE v.vin = ? AND v.deleted = 0
+           AND (? = '' OR t.order_no = ?)
+           AND (? = '' OR t.apply_no = ?)`,
+        [vin, orderNo, orderNo, applyNo, applyNo]
+      );
+      if (!vrows.length) throw errNotFound(`VIN ${vin} 未匹配到对应任务，请核对 VIN、订单号和发运申请号`);
+      if (vrows.length > 1) throw errParam(`VIN ${vin} 对应多个订单任务，请提供订单号 orderNo`);
+      const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo, status: taskStatus } = vrows[0];
+      const customerPhase = customerHandover
+        || initStatus.startsWith('深向-物流-客户')
+        || (initStatus === '已完成签署' && Boolean(customerName));
+      const logisticsPhase = !customerPhase;
+      if (logisticsPhase && !['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(taskStatus)) {
+        throw errState(`VIN ${vin} 的运单尚未在途，不能同步物流电子签`);
+      }
+      if (customerPhase && !['ARRIVED', 'FINISHED'].includes(taskStatus)) {
+        throw errState(`VIN ${vin} 的运单尚未到达，不能同步客户签字`);
+      }
+      if (customerPhase) {
+        const logisticsDone = vinRows.some((row) => Number(row.deleted) === 0
+          && Number(row.task_id) === Number(taskId)
+          && !isCustomerEsign(row)
+          && row.sign_status === '深向-物流:已完成签署');
+        if (!logisticsDone) {
+          throw errState(`VIN ${vin} 的物流电子签尚未完成，不能同步客户电子签`);
+        }
+      }
+
+      // 重推：仅待签中的同类旧单标已废弃。已完成签署 / 深向-物流:已完成签署不再进重推回路。
+      const syncedAt = nowStr();
+      const sameKind = vinRows.filter((row) => Number(row.deleted) === 0
+        && isCustomerEsign(row) === customerPhase
+        && canReplaceByResync(row.sign_status, customerPhase));
+      for (const old of sameKind) {
+        await conn.query(
+          "UPDATE esign_record SET sign_status = '已废弃', update_name = 'CRM 系统' WHERE id = ? AND sign_status <> '已废弃'",
+          [old.id]
+        );
+        await appendEsignFlow(conn, {
+          vin, esignId: old.esign_id, recordId: old.id, status: '已废弃', eventTime: syncedAt,
+        });
+        stat.replaced += 1;
+      }
+
+      const [inserted] = await conn.query(
+        `INSERT INTO esign_record
+          (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
+           party_consignor, party_carrier, party_customer, initiate_time, sign_status, create_name, update_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, 'CRM 系统', 'CRM 系统')`,
+        [esignId, taskId, taskNo, vin, applyNo || matchedApplyNo,
+         signType, triggerNode, signParty, consignorName, carrierName, customerName, initStatus]
+      );
+      await appendReachedStatus(conn, {
+        vin, esignId, recordId: inserted.insertId, status: initStatus, hasCustomer: customerPhase, eventTime: syncedAt, startedAt: syncedAt,
+      });
+      stat.created += 1;
+    }
   });
 
-  ok(res, {}, `电子签 ${esignId} 已同步，状态：待签署`);
+  const parts = [`新增 ${stat.created} 条 VIN 明细`];
+  if (stat.replaced) parts.push(`更换 ${stat.replaced} 条`);
+  if (stat.reactivated) parts.push(`重新启用 ${stat.reactivated} 条`);
+  if (stat.skipped) parts.push(`跳过已存在 ${stat.skipped} 条`);
+  ok(res, { esignId, total: vinList.length, signStatus: initStatus, ...stat },
+    stat.created + stat.reactivated === 0
+      ? `电子签 ${esignId} 全部 ${vinList.length} 条 VIN 明细已同步过，幂等处理直接返回`
+      : `电子签 ${esignId} 已同步：${parts.join('，')}，签署状态：${initStatus}`);
 }));
 
 /* ======================= ③ CRM：取消前状态查询 ======================= */
@@ -374,7 +450,14 @@ router.get(['/shipping-tasks/cancel-check', '/crm/shipping-tasks/cancel-check'],
 }));
 
 /* ======================= ④ 狮桥：电子签签收回执确认（幂等） ======================= */
-// POST /api/external/esign/receipt-sync
+// 整签状态汇总（一签多 VIN）：全部已完成签署→已完成签署；否则取第一条明细的当前状态（CRM 原文）
+function esignRollupStatus(rows) {
+  if (!rows.length) return '未签署';
+  if (rows.every((r) => r.sign_status === '已完成签署')) return '已完成签署';
+  return rows[0].sign_status;
+}
+
+// POST /api/external/esign/receipt-sync  （整签全部 VIN 明细行回写 receipt_time）
 router.post(['/esign/receipt-sync', '/sq/esign/receipt-sync'], wrap(async (req, res) => {
   const b = req.body || {};
   const esignId = String(b.esignId ?? '').trim();
@@ -384,21 +467,21 @@ router.post(['/esign/receipt-sync', '/sq/esign/receipt-sync'], wrap(async (req, 
   const operator = cutStr(String(b.operator ?? '').trim(), 64) || '狮桥物流';
 
   const result = await withTransaction(async (conn) => {
-    const [rows] = await conn.query('SELECT * FROM esign_record WHERE esign_id = ? AND deleted = 0 FOR UPDATE', [esignId]);
+    const [rows] = await conn.query('SELECT * FROM esign_record WHERE esign_id = ? AND deleted = 0 ORDER BY id FOR UPDATE', [esignId]);
     if (!rows.length) throw errNotFound(`电子签 ${esignId} 不存在`);
-    const rec = rows[0];
-    const effectiveReceiptTime = rec.receipt_time || receiptTime || nowStr();
-    if (!rec.receipt_time) {
+    const effectiveReceiptTime = rows[0].receipt_time || receiptTime || nowStr();
+    const missing = rows.filter((r) => !r.receipt_time);
+    if (missing.length) {
       await conn.query(
-        'UPDATE esign_record SET receipt_time = ?, update_name = ? WHERE id = ?',
-        [effectiveReceiptTime, operator, rec.id]
+        'UPDATE esign_record SET receipt_time = ?, update_name = ? WHERE esign_id = ? AND receipt_time IS NULL AND deleted = 0',
+        [effectiveReceiptTime, operator, esignId]
       );
     }
     return {
-      esignId: rec.esign_id,
-      signStatus: rec.sign_status,
+      esignId,
+      signStatus: esignRollupStatus(rows),
       receiptTime: effectiveReceiptTime,
-      idempotent: Boolean(rec.receipt_time),
+      idempotent: missing.length === 0,
     };
   });
   ok(res, result, result.idempotent ? '电子签回执已确认，幂等处理直接返回' : '电子签回执确认成功');
@@ -416,7 +499,7 @@ router.post(['/shipping-tasks/cancel', '/crm/shipping-tasks/cancel'], wrap(async
 
     // 幂等：已取消的任务重复取消直接成功返回
     if (rule.done) {
-      return { taskNo: task.task_no, status: 'CANCELLED', cancelledEsigens: 0, idempotent: true };
+      return { taskNo: task.task_no, status: 'CANCELLED', idempotent: true };
     }
     // 不可取消：D0001 按规则拦截（契约 3.1 取消规则）
     if (!rule.cancellable) throw errState(rule.message);
@@ -428,20 +511,16 @@ router.post(['/shipping-tasks/cancel', '/crm/shipping-tasks/cancel'], wrap(async
         WHERE id = ? AND version = ?`,
       [cancelReason, task.id, task.version]
     );
-    // 关联待签署电子签同步置为已取消
-    const [ec] = await conn.query(
-      "UPDATE esign_record SET sign_status = 'CANCELLED', update_name = 'CRM 系统' WHERE task_id = ? AND sign_status = 'WAIT_SIGN' AND deleted = 0",
-      [task.id]
-    );
+    // 任务取消不改动电子签签署状态：台账保留 CRM 最后一次推送的原文状态
     await writeStatusLog(conn, {
       taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: 'CANCELLED',
       source: 'CRM', operator,
-      remark: `CRM同步取消：${cancelReason}，${ec.affectedRows} 条待签署电子签置为已取消`,
+      remark: `CRM同步取消：${cancelReason}`,
     });
-    return { taskNo: task.task_no, status: 'CANCELLED', cancelledEsigens: ec.affectedRows, idempotent: false };
+    return { taskNo: task.task_no, status: 'CANCELLED', idempotent: false };
   });
 
-  ok(res, result, result.idempotent ? '该任务已取消，幂等处理直接返回' : '任务已取消，关联待签署电子签已置为已取消');
+  ok(res, result, result.idempotent ? '该任务已取消，幂等处理直接返回' : '任务已取消');
 }));
 
 /* ======================= ⑧ WMS：出库状态同步 ======================= */
@@ -775,11 +854,12 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
 //                                可选 actualPickupDate 实际提车日期（允许早于计划提车日期，不得晚于今天）；
 //                                之后重复回传仅补记日志（幂等不回退）
 //   POST /shipping-tasks/arrive  司机到达：IN_TRANSIT→ARRIVED 回填 arrive_time，生成 YF 运费单（FOR UPDATE 幂等）；
-//                                可选 actualFreight/mileage/arriveTime，mileage 覆盖 CRM 下发里程，缺省沿用任务里程；
+//                                可选 actualFreight/mileage/arriveTime，到达照片 photos 结构化写 status_log.photos；
+//                                mileage 覆盖 CRM 下发里程，缺省沿用任务里程；
 //                                一车一单，vehicles 兼容传入但仅允许 1 台且须一致；缺省按计划运费生成；
 //                                时间须晚于提车/出库时间且不得晚于当前时间
 //   POST /shipping-tasks/finish  司机完结：ARRIVED→FINISHED 回填 finish_time，同步运费单 finish_time；
-//                                当前时间须晚于到达时间
+//                                交接照片 photos 结构化写 status_log.photos；当前时间须晚于到达时间
 async function runStatusAction(req, action) {
   const b = req.body || {};
 
@@ -1001,6 +1081,8 @@ async function runStatusAction(req, action) {
       assertNotFuture(arriveTime, '到达时间 arriveTime');
       assertNotBefore(arriveTime, task.ship_time, { label: '到达时间', prevLabel: '提车发运时间' });
       assertNotBefore(arriveTime, task.outbound_date, { label: '到达时间', prevLabel: '出库时间' });
+      const arrivePhotos = normalizePhotos(b.photos ?? b.arrivePhotos);
+      const arrivePhotoNote = arrivePhotos ? `，${arrivePhotos.length} 张到达照片已同步` : '';
 
       // 一车一单：任务车辆明细固定 1 台车
       const [vehicleRows] = await conn.query(
@@ -1037,7 +1119,7 @@ async function runStatusAction(req, action) {
         const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
         await conn.query(
           `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
-                  mileage = COALESCE(?, mileage), delay_minutes = ?, version = version + 1, update_name = ?
+                  mileage = COALESCE(?, mileage), delay_minutes = ?, remaining_minutes = NULL, version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
           [storedArrive, finalFreight, reportedMileage, delay, operatorName, task.id, task.version]
         );
@@ -1048,12 +1130,14 @@ async function runStatusAction(req, action) {
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: 'ARRIVED',
           source: logSource, operator: operatorName,
-          remark: cutStr(`司机确认到达${reportedFreight !== null || vehicleFreight !== null ? `，实际运费 ${finalFreight}` : ''}${finalMileage !== null ? `，里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}`, 255),
+          photos: arrivePhotos,
+          remark: cutStr(`司机确认到达${reportedFreight !== null || vehicleFreight !== null ? `，实际运费 ${finalFreight}` : ''}${finalMileage !== null ? `，里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}${arrivePhotoNote}`, 255),
         });
       } else {
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: task.status,
-          source: logSource, operator: operatorName, remark: '到达状态重复回传，幂等处理仅补记日志',
+          source: logSource, operator: operatorName, photos: arrivePhotos,
+          remark: cutStr(`到达状态重复回传，幂等处理仅补记日志${arrivePhotoNote ? `；${arrivePhotos.length} 张到达照片已同步` : ''}`, 255),
         });
       }
 
@@ -1086,6 +1170,8 @@ async function runStatusAction(req, action) {
       if (task.arrive_time && String(task.arrive_time) > nowStr()) {
         throw errBiz(`当前时间（${nowStr()}）早于到达时间（${task.arrive_time}），须到达时间之后才能完结`);
       }
+      const finishPhotos = normalizePhotos(b.photos ?? b.finishPhotos);
+      const finishPhotoNote = finishPhotos ? `，${finishPhotos.length} 张交接照片已同步` : '';
       if (task.status === 'ARRIVED') {
         await conn.query(
           `UPDATE shipping_task SET status = 'FINISHED', finish_time = NOW(), remaining_minutes = NULL,
@@ -1096,14 +1182,16 @@ async function runStatusAction(req, action) {
         await conn.query('UPDATE freight_bill SET finish_time = NOW(), update_name = ? WHERE task_id = ? AND deleted = 0', [operatorName, task.id]);
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: 'ARRIVED', toStatus: 'FINISHED',
-          source: logSource, operator: operatorName, remark: '司机与客户完成交接，运单完结，已同步运费单完结时间',
+          source: logSource, operator: operatorName, photos: finishPhotos,
+          remark: cutStr(`司机与客户完成交接，运单完结，已同步运费单完结时间${finishPhotoNote}`, 255),
         });
         return { taskNo: task.task_no, status: 'FINISHED', message: '任务已完结，运费单完结时间已同步' };
       }
       if (task.status === 'FINISHED') {
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: 'FINISHED', toStatus: 'FINISHED',
-          source: logSource, operator: operatorName, remark: '完结状态重复回传，幂等处理仅补记日志',
+          source: logSource, operator: operatorName, photos: finishPhotos,
+          remark: cutStr(`完结状态重复回传，幂等处理仅补记日志${finishPhotoNote ? `；${finishPhotos.length} 张交接照片已同步` : ''}`, 255),
         });
         return { taskNo: task.task_no, status: 'FINISHED', message: '完结状态重复回传，幂等处理仅补记日志' };
       }
@@ -1140,38 +1228,204 @@ router.post(['/shipping-tasks/finish', '/sq/shipping-tasks/finish'], wrap(async 
   ok(res, result, result.message);
 }));
 
-/* ======================= ⑭ 狮桥：电子签签署状态同步 ======================= */
-// POST /api/external/esign/sign-status  （WAIT_SIGN→SIGNED 回填 sign_time / CANCELLED）
-router.post(['/esign/sign-status', '/sq/esign/sign-status'], wrap(async (req, res) => {
+function normalizeSignStatus(status, hasCustomer) {
+  const raw = String(status || '').trim();
+  if (raw === '深向-物流:完成签署') return '深向-物流:已完成签署';
+  if (raw === '已签署') return '已完成签署';
+  if (!raw || raw === '未签署') {
+    return hasCustomer ? '深向-物流-客户:待物流签署' : '深向-物流:待物流签署';
+  }
+  if (raw === '已完成签署' && hasCustomer === false) return '深向-物流:已完成签署';
+  return raw;
+}
+
+function isCustomerEsign(row) {
+  return String(row.sign_status || '').startsWith('深向-物流-客户')
+    || Boolean(row.party_customer)
+    || String(row.sign_party || '').includes('客户')
+    || String(row.sign_type || '').includes('客户');
+}
+
+function canReplaceByResync(status, customerPhase) {
+  if (customerPhase) {
+    return status === '深向-物流-客户:待物流签署' || status === '深向-物流-客户:待客户签署';
+  }
+  return status === '深向-物流:待物流签署';
+}
+
+function isTerminalSigned(status) {
+  return status === '深向-物流:已完成签署' || status === '已完成签署';
+}
+
+function statusPath(status, hasCustomer) {
+  const current = normalizeSignStatus(status, hasCustomer);
+  if (current === '深向-物流:待物流签署') return ['深向-物流:待物流签署'];
+  if (current === '深向-物流:已完成签署') {
+    return ['深向-物流:待物流签署', '深向-物流:已完成签署'];
+  }
+  if (current === '深向-物流-客户:待物流签署') {
+    return ['深向-物流-客户:待物流签署'];
+  }
+  if (current === '深向-物流-客户:待客户签署') {
+    return ['深向-物流-客户:待物流签署', '深向-物流-客户:待客户签署'];
+  }
+  if (current === '已完成签署') {
+    return ['深向-物流-客户:待物流签署', '深向-物流-客户:待客户签署', '已完成签署'];
+  }
+  if (current === '已废弃') return ['已废弃'];
+  return [current];
+}
+
+async function appendEsignFlow(conn, row) {
+  await conn.query(
+    `INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+     VALUES (?, ?, ?, ?, ?)`,
+    [row.vin, row.esignId, row.recordId || null, row.status, row.eventTime || nowStr()]
+  );
+}
+
+/** 状态一次跳到后面时，把还没记过的前序步骤补上。每一步都写下这次 CRM 同步时间。 */
+async function appendReachedStatus(conn, row) {
+  const [haveRows] = await conn.query('SELECT sign_status FROM esign_flow WHERE esign_id = ?', [row.esignId]);
+  const have = new Set(haveRows.map((item) => item.sign_status));
+  const syncedAt = row.eventTime || row.startedAt || nowStr();
+  const allowed = new Set(
+    row.hasCustomer
+      ? ['深向-物流-客户:待物流签署', '深向-物流-客户:待客户签署', '已完成签署', '已废弃']
+      : ['深向-物流:待物流签署', '深向-物流:已完成签署', '已废弃'],
+  );
+  for (const step of statusPath(row.status, row.hasCustomer)) {
+    if (have.has(step) || !allowed.has(step)) continue;
+    await appendEsignFlow(conn, {
+      vin: row.vin,
+      esignId: row.esignId,
+      recordId: row.recordId,
+      status: step,
+      eventTime: syncedAt,
+    });
+  }
+}
+
+/* 物流、客户各记各的完成时间。未完成的那一步清空，已完成的一步保留原时间。 */
+function stepSignTimes(row, status, explicit) {
+  const hasCustomer = Boolean(row.party_customer);
+  let logistics = row.logistics_sign_time || null;
+  let customer = hasCustomer ? (row.customer_sign_time || null) : null;
+  const current = normalizeSignStatus(status, hasCustomer);
+  const logisticsDone = current === '深向-物流:已完成签署'
+    || current === '深向-物流-客户:待客户签署'
+    || (current === '已完成签署' && !hasCustomer);
+  const logisticsPending = current === '深向-物流:待物流签署'
+    || current === '深向-物流-客户:待物流签署';
+  const customerDone = current === '已完成签署' && hasCustomer;
+
+  if (explicit.logistics) logistics = explicit.logistics;
+  else if (logisticsPending) logistics = null;
+  else if (logisticsDone && !logistics) logistics = explicit.now;
+
+  if (!hasCustomer) customer = null;
+  else if (explicit.customer) customer = explicit.customer;
+  else if (customerDone && !customer) customer = explicit.now;
+  else if (!customerDone) customer = null;
+
+  return { logistics, customer, latest: customer || logistics || null };
+}
+
+/* ======================= ⑭ CRM：电子签签署状态同步 ======================= */
+// POST /api/external/esign/sign-status  （物流签署时间和客户签署时间分开回填，不共用一个完成时间）
+router.post(['/esign/sign-status', '/crm/esign/sign-status'], wrap(async (req, res) => {
   const b = req.body || {};
   const esignId = String(b.esignId ?? '').trim();
-  const signStatus = String(b.signStatus ?? '').trim().toUpperCase();
+  const rawStatus = cutStr(String(b.signStatus ?? b.sign_status ?? '').trim(), 64);
   if (!esignId) throw errParam('电子签 ID esignId 必填');
-  if (!['SIGNED', 'CANCELLED'].includes(signStatus)) throw errParam('签署状态 signStatus 仅支持 SIGNED / CANCELLED');
+  if (!rawStatus) throw errParam('签署状态 signStatus 必填（CRM 原文状态）');
+  if (rawStatus.startsWith('深向-客户')) throw errParam('不支持深向-客户签署状态');
+  if (rawStatus === '已废弃') throw errParam('已废弃只在重推新电子签时标记，不能直接改状态');
+  const ALLOWED_SIGN_STATUS = new Set([
+    '深向-物流:待物流签署',
+    '深向-物流:已完成签署',
+    '深向-物流-客户:待客户签署',
+    '深向-物流-客户:待物流签署',
+    '已完成签署',
+  ]);
+  const explicit = {
+    logistics: b.logisticsSignTime || b.logistics_sign_time
+      ? parseDateTime(b.logisticsSignTime || b.logistics_sign_time, '物流签署时间')
+      : null,
+    customer: b.customerSignTime || b.customer_sign_time
+      ? parseDateTime(b.customerSignTime || b.customer_sign_time, '客户签署时间')
+      : null,
+    now: nowStr(),
+  };
 
   const result = await withTransaction(async (conn) => {
-    const [rows] = await conn.query('SELECT * FROM esign_record WHERE esign_id = ? AND deleted = 0 FOR UPDATE', [esignId]);
+    const [rows] = await conn.query('SELECT * FROM esign_record WHERE esign_id = ? AND deleted = 0 ORDER BY id FOR UPDATE', [esignId]);
     if (!rows.length) throw errNotFound(`电子签 ${esignId} 不存在`);
-    const rec = rows[0];
 
-    // 幂等：已是目标状态直接返回
-    if (rec.sign_status === signStatus) {
-      return { esignId, signStatus, signTime: rec.sign_time, idempotent: true };
-    }
-    if (rec.sign_status !== 'WAIT_SIGN') {
-      throw errState(`该电子签当前状态为 ${rec.sign_status}，不可变更为 ${signStatus}（仅「待签署」可流转）`);
+    const live = rows.filter((r) => r.sign_status !== '已废弃');
+    if (!live.length) {
+      return { esignId, signStatus: '已废弃', logisticsSignTime: null, customerSignTime: null, idempotent: true };
     }
 
-    await conn.query(
-      `UPDATE esign_record SET sign_status = ?, sign_time = IF(? = 'SIGNED', NOW(), NULL), update_name = '狮桥物流' WHERE id = ?`,
-      [signStatus, signStatus, rec.id]
-    );
-    const [after] = await conn.query('SELECT sign_time FROM esign_record WHERE id = ?', [rec.id]);
-    return { esignId, signStatus, signTime: after[0].sign_time, idempotent: false };
+    const signStatus = normalizeSignStatus(rawStatus, isCustomerEsign(live[0]));
+    if (!ALLOWED_SIGN_STATUS.has(signStatus)) throw errParam(`签署状态不支持：${signStatus}`);
+    if (live.every((r) => isTerminalSigned(r.sign_status)) && signStatus !== live[0].sign_status) {
+      const sample = live[0];
+      return {
+        esignId,
+        signStatus: sample.sign_status,
+        logisticsSignTime: sample.logistics_sign_time || null,
+        customerSignTime: sample.customer_sign_time || null,
+        idempotent: true,
+      };
+    }
+
+    if (live.every((r) => r.sign_status === signStatus) && !explicit.logistics && !explicit.customer) {
+      const sample = rows[0];
+      return {
+        esignId,
+        signStatus,
+        logisticsSignTime: sample.logistics_sign_time || null,
+        customerSignTime: sample.customer_sign_time || null,
+        idempotent: true,
+      };
+    }
+
+    let logisticsSignTime = null;
+    let customerSignTime = null;
+    for (const row of live) {
+      const times = stepSignTimes(row, signStatus, explicit);
+      await conn.query(
+        `UPDATE esign_record
+            SET sign_status = ?, logistics_sign_time = ?, customer_sign_time = ?, sign_time = ?, update_name = 'CRM 系统'
+          WHERE id = ?`,
+        [signStatus, times.logistics, times.customer, times.latest, row.id]
+      );
+      logisticsSignTime = times.logistics;
+      customerSignTime = times.customer;
+      if (row.sign_status !== signStatus) {
+        await appendReachedStatus(conn, {
+          vin: row.vin,
+          esignId,
+          recordId: row.id,
+          status: signStatus,
+          hasCustomer: Boolean(row.party_customer),
+          eventTime: explicit.now,
+          startedAt: row.initiate_time || explicit.now,
+        });
+      }
+    }
+    return { esignId, signStatus, logisticsSignTime, customerSignTime, idempotent: false };
   });
 
-  ok(res, { esignId: result.esignId, signStatus: result.signStatus, signTime: result.signTime },
-    result.idempotent ? '签署状态与当前一致，幂等处理直接返回' : (result.signStatus === 'SIGNED' ? '签署完成' : '电子签已取消'));
+  ok(res, {
+    esignId: result.esignId,
+    signStatus: result.signStatus,
+    logisticsSignTime: result.logisticsSignTime,
+    customerSignTime: result.customerSignTime,
+  }, result.idempotent
+    ? '签署状态与当前一致，幂等处理直接返回'
+    : `签署状态已更新：${result.signStatus}`);
 }));
 
 /* ======================= 辅助：统一定位 + 行锁 ======================= */

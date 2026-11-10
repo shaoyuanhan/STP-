@@ -2,25 +2,26 @@
 /**
  * 电子签台账（契约 5.7 /api/esign-records，snake_case）
  *
- * - 筛选：电子签 ID / 任务单号 / 订单号 / VIN / 发运申请号 / 签署类型 / 委托方 / 客户 / 签署状态
- * - 列表：签 ID/任务单号/申请号/VIN/签署类型/委托方/承运商/客户/
- *         发起时间/签署状态/签署时间/任务状态/操作
- * - 签署状态：签署中、已完成、已撤销、已过期、已拒签。
- * - 详情抽屉：签署信息与关联任务
+ * - 筛选：电子签 ID / 任务单号 / 订单号 / VIN / 承运商（下拉可搜） / 客户（名称模糊） / 签署状态 / 运单状态 / 发运申请号（展开）
+ * - 列表：一行一个 VIN。签署状态取当前未废弃客户单，否则取未废弃物流单。
+ * - 详情抽屉：关联任务 + 该 VIN 上物流/客户全部电子签（含已废弃上一张）
  */
 import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
 import { useMessage, NButton } from 'naive-ui'
 import type { DataTableColumns, PaginationProps, SelectOption } from 'naive-ui'
-import { exportEsignRecords, listEsignRecords } from '@/services/esigns'
-import type { EsignRow } from '@/services/esigns'
-import type { EsignQuery, EsignStatus } from '@/types/api'
+import { exportEsignRecords, fetchEsignFlow, fetchEsignPartyCarriers, listEsignRecords, pickKindHeader, splitEsignFlows } from '@/services/esigns'
+import type { EsignFlow, EsignRow } from '@/services/esigns'
+import type { EsignQuery, EsignStatus, TaskStatus } from '@/types/api'
+import { useDictionaryStore } from '@/stores/dictionary'
 import { datetime } from '@/utils/format'
 import StatusTag from '@/components/StatusTag.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import DetailSection from '@/components/DetailSection.vue'
+import EsignFlowSections from '@/components/EsignFlowSections.vue'
 
 const message = useMessage()
+const dictStore = useDictionaryStore()
 const filterExpanded = ref(false)
 
 // ---- 筛选 ----
@@ -31,36 +32,37 @@ const filters = reactive({
   order_no: '',
   apply_no: '',
   sign_status: null as EsignStatus | null,
-  handover: null as 'logistics' | 'customer' | null,
+  task_status: null as TaskStatus | null,
   consignor: '',
+  carrier: null as string | null,
   signer_customer: '',
 })
 
 const signStatusOptions = computed<SelectOption[]>(() => [
-  { label: '签署中', value: 'WAIT_SIGN' },
-  { label: '已完成', value: 'SIGNED' },
-  { label: '已撤销', value: 'REVOKED' },
-  { label: '已过期', value: 'EXPIRED' },
-  { label: '已拒签', value: 'REJECTED' },
+  { label: '深向-物流:待物流签署', value: '深向-物流:待物流签署' },
+  { label: '深向-物流:已完成签署', value: '深向-物流:已完成签署' },
+  { label: '深向-物流-客户:待客户签署', value: '深向-物流-客户:待客户签署' },
+  { label: '深向-物流-客户:待物流签署', value: '深向-物流-客户:待物流签署' },
+  { label: '已完成签署', value: '已完成签署' },
 ])
 
-const handoverOptions: SelectOption[] = [
-  { label: '物流交接单', value: 'logistics' },
-  { label: '客户交接单', value: 'customer' },
-]
+const waybillStatusOptions = computed<SelectOption[]>(() =>
+  dictStore.taskStatusOptions.map((option) => ({ label: option.label, value: option.value })),
+)
 
-/** 原型展示：出库后为物流交接单（ES-DW-），到达后为客户交接单（ES-CUST-）。 */
-function prototypeKind(row: EsignRow) {
-  const party = String(row.sign_party || '')
-  const customer = party.includes('客户')
-  const suffix = String(row.task_no || row.esign_id || row.id || '').replace(/^FY/, '')
-  return {
-    id: `${customer ? 'ES-CUST-' : 'ES-DW-'}${suffix}`,
-    type: customer ? '客户交接单' : '物流交接单',
+const carrierOptions = ref<SelectOption[]>([])
+
+async function loadCarrierOptions() {
+  try {
+    const names = await fetchEsignPartyCarriers()
+    const unique = [...new Set((names ?? []).map((name) => String(name).trim()).filter(Boolean))]
+    carrierOptions.value = unique.map((name) => ({ label: name, value: name }))
+  } catch {
+    carrierOptions.value = []
   }
 }
 
-/** 签署方取 CRM 下发到电子签上的名称。物流交接单没有客户。 */
+/** 签署方只读电子签记录上 CRM 下发的名称。还没到客户步骤时客户为空。 */
 function signerRoles(row: EsignRow) {
   return {
     consignor: row.party_consignor || '-',
@@ -76,11 +78,6 @@ const rows = ref<EsignRow[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
-
-/** 当前页签署中条数（提示条展示用） */
-const waitSignCount = computed(
-  () => rows.value.filter((row) => row.sign_status === 'WAIT_SIGN').length,
-)
 
 /** 最近一次查询条件（导出复用，保证与列表口径一致） */
 const lastQuery = ref<EsignQuery>({})
@@ -98,8 +95,9 @@ async function loadPage() {
       order_no: filters.order_no.trim() || undefined,
       apply_no: filters.apply_no.trim() || undefined,
       sign_status: filters.sign_status ?? undefined,
-      handover: filters.handover ?? undefined,
+      task_status: filters.task_status ?? undefined,
       consignor: filters.consignor.trim() || undefined,
+      carrier: filters.carrier?.trim() || undefined,
       signer_customer: filters.signer_customer.trim() || undefined,
     }
     lastQuery.value = { ...query }
@@ -114,8 +112,8 @@ async function loadPage() {
     loading.value = false
   }
   // 抽屉打开时同步最新行数据
-  if (selectedId.value !== null) {
-    selectedRow.value = rows.value.find((row) => row.id === selectedId.value) ?? selectedRow.value
+  if (selectedVin.value) {
+    selectedRow.value = rows.value.find((row) => row.vin === selectedVin.value) ?? selectedRow.value
   }
 }
 
@@ -131,8 +129,9 @@ function handleReset() {
   filters.order_no = ''
   filters.apply_no = ''
   filters.sign_status = null
-  filters.handover = null
+  filters.task_status = null
   filters.consignor = ''
+  filters.carrier = null
   filters.signer_customer = ''
   page.value = 1
   loadPage()
@@ -166,8 +165,8 @@ async function handleExport() {
 }
 
 /** 行 key（后端返回主键 id） */
-function rowKey(row: EsignRow): number {
-  return row.id ?? 0
+function rowKey(row: EsignRow): string {
+  return row.vin || String(row.id ?? 0)
 }
 
 const pagination = computed<PaginationProps>(() => ({
@@ -184,14 +183,45 @@ const pagination = computed<PaginationProps>(() => ({
 
 // ---- 详情抽屉 ----
 const showDrawer = ref(false)
-const selectedId = ref<number | null>(null)
+const selectedVin = ref<string | null>(null)
 const selectedRow = ref<EsignRow | null>(null)
+const flows = ref<EsignFlow[]>([])
+const vinRecords = ref<EsignRow[]>([])
+const flowLoading = ref(false)
 
-function openDetail(row: EsignRow) {
-  selectedId.value = row.id ?? null
+async function openDetail(row: EsignRow) {
+  selectedVin.value = row.vin || null
   selectedRow.value = row
+  flows.value = []
+  vinRecords.value = []
   showDrawer.value = true
+  if (!row.vin) return
+  flowLoading.value = true
+  try {
+    const [flowRows, page] = await Promise.all([
+      fetchEsignFlow(row.vin),
+      listEsignRecords({ vin: row.vin, page: 1, size: 100, ungrouped: 1 }),
+    ])
+    flows.value = flowRows
+    const listed = page?.list ?? []
+    const extras = flowRows.map((item) => ({
+      esign_id: item.esign_id,
+      sign_status: item.record_status || item.sign_status,
+      party_customer: item.party_customer,
+      sign_party: item.sign_party,
+      sign_type: item.sign_type,
+    }))
+    vinRecords.value = [...listed, ...extras] as EsignRow[]
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '流转记录加载失败')
+  } finally {
+    flowLoading.value = false
+  }
 }
+
+const splitFlows = computed(() => splitEsignFlows(flows.value, vinRecords.value))
+const logisticsHeader = computed(() => pickKindHeader(vinRecords.value, flows.value, 'logistics'))
+const customerHeader = computed(() => pickKindHeader(vinRecords.value, flows.value, 'customer'))
 
 const columns = computed<DataTableColumns<EsignRow>>(() => [
   {
@@ -202,15 +232,7 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
     fixed: 'left',
     render: (_row, index) => (page.value - 1) * pageSize.value + index + 1,
   },
-  {
-    title: '电子签 ID',
-    key: 'esign_id',
-    width: 196,
-    resizable: true,
-    fixed: 'left',
-    ellipsis: { tooltip: true },
-    render: (row) => prototypeKind(row).id,
-  },
+  { title: 'VIN', key: 'vin', width: 185, resizable: true, fixed: 'left', ellipsis: { tooltip: true } },
   {
     title: '任务单号',
     key: 'task_no',
@@ -235,14 +257,6 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
     ellipsis: { tooltip: true },
     render: (row) => row.apply_no || '-',
   },
-  { title: 'VIN', key: 'vin', width: 185, resizable: true, ellipsis: { tooltip: true } },
-  {
-    title: '签署类型',
-    key: 'sign_type',
-    width: 132,
-    resizable: true,
-    render: (row) => prototypeKind(row).type,
-  },
   {
     title: '委托方',
     key: 'signer_consignor',
@@ -254,7 +268,7 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
   {
     title: '承运商',
     key: 'signer_carrier',
-    width: 180,
+    width: 170,
     resizable: true,
     ellipsis: { tooltip: true },
     render: (row) => signerRoles(row).carrier,
@@ -262,7 +276,7 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
   {
     title: '客户',
     key: 'signer_customer',
-    width: 200,
+    width: 170,
     resizable: true,
     ellipsis: { tooltip: true },
     render: (row) => signerRoles(row).customer,
@@ -270,23 +284,19 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
   {
     title: '发起时间',
     key: 'initiate_time',
-    width: 180,
+    width: 170,
     resizable: true,
     render: (row) => datetime(row.initiate_time),
   },
   {
     title: '签署状态',
     key: 'sign_status',
-    width: 92,
+    width: 220,
     resizable: true,
-    render: (row) => h(StatusTag, { type: 'esign', value: row.sign_status }),
-  },
-  {
-    title: '签署时间',
-    key: 'sign_time',
-    width: 180,
-    resizable: true,
-    render: (row) => datetime(row.sign_time),
+    render: (row) =>
+      row.sign_status
+        ? h(StatusTag, { type: 'esign', value: row.sign_status })
+        : h('span', { class: 'esign-muted' }, '-'),
   },
   {
     title: '任务状态',
@@ -319,7 +329,11 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
   },
 ])
 
-onMounted(loadPage)
+onMounted(() => {
+  dictStore.ensureLoaded().catch(() => {})
+  loadCarrierOptions()
+  loadPage()
+})
 
 // keep-alive 页签切回时刷新列表
 onActivated(loadPage)
@@ -362,28 +376,13 @@ onActivated(loadPage)
             @keyup.enter="handleSearch"
           />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="发运申请号">
-          <n-input
-            v-model:value="filters.apply_no"
-            clearable
-            placeholder="请输入发运申请号"
-            @keyup.enter="handleSearch"
-          />
-        </QueryField>
-        <QueryField label="签署类型">
+        <QueryField label="承运商">
           <n-select
-            v-model:value="filters.handover"
+            v-model:value="filters.carrier"
             clearable
-            placeholder="请选择签署类型"
-            :options="handoverOptions"
-          />
-        </QueryField>
-        <QueryField label="委托方">
-          <n-input
-            v-model:value="filters.consignor"
-            clearable
-            placeholder="请输入委托方"
-            @keyup.enter="handleSearch"
+            filterable
+            placeholder="请选择承运商"
+            :options="carrierOptions"
           />
         </QueryField>
         <QueryField label="客户">
@@ -402,6 +401,22 @@ onActivated(loadPage)
             :options="signStatusOptions"
           />
         </QueryField>
+        <QueryField label="运单状态">
+          <n-select
+            v-model:value="filters.task_status"
+            clearable
+            placeholder="请选择运单状态"
+            :options="waybillStatusOptions"
+          />
+        </QueryField>
+        <QueryField v-show="filterExpanded" label="发运申请号">
+          <n-input
+            v-model:value="filters.apply_no"
+            clearable
+            placeholder="请输入发运申请号"
+            @keyup.enter="handleSearch"
+          />
+        </QueryField>
         <template #actions>
           <n-button quaternary class="query-card__toggle" @click="filterExpanded = !filterExpanded">
             {{ filterExpanded ? '收起' : '展开' }}
@@ -416,13 +431,6 @@ onActivated(loadPage)
     <!-- 列表 -->
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
-        <div class="table-summary">
-          <span>共 {{ total }} 条记录</span>
-          <span>当前页签署中：<b class="esign-summary__wait">{{ waitSignCount }}</b> 条</span>
-          <span class="table-toolbar__hint">
-            一份运单两份电子签：深向与狮桥、狮桥与客户，各自一份状态。任务取消时关联签署中的电子签置为已撤销
-          </span>
-        </div>
         <div class="table-toolbar__actions">
           <n-button :loading="exporting" @click="handleExport">导出</n-button>
         </div>
@@ -435,7 +443,7 @@ onActivated(loadPage)
         :loading="loading"
         :pagination="pagination"
         :row-key="rowKey"
-        :scroll-x="2348"
+        :scroll-x="1782"
         :bordered="false"
       >
         <template #empty>
@@ -449,37 +457,26 @@ onActivated(loadPage)
     </n-card>
 
     <!-- 详情抽屉 -->
-    <n-drawer v-model:show="showDrawer" :width="'min(640px, 94vw)'" placement="right">
-      <n-drawer-content :title="`电子签详情 · ${selectedRow ? prototypeKind(selectedRow).id : ''}`" closable>
+    <n-drawer v-model:show="showDrawer" :width="'min(860px, 94vw)'" placement="right">
+      <n-drawer-content :title="`电子签详情 · ${selectedRow?.vin || ''}`" closable :native-scrollbar="false">
         <div v-if="selectedRow" class="esign-detail">
-          <DetailSection title="签署信息" :column="2">
-            <n-descriptions-item label="电子签 ID">{{ prototypeKind(selectedRow).id }}</n-descriptions-item>
-            <n-descriptions-item label="签署状态">
-              <StatusTag type="esign" :value="selectedRow.sign_status" />
-            </n-descriptions-item>
-            <n-descriptions-item label="VIN" :span="2">{{ selectedRow.vin || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="签署类型">{{ prototypeKind(selectedRow).type }}</n-descriptions-item>
-            <n-descriptions-item label="委托方">{{ signerRoles(selectedRow).consignor }}</n-descriptions-item>
-            <n-descriptions-item label="承运商">{{ signerRoles(selectedRow).carrier }}</n-descriptions-item>
-            <n-descriptions-item label="客户">{{ signerRoles(selectedRow).customer }}</n-descriptions-item>
-            <n-descriptions-item label="发起时间">{{ datetime(selectedRow.initiate_time) }}</n-descriptions-item>
-            <n-descriptions-item label="签署时间">{{ datetime(selectedRow.sign_time) }}</n-descriptions-item>
-          </DetailSection>
-
           <DetailSection title="关联任务" :column="2">
             <n-descriptions-item label="任务单号">{{ selectedRow.task_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="订单号">{{ selectedRow.order_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运申请号">{{ selectedRow.apply_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="客户名称">{{ selectedRow.customer_name || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="VIN">{{ selectedRow.vin || '-' }}</n-descriptions-item>
             <n-descriptions-item label="任务状态" :span="2">
               <StatusTag v-if="selectedRow.task_status" type="task" :value="selectedRow.task_status" />
               <span v-else class="esign-muted">-</span>
             </n-descriptions-item>
           </DetailSection>
-
-          <n-alert v-if="selectedRow.sign_status === 'REVOKED' || selectedRow.sign_status === 'CANCELLED'" type="warning" :show-icon="false" class="esign-drawer__alert">
-            该电子签已撤销。
-          </n-alert>
+          <EsignFlowSections
+            :loading="flowLoading"
+            :logistics="splitFlows.logistics"
+            :customer="splitFlows.customer"
+            :logistics-record="logisticsHeader"
+            :customer-record="customerHeader"
+          />
         </div>
         <div v-else class="esign-drawer-skeleton">
           <n-skeleton text width="40%" />
@@ -491,18 +488,11 @@ onActivated(loadPage)
 </template>
 
 <style scoped>
-.esign .table-summary {
-  flex: 1;
-  min-width: 0;
-}
-
-.table-summary b {
-  color: #2d3033;
-  font-variant-numeric: tabular-nums;
-}
-
-.table-summary b.esign-summary__wait {
-  color: #f0a020;
+/* 签署状态列：CRM 原文文案较长，超宽省略、悬浮可见全文（原生 title） */
+.esign-status-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .esign-error {
@@ -523,23 +513,6 @@ onActivated(loadPage)
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.esign-detail :deep(.detail-section) {
-  margin-bottom: 12px;
-}
-
-.esign-detail :deep(.detail-section:last-of-type) {
-  margin-bottom: 0;
-}
-
-.esign-detail :deep(.detail-section__header) {
-  margin-bottom: 8px;
-}
-
-.esign-detail :deep(.n-descriptions-table-header),
-.esign-detail :deep(.n-descriptions-table-content) {
-  padding: 6px 10px !important;
 }
 
 .esign-drawer__alert {

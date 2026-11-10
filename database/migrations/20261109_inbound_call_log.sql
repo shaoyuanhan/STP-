@@ -1,0 +1,78 @@
+-- 入站调用日志：记录上游系统（CRM／狮桥／WMS）调用 STP 接口的成功与失败。
+-- 正式环境入站日志表结构待业务提供，演示环境自建 inbound_call_log，字段口径以评审确认版为准。
+-- 幂等：建表 IF NOT EXISTS；演示数据先清后插。
+USE tms_vehicle;
+
+CREATE TABLE IF NOT EXISTS `inbound_call_log` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `source_system` VARCHAR(16) NOT NULL COMMENT '来源系统:CRM-客户关系管理,SHIQIAO-狮桥TMS,WMS-仓储管理系统',
+  `api_path` VARCHAR(128) NOT NULL COMMENT '接口路径',
+  `api_name` VARCHAR(64) DEFAULT NULL COMMENT '接口中文名',
+  `biz_type` VARCHAR(32) DEFAULT NULL COMMENT '业务类型:TASK_RECEIVE-发运任务下发,TASK_CANCEL-任务取消,TASK_CANCEL_CHECK-取消校验,ESIGN_SYNC-电子签同步,RECEIPT_SYNC-回单同步,DRIVER_SYNC-司机同步,TRACKING_REPORT-在途点位上报,DRIVER_ARRIVE-司机到达上报,TASK_ACCEPT-承运商接单,TASK_PICKUP-提车上报,OUTBOUND_STATUS-出库状态',
+  `biz_no` VARCHAR(64) DEFAULT NULL COMMENT '业务单号,任务单号',
+  `request_body` TEXT COMMENT '请求报文JSON',
+  `response_body` TEXT COMMENT '响应报文JSON',
+  `result_status` VARCHAR(16) NOT NULL DEFAULT 'SUCCESS' COMMENT '调用结果:SUCCESS-处理成功,FAIL-处理失败',
+  `error_message` VARCHAR(500) DEFAULT NULL COMMENT '失败原因',
+  `duration` INT DEFAULT NULL COMMENT '处理耗时,毫秒',
+  `source_ip` VARCHAR(64) DEFAULT NULL COMMENT '来源IP',
+  `create_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '调用时间',
+  `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除:0-未删除,1-已删除',
+  PRIMARY KEY (`id`),
+  KEY `idx_icl_biz_no` (`biz_no`),
+  KEY `idx_icl_status` (`result_status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='入站调用日志表';
+
+DELETE FROM inbound_call_log;
+
+INSERT INTO inbound_call_log
+(source_system, api_path, api_name, biz_type, biz_no, request_body, response_body,
+ result_status, error_message, duration, source_ip, create_at) VALUES
+('CRM', '/api/external/shipping-tasks/receive', '发运任务下发', 'TASK_RECEIVE', 'FY202610130001',
+ '{"applyNo":"APPLY-20261013-001","customerName":"合肥深向供应链","deliveryAddress":"上海市","operator":"CRM 系统","vehicles":[{"orderNo":"DD-20261013-001","vin":"LZXBCGH48P1D20010"}]}',
+ '{"code":"00000","message":"success","data":{"taskNos":["FY202610130001"]}}',
+ 'SUCCESS', NULL, 128, '10.10.1.21', '2026-10-13 09:55:00'),
+('CRM', '/api/external/shipping-tasks/receive', '发运任务下发', 'TASK_RECEIVE', NULL,
+ '{"applyNo":"APPLY-20261012-900","customerName":"测试客户","vehicles":[{"orderNo":"DD-20261012-900","vin":"LZXBCGH48P1D2X010"}]}',
+ '{"code":"A0002","message":"第 1 台车的 VIN 格式不正确，应为 17 位","data":null}',
+ 'FAIL', '报文校验失败：VIN LZXBCGH48P1D2X010 格式不正确，应为 17 位', 36, '10.10.1.21', '2026-10-12 15:20:00'),
+('CRM', '/api/external/shipping-tasks/cancel', '发运任务取消', 'TASK_CANCEL', 'FY202610120001',
+ '{"applyNo":"APPLY-20261012-001","reason":"客户改为自提","operator":"CRM 系统"}',
+ '{"code":"00000","message":"success","data":{"taskNo":"FY202610120001"}}',
+ 'SUCCESS', NULL, 52, '10.10.1.21', '2026-10-12 11:00:00'),
+('SHIQIAO', '/api/external/shipping-tasks/accept', '承运商接单上报', 'TASK_ACCEPT', 'FY202610130001',
+ '{"taskNo":"FY202610130001","transportNo":"SQ202610130001","acceptTime":"2026-10-13 11:00:00"}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 45, '172.16.8.11', '2026-10-13 11:00:01'),
+('SHIQIAO', '/api/external/shipping-tasks/pickup', '提车上报', 'TASK_PICKUP', 'FY202610130001',
+ '{"taskNo":"FY202610130001","transportNo":"SQ202610130001","pickupTime":"2026-10-13 14:30:00","pickupPhotos":["https://oss.example.com/pickup/FY202610130001-1.jpg"]}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 88, '172.16.8.11', '2026-10-13 14:30:02'),
+('SHIQIAO', '/api/external/tracking/report', '在途点位上报', 'TRACKING_REPORT', 'FY202610140001',
+ '{"taskNo":"FY202610140001","longitude":117.283042,"latitude":31.86119,"speed":62,"reportTime":"2026-10-14 10:00:00"}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 30, '172.16.8.11', '2026-10-14 10:00:01'),
+('SHIQIAO', '/api/external/tracking/report', '在途点位上报', 'TRACKING_REPORT', 'FY202610999001',
+ '{"taskNo":"FY202610999001","longitude":116.397128,"latitude":39.916527,"speed":55,"reportTime":"2026-10-14 11:00:00"}',
+ '{"code":"D0003","message":"发运任务不存在","data":null}',
+ 'FAIL', '按任务单号 FY202610999001 未匹配到发运任务，点位未落库', 28, '172.16.8.11', '2026-10-14 11:00:02'),
+('SHIQIAO', '/api/external/shipping-tasks/arrive', '司机到达上报', 'DRIVER_ARRIVE', 'FY202610140001',
+ '{"taskNo":"FY202610140001","arriveTime":"2026-10-14 19:50:00","longitude":114.305215,"latitude":30.592935,"locationDesc":"交付地停车场"}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 61, '172.16.8.12', '2026-10-14 19:50:03'),
+('SHIQIAO', '/api/external/esign/receipt-sync', '回单同步', 'RECEIPT_SYNC', 'FY202610140001',
+ '{"taskNo":"FY202610140001","esignNo":"ES202610140001","signTime":"2026-10-14 20:00:00"}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 40, '172.16.8.12', '2026-10-14 20:00:02'),
+('SHIQIAO', '/api/external/drivers/sync', '司机信息同步', 'DRIVER_SYNC', NULL,
+ '{"drivers":[{"name":"张伟","phone":"13800001111","idCard":"3401**********1234","carrierName":"狮桥物流股份有限公司"}]}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 55, '172.16.8.11', '2026-10-15 08:30:00'),
+('WMS', '/api/external/wms/outbound-status', '出库状态推送', 'OUTBOUND_STATUS', 'FY202610190001',
+ '{"taskNo":"FY202610190001","orderNo":"DD-20261019-001","outboundTime":"2026-10-20 08:00:00","status":"OUT"}',
+ '{"code":"00000","message":"success","data":null}',
+ 'SUCCESS', NULL, 47, '10.20.3.8', '2026-10-20 08:00:05'),
+('WMS', '/api/external/wms/outbound-status', '出库状态推送', 'OUTBOUND_STATUS', 'FY202610199901',
+ '{"taskNo":"FY202610199901","orderNo":"DD-20261019-990","outboundTime":"2026-10-21 09:00:00","status":"OUT"}',
+ '{"code":"D0003","message":"发运任务不存在","data":null}',
+ 'FAIL', '按任务单号 FY202610199901 未匹配到发运任务，出库状态未更新', 33, '10.20.3.8', '2026-10-21 09:00:04');

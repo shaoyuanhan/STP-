@@ -96,8 +96,8 @@ const MODULES = [
     ],
   },
   {
-    code: 'operationLogs', name: '操作日志', kind: 'PLATFORM',
-    actions: [{ code: 'operationLogs:view', name: '查看' }],
+    code: 'outboundRecords', name: '系统日志', kind: 'PLATFORM',
+    actions: [{ code: 'outboundRecords:view', name: '查看' }],
   },
   {
     code: 'portal-dashboard', name: '承运商工作台', kind: 'CARRIER',
@@ -269,7 +269,7 @@ async function ensureAccess() {
     }
   }
 
-  await query("DELETE FROM sys_role_perm WHERE perm_code = 'portal.operationLogs:view'");
+  await query("UPDATE sys_role_perm SET perm_code = 'portal.outboundRecords:view' WHERE perm_code = 'portal.operationLogs:view'");
 
   const typeToCode = {
     ADMIN: 'PLATFORM001',

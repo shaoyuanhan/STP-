@@ -2,14 +2,20 @@
 /**
  * 承运商电子签列表。只看本承运商运单上的电子签，不混进运输任务表。
  */
-import { h, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref } from 'vue'
+import { NButton, useMessage } from 'naive-ui'
 import type { DataTableColumns, SelectOption } from 'naive-ui'
 import StatusTag from '@/components/StatusTag.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
+import DetailSection from '@/components/DetailSection.vue'
+import EsignFlowSections from '@/components/EsignFlowSections.vue'
 import { fetchCarrierEsigns } from '@/services/portal'
 import type { CarrierEsignRow } from '@/services/portal'
-import { datetime } from '@/utils/format'
+import { fetchEsignFlow, pickKindHeader, splitEsignFlows } from '@/services/esigns'
+import type { EsignFlow } from '@/services/esigns'
+
+const message = useMessage()
 
 const loading = ref(false)
 const list = ref<CarrierEsignRow[]>([])
@@ -23,19 +29,15 @@ const query = reactive({
 })
 
 const statusOptions: SelectOption[] = [
-  { label: '签署中', value: 'WAIT_SIGN' },
-  { label: '已完成', value: 'SIGNED' },
-  { label: '已撤销', value: 'REVOKED' },
-  { label: '已过期', value: 'EXPIRED' },
-  { label: '已拒签', value: 'REJECTED' },
+  { label: '深向-物流:待物流签署', value: '深向-物流:待物流签署' },
+  { label: '深向-物流:已完成签署', value: '深向-物流:已完成签署' },
+  { label: '深向-物流-客户:待客户签署', value: '深向-物流-客户:待客户签署' },
+  { label: '深向-物流-客户:待物流签署', value: '深向-物流-客户:待物流签署' },
+  { label: '已完成签署', value: '已完成签署' },
 ]
 
 function kindOf(row: CarrierEsignRow) {
-  const customer = String(row.sign_party || '').includes('客户')
-  const suffix = String(row.task_no || row.esign_id || row.id || '').replace(/^FY/, '')
   return {
-    id: `${customer ? 'ES-CUST-' : 'ES-DW-'}${suffix}`,
-    type: customer ? '客户交接单' : '物流交接单',
     consignor: row.party_consignor || '-',
     carrier: row.party_carrier || '-',
     customer: row.party_customer || '-',
@@ -43,31 +45,33 @@ function kindOf(row: CarrierEsignRow) {
 }
 
 const columns: DataTableColumns<CarrierEsignRow> = [
-  {
-    title: '电子签 ID',
-    key: 'esign_id',
-    width: 190,
-    ellipsis: { tooltip: true },
-    render: (row) => kindOf(row).id,
-  },
+  { title: 'VIN', key: 'vin', width: 180, ellipsis: { tooltip: true }, render: (row) => row.vin || '-' },
   { title: '任务单号', key: 'task_no', width: 155, ellipsis: { tooltip: true }, render: (row) => row.task_no || '-' },
   { title: '订单号', key: 'order_no', width: 145, ellipsis: { tooltip: true }, render: (row) => row.order_no || '-' },
-  { title: 'VIN', key: 'vin', width: 180, ellipsis: { tooltip: true }, render: (row) => row.vin || '-' },
-  { title: '签署类型', key: 'sign_type', width: 120, render: (row) => kindOf(row).type },
   { title: '委托方', key: 'consignor', width: 160, ellipsis: { tooltip: true }, render: (row) => kindOf(row).consignor },
   { title: '承运商', key: 'carrier', width: 180, ellipsis: { tooltip: true }, render: (row) => kindOf(row).carrier },
   { title: '客户', key: 'signer_customer', width: 200, ellipsis: { tooltip: true }, render: (row) => kindOf(row).customer },
   {
     title: '签署状态',
     key: 'sign_status',
-    width: 96,
-    render: (row) => h(StatusTag, { type: 'esign', value: row.sign_status }),
+    width: 220,
+    render: (row) =>
+      row.sign_status
+        ? h(StatusTag, { type: 'esign', value: row.sign_status })
+        : '-',
   },
   {
-    title: '签署时间',
-    key: 'sign_time',
-    width: 170,
-    render: (row) => (row.sign_time ? datetime(row.sign_time) : '-'),
+    title: '操作',
+    key: 'actions',
+    width: 100,
+    align: 'center',
+    fixed: 'right',
+    render: (row) =>
+      h(
+        NButton,
+        { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
+        { default: () => '详情' },
+      ),
   },
 ]
 
@@ -102,6 +106,45 @@ function reset() {
 }
 
 onMounted(load)
+
+const showDrawer = ref(false)
+const selectedRow = ref<CarrierEsignRow | null>(null)
+const flows = ref<EsignFlow[]>([])
+const vinRecords = ref<CarrierEsignRow[]>([])
+const flowLoading = ref(false)
+
+async function openDetail(row: CarrierEsignRow) {
+  selectedRow.value = row
+  flows.value = []
+  vinRecords.value = []
+  showDrawer.value = true
+  if (!row.vin) return
+  flowLoading.value = true
+  try {
+    const [flowRows, page] = await Promise.all([
+      fetchEsignFlow(row.vin),
+      fetchCarrierEsigns({ vin: row.vin, page: 1, size: 100, ungrouped: 1 }),
+    ])
+    flows.value = flowRows
+    const listed = page.list ?? []
+    const extras = flowRows.map((item) => ({
+      esign_id: item.esign_id,
+      sign_status: item.record_status || item.sign_status,
+      party_customer: item.party_customer,
+      sign_party: item.sign_party,
+      sign_type: item.sign_type,
+    }))
+    vinRecords.value = [...listed, ...extras] as CarrierEsignRow[]
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '流转记录加载失败')
+  } finally {
+    flowLoading.value = false
+  }
+}
+
+const splitFlows = computed(() => splitEsignFlows(flows.value, vinRecords.value))
+const logisticsHeader = computed(() => pickKindHeader(vinRecords.value, flows.value, 'logistics'))
+const customerHeader = computed(() => pickKindHeader(vinRecords.value, flows.value, 'customer'))
 </script>
 
 <template>
@@ -125,18 +168,15 @@ onMounted(load)
     </n-card>
 
     <n-card class="table-card" :bordered="false">
-      <div class="table-toolbar">
-        <span class="table-toolbar__hint">共 {{ total }} 条电子签，仅本承运商运单</span>
-      </div>
       <n-data-table
         remote
         size="small"
         :columns="columns"
         :data="list"
         :loading="loading"
-        :row-key="(row: CarrierEsignRow) => row.id"
+        :row-key="(row: CarrierEsignRow) => row.vin || String(row.id)"
         :bordered="false"
-        :scroll-x="1774"
+        :scroll-x="1280"
       />
       <div class="page-pager">
         <n-pagination
@@ -151,14 +191,45 @@ onMounted(load)
         />
       </div>
     </n-card>
+
+    <n-drawer v-model:show="showDrawer" :width="'min(860px, 94vw)'" placement="right">
+      <n-drawer-content :title="`电子签详情 · ${selectedRow?.vin || ''}`" closable :native-scrollbar="false">
+        <div v-if="selectedRow" class="esign-detail">
+          <DetailSection title="关联任务" :column="2">
+            <n-descriptions-item label="任务单号">{{ selectedRow.task_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="订单号">{{ selectedRow.order_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="发运申请号">{{ selectedRow.apply_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="VIN">{{ selectedRow.vin || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="任务状态" :span="2">
+              <StatusTag v-if="selectedRow.task_status" type="task" :value="selectedRow.task_status" />
+              <span v-else>-</span>
+            </n-descriptions-item>
+          </DetailSection>
+          <EsignFlowSections
+            :loading="flowLoading"
+            :logistics="splitFlows.logistics"
+            :customer="splitFlows.customer"
+            :logistics-record="logisticsHeader"
+            :customer-record="customerHeader"
+          />
+        </div>
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 
 <style scoped>
+.esign-status-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .page-pager {
   display: flex;
   justify-content: flex-end;
   margin-top: 10px;
   padding: 0 15px;
 }
+
 </style>

@@ -323,14 +323,14 @@ CREATE TABLE `freight_adjust_log` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运费调整记录表';
 
 -- ---------------------------------------------------------------------
--- 11. esign_record 电子签台账表（按 VIN+发运申请号匹配任务）
+-- 11. esign_record 电子签台账表（以 VIN 为主键挂电子签号；一签多 VIN：电子签+VIN 为一行明细）
 -- ---------------------------------------------------------------------
 CREATE TABLE `esign_record` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `esign_id` VARCHAR(64) NOT NULL COMMENT '电子签ID,CRM同步,唯一',
+  `esign_id` VARCHAR(64) NOT NULL COMMENT '电子签ID,CRM同步,同一电子签可覆盖多个VIN,与VIN联合唯一',
   `task_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '发运任务ID,VIN+申请单号匹配',
   `task_no` VARCHAR(32) DEFAULT NULL COMMENT '任务单号',
-  `vin` VARCHAR(17) DEFAULT NULL COMMENT 'VIN码',
+  `vin` VARCHAR(17) DEFAULT NULL COMMENT 'VIN码,业务主键,每台车至多一条待签署(当前)电子签明细,更换电子签由CRM同步',
   `apply_no` VARCHAR(64) DEFAULT NULL COMMENT '发运申请单号',
   `sign_type` VARCHAR(32) DEFAULT NULL COMMENT '签署类型,如物流电子签',
   `trigger_node` VARCHAR(64) DEFAULT NULL COMMENT '触发节点,如CRM完成发运申请',
@@ -339,21 +339,37 @@ CREATE TABLE `esign_record` (
   `party_carrier` VARCHAR(128) DEFAULT NULL COMMENT '承运商名称,CRM电子签下发,与运单承运商同名',
   `party_customer` VARCHAR(128) DEFAULT NULL COMMENT '客户名称,仅客户交接单由CRM下发,与运单客户同名',
   `initiate_time` DATETIME DEFAULT NULL COMMENT '发起时间,取接收日期',
-  `sign_status` VARCHAR(16) NOT NULL DEFAULT 'WAIT_SIGN' COMMENT '签署状态:WAIT_SIGN-待签署,SIGNED-已签署,CANCELLED-已取消',
-  `sign_time` DATETIME DEFAULT NULL COMMENT '签署完成时间,狮桥回传',
+  `sign_status` VARCHAR(64) NOT NULL DEFAULT '未签署' COMMENT '签署状态:全量透传CRM原文(未签署/深向-客户-待客户签署/深向-物流-待物流签署/深向-物流-完成签署/深向-物流-客户-待客户签署/深向-物流-客户-待物流签署/已完成签署),STP叠加态:已更换(CRM更换电子签时旧活跃明细)/已取消(任务取消联动)',
+  `sign_time` DATETIME DEFAULT NULL COMMENT '最近一步的签署完成时间,与分步时间同步',
+  `logistics_sign_time` DATETIME DEFAULT NULL COMMENT '物流签署完成时间,物流步骤完成时写入,后续步骤不覆盖',
+  `customer_sign_time` DATETIME DEFAULT NULL COMMENT '客户签署完成时间,客户步骤完成时写入;物流交接单为空',
   `receipt_time` DATETIME DEFAULT NULL COMMENT '签收回执确认时间',
   `create_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '创建人ID',
   `create_name` VARCHAR(64) DEFAULT NULL COMMENT '创建人姓名,CRM同步记CRM系统',
   `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '更新人ID',
-  `update_name` VARCHAR(64) DEFAULT NULL COMMENT '更新人姓名,狮桥回传记狮桥物流',
+  `update_name` VARCHAR(64) DEFAULT NULL COMMENT '更新人姓名,CRM/狮桥同步记来源系统',
   `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除:0-未删除,1-已删除',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_esign_id` (`esign_id`),
+  UNIQUE KEY `uk_esign_vin` (`esign_id`, `vin`),
+  KEY `idx_vin` (`vin`),
   KEY `idx_task_no` (`task_no`),
   KEY `idx_sign_status` (`sign_status`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电子签台账表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电子签台账表(以VIN为主键挂电子签号,一签多VIN,电子签+VIN一行明细)';
+
+-- 一台车当前只保留一条签署状态。每次状态更新追加一条流转，详情按 VIN 回看。
+CREATE TABLE `esign_flow` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `vin` VARCHAR(17) NOT NULL COMMENT 'VIN，流转按车回看',
+  `esign_id` VARCHAR(64) NOT NULL COMMENT '当时的电子签 ID',
+  `esign_record_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '对应台账明细',
+  `sign_status` VARCHAR(64) NOT NULL COMMENT '该次更新后的签署状态',
+  `event_time` DATETIME NOT NULL COMMENT '该次状态变更的 CRM 同步时间',
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '写入时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_esign_flow_vin` (`vin`, `event_time`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='电子签流转记录';
 
 -- ---------------------------------------------------------------------
 -- 12. sys_file_meta 文件元数据表
@@ -536,5 +552,57 @@ CREATE TABLE `sys_sequences` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_seq_key` (`seq_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单据序列号表';
+
+-- ---------------------------------------------------------------------
+-- 17. outbound_retry_record 外呼调用记录表
+-- ---------------------------------------------------------------------
+CREATE TABLE `outbound_retry_record` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `biz_type` VARCHAR(32) NOT NULL COMMENT '业务类型:TASK_PUSH_SQ-发运任务推送狮桥,TASK_CANCEL_PUSH_SQ-取消派单推送狮桥,RECEIPT_PUSH_CRM-回单推送CRM,OUTBOUND_PUSH_WMS-出库推送WMS',
+  `biz_no` VARCHAR(64) NOT NULL COMMENT '业务单号,任务单号',
+  `target_system` VARCHAR(16) NOT NULL COMMENT '目标系统:SQ/CRM/WMS',
+  `request_url` VARCHAR(255) DEFAULT NULL COMMENT '请求地址',
+  `request_body` TEXT COMMENT '请求报文JSON',
+  `response_body` TEXT COMMENT '响应报文JSON',
+  `retry_count` INT NOT NULL DEFAULT 0 COMMENT '已重试次数',
+  `max_retry_count` INT NOT NULL DEFAULT 5 COMMENT '最大重试次数',
+  `next_retry_time` DATETIME DEFAULT NULL COMMENT '下次重试时间,成功记录为空',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'WAIT' COMMENT '状态:WAIT-待重试,SUCCESS-调用成功,FAIL-调用失败',
+  `last_error` VARCHAR(500) DEFAULT NULL COMMENT '最近一次错误信息',
+  `create_id` BIGINT DEFAULT NULL COMMENT '创建人ID',
+  `create_name` VARCHAR(64) DEFAULT NULL COMMENT '创建人姓名',
+  `create_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_id` BIGINT DEFAULT NULL COMMENT '更新人ID',
+  `update_name` VARCHAR(64) DEFAULT NULL COMMENT '更新人姓名',
+  `update_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除:0-未删除,1-已删除',
+  `carrier_id` BIGINT DEFAULT NULL COMMENT '承运商ID,承运商接口外呼补偿时按承运商过滤',
+  PRIMARY KEY (`id`),
+  KEY `idx_orr_biz_no` (`biz_no`),
+  KEY `idx_orr_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='外呼调用记录表';
+
+-- ---------------------------------------------------------------------
+-- 18. inbound_call_log 入站调用日志表
+-- ---------------------------------------------------------------------
+CREATE TABLE `inbound_call_log` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `source_system` VARCHAR(16) NOT NULL COMMENT '来源系统:CRM-客户关系管理,SHIQIAO-狮桥TMS,WMS-仓储管理系统',
+  `api_path` VARCHAR(128) NOT NULL COMMENT '接口路径',
+  `api_name` VARCHAR(64) DEFAULT NULL COMMENT '接口中文名',
+  `biz_type` VARCHAR(32) DEFAULT NULL COMMENT '业务类型:TASK_RECEIVE-发运任务下发,TASK_CANCEL-任务取消,TASK_CANCEL_CHECK-取消校验,ESIGN_SYNC-电子签同步,RECEIPT_SYNC-回单同步,DRIVER_SYNC-司机同步,TRACKING_REPORT-在途点位上报,DRIVER_ARRIVE-司机到达上报,TASK_ACCEPT-承运商接单,TASK_PICKUP-提车上报,OUTBOUND_STATUS-出库状态',
+  `biz_no` VARCHAR(64) DEFAULT NULL COMMENT '业务单号,任务单号',
+  `request_body` TEXT COMMENT '请求报文JSON',
+  `response_body` TEXT COMMENT '响应报文JSON',
+  `result_status` VARCHAR(16) NOT NULL DEFAULT 'SUCCESS' COMMENT '调用结果:SUCCESS-处理成功,FAIL-处理失败',
+  `error_message` VARCHAR(500) DEFAULT NULL COMMENT '失败原因',
+  `duration` INT DEFAULT NULL COMMENT '处理耗时,毫秒',
+  `source_ip` VARCHAR(64) DEFAULT NULL COMMENT '来源IP',
+  `create_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '调用时间',
+  `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除:0-未删除,1-已删除',
+  PRIMARY KEY (`id`),
+  KEY `idx_icl_biz_no` (`biz_no`),
+  KEY `idx_icl_status` (`result_status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='入站调用日志表';
 
 SET FOREIGN_KEY_CHECKS = 1;
