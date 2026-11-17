@@ -45,13 +45,13 @@ const LATEST_TRACK_JOIN = `LEFT JOIN (
      ) lm ON lm.task_id = t.id
      LEFT JOIN transport_track tr ON tr.id = lm.max_id`;
 
-/** 列表公共 SELECT 片段（一车一单，VIN/车型取首条有效车辆明细） */
+/** 列表公共 SELECT 片段（一台任务可挂多 VIN，与电子签一签多 VIN 同口径） */
 const LIST_FIELDS = `t.id, t.task_no, t.order_no, t.apply_no, t.customer_name, t.status,
             t.ship_location, t.delivery_address, t.plan_freight, t.mileage,
             t.plan_pickup_date, t.ship_time,
             t.outbound_date, t.arrive_time, t.finish_time, t.create_time, t.version,
-            (SELECT v.vin FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vins,
-            (SELECT v.vehicle_model FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vehicle_models,
+            (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
+            (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
             c.carrier_name, d.driver_name, d.phone AS driver_phone,
             tr.transport_no, tr.location_desc, tr.longitude, tr.latitude, tr.speed, tr.report_time`;
 
@@ -229,8 +229,8 @@ router.get('/tasks/:id', wrap(async (req, res) => {
   const nowText = shanghaiNowText();
   const [task] = await query(
     `SELECT t.*, c.carrier_name, d.driver_name, d.phone AS driver_phone,
-            (SELECT v.vin FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vins,
-            (SELECT v.vehicle_model FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vehicle_models,
+            (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
+            (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
             ${timelinessSql(nowText)} AS timeliness
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id

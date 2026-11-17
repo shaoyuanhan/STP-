@@ -1286,7 +1286,10 @@ async function appendEsignFlow(conn, row) {
 
 /** 状态一次跳到后面时，把还没记过的前序步骤补上。每一步都写下这次 CRM 同步时间。 */
 async function appendReachedStatus(conn, row) {
-  const [haveRows] = await conn.query('SELECT sign_status FROM esign_flow WHERE esign_id = ?', [row.esignId]);
+  const [haveRows] = await conn.query(
+    'SELECT sign_status FROM esign_flow WHERE esign_id = ? AND vin = ?',
+    [row.esignId, row.vin]
+  );
   const have = new Set(haveRows.map((item) => item.sign_status));
   const syncedAt = row.eventTime || row.startedAt || nowStr();
   const allowed = new Set(

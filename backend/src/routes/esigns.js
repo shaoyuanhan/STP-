@@ -1,7 +1,7 @@
 /**
  * 电子签章 - 电子签台账（契约 5.7）
  * 行粒度：以 VIN 为主键挂电子签号，一个电子签+一个 VIN 为一行明细（一签多 VIN 拆行），列表按 VIN 分组
- * 签署状态：签署中 / 已完成 / 已撤销 / 已过期 / 已拒签。
+ * 签署状态透传 CRM 原文；列表「签署状态」取当前未废弃客户单，否则取物流单。
  */
 const { Router } = require('express');
 const { query } = require('../db');
@@ -30,28 +30,8 @@ const ESIGN_QUERY_ALIASES = {
   applyNo: 'apply_no',
   signStatus: 'sign_status',
 };
-const SIGN_STATUS_LABELS = {
-  WAIT_SIGN: '签署中',
-  SIGNED: '已完成',
-  REVOKED: '已撤销',
-  EXPIRED: '已过期',
-  REJECTED: '已拒签',
-  CANCELLED: '已撤销',
-};
-const ESIGN_STATUS_BY_CODE = {
-  1: 'WAIT_SIGN',
-  2: 'SIGNED',
-  3: 'REVOKED',
-  5: 'EXPIRED',
-  7: 'REJECTED',
-};
-
 function esignQuery(req) {
-  const q = queryOf(req, ESIGN_QUERY_ALIASES);
-  if (q.sign_status !== undefined && q.sign_status !== '') {
-    q.sign_status = ESIGN_STATUS_BY_CODE[q.sign_status] || q.sign_status;
-  }
-  return q;
+  return queryOf(req, ESIGN_QUERY_ALIASES);
 }
 
 /** 列表与导出共用筛选：esign_id/task_no/vin/order_no/apply_no/sign_status（CRM 原文透传等值匹配）/委托方/承运商/客户 */
@@ -110,8 +90,8 @@ const ESIGN_EXPORT_COLUMNS = [
   { header: '承运商', value: (r) => text(r.party_carrier), width: 22 },
   { header: '客户', value: (r) => text(r.party_customer), width: 24 },
   { header: '发起时间', value: (r) => dateTime(r.initiate_time), width: 18 },
-  { header: '物流电子签状态', value: (r) => SIGN_STATUS_LABELS[r.logistics_sign_status] || r.logistics_sign_status, width: 22 },
-  { header: '客户电子签状态', value: (r) => SIGN_STATUS_LABELS[r.customer_sign_status] || r.customer_sign_status, width: 22 },
+  { header: '物流电子签状态', value: (r) => text(r.logistics_sign_status), width: 22 },
+  { header: '客户电子签状态', value: (r) => text(r.customer_sign_status), width: 22 },
   { header: '物流签署时间', value: (r) => dateTime(r.logistics_sign_time), width: 18 },
   { header: '客户签署时间', value: (r) => dateTime(r.customer_sign_time), width: 18 },
   { header: '任务状态', value: (r) => TASK_STATUS_LABELS[r.task_status] || text(r.task_status), width: 14 },
@@ -136,6 +116,24 @@ async function recordsForVins(vins) {
   );
 }
 
+/** 列表/导出共用：先按 VIN 收成一行，再按列表「签署状态」列筛（客户现态，否则物流现态） */
+async function groupedVinRows(q) {
+  const statusFilter = String(q.sign_status || '').trim();
+  const { whereSql, params } = esignWhere({ ...q, sign_status: '' });
+  const vinRows = await query(
+    `SELECT e.vin FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id
+     ${whereSql}
+     GROUP BY e.vin
+     ORDER BY (e.vin IS NULL), e.vin ASC
+     LIMIT 50000`,
+    params
+  );
+  const records = await recordsForVins(vinRows.map((row) => row.vin));
+  const rows = groupEsignRowsByVin(records);
+  if (!statusFilter) return rows;
+  return rows.filter((row) => row.sign_status === statusFilter);
+}
+
 /** 台账列表：默认按 VIN 一行；ungrouped=1 时仍按电子签记录返回（详情用） */
 const listEsigns = wrap(async (req, res) => {
   const q = esignQuery(req);
@@ -158,42 +156,13 @@ const listEsigns = wrap(async (req, res) => {
     return;
   }
 
-  const totalRows = await query(
-    `SELECT COUNT(*) AS n FROM (
-       SELECT e.vin FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id
-       ${whereSql} GROUP BY e.vin
-     ) grouped`,
-    params
-  );
-  const vinRows = await query(
-    `SELECT e.vin FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id
-     ${whereSql}
-     GROUP BY e.vin
-     ORDER BY (e.vin IS NULL), e.vin ASC
-     LIMIT ? OFFSET ?`,
-    [...params, size, offset]
-  );
-  const vins = vinRows.map((row) => row.vin);
-  const records = await recordsForVins(vins);
-  const byVin = groupEsignRowsByVin(records);
-  const order = new Map(vins.map((vin, index) => [vin, index]));
-  byVin.sort((a, b) => (order.get(a.vin) ?? 0) - (order.get(b.vin) ?? 0));
-  ok(res, pageData(byVin, Number(totalRows[0].n), page, size));
+  const byVin = await groupedVinRows(q);
+  ok(res, pageData(byVin.slice(offset, offset + size), byVin.length, page, size));
 });
 
-/** 导出：按当前筛选条件导出全部（不分页） */
+/** 导出：按当前筛选条件导出全部（不分页），行口径与列表同一套 VIN 聚合 */
 const exportEsigns = wrap(async (req, res) => {
-  const { whereSql, params } = esignWhere(esignQuery(req));
-  const vinRows = await query(
-    `SELECT e.vin FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id
-     ${whereSql}
-     GROUP BY e.vin
-     ORDER BY (e.vin IS NULL), e.vin ASC
-     LIMIT 50000`,
-    params
-  );
-  const records = await recordsForVins(vinRows.map((row) => row.vin));
-  const rows = groupEsignRowsByVin(records);
+  const rows = await groupedVinRows(esignQuery(req));
   sendXlsx(res, { prefix: '电子签台账', sheetName: '电子签', columns: ESIGN_EXPORT_COLUMNS, rows });
 });
 

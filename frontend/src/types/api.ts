@@ -234,7 +234,6 @@ export interface OutboundRetryRecord {
   carrierId?: number | null
   canRetry?: boolean
   retryDisabledReason?: string | null
-  superseded?: boolean
 }
 
 export interface OutboundRetryResult {
@@ -288,7 +287,6 @@ export interface SystemLogEntry {
   createName?: string | null
   canRetry?: boolean
   retryDisabledReason?: string | null
-  superseded?: boolean
   apiPath?: string | null
   apiName?: string | null
   duration?: number | null

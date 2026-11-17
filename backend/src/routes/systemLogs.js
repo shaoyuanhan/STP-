@@ -75,6 +75,8 @@ function inputOf(req) {
     biz_type: source.biz_type ?? source.bizType,
     source_system: source.source_system ?? source.sourceSystem,
     target_system: source.target_system ?? source.targetSystem,
+    start_time: source.start_time ?? source.startTime,
+    end_time: source.end_time ?? source.endTime,
   };
 }
 

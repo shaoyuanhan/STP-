@@ -141,7 +141,8 @@ router.get('/esigns', wrap(async (req, res) => {
   like('t.order_no LIKE ?', req.query.order_no);
   like('e.vin LIKE ?', req.query.vin);
   const signStatus = String(req.query.sign_status ?? '').trim();
-  if (signStatus) {
+  const ungrouped = req.query.ungrouped === '1' || req.query.ungrouped === 1 || req.query.ungrouped === 'true';
+  if (ungrouped && signStatus) {
     where.push('e.sign_status = ?');
     params.push(signStatus);
   }
@@ -164,7 +165,6 @@ router.get('/esigns', wrap(async (req, res) => {
             e.sign_type, e.initiate_time, e.sign_time, e.logistics_sign_time, e.customer_sign_time,
             e.party_consignor, e.party_carrier, e.party_customer,
             t.order_no, t.customer_name, t.status AS task_status`;
-  const ungrouped = req.query.ungrouped === '1' || req.query.ungrouped === 1 || req.query.ungrouped === 'true';
   if (ungrouped) {
     const totalRows = await query(`SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, params);
     const list = await query(
@@ -178,17 +178,13 @@ router.get('/esigns', wrap(async (req, res) => {
     ok(res, pageData(list, Number(totalRows[0].n), page, size));
     return;
   }
-  const totalRows = await query(
-    `SELECT COUNT(*) AS n FROM (SELECT e.vin ${fromSql} ${whereSql} GROUP BY e.vin) grouped`,
-    params
-  );
   const vinRows = await query(
-    `SELECT e.vin ${fromSql} ${whereSql} GROUP BY e.vin ORDER BY e.vin ASC LIMIT ? OFFSET ?`,
-    [...params, size, offset]
+    `SELECT e.vin ${fromSql} ${whereSql} GROUP BY e.vin ORDER BY e.vin ASC LIMIT 50000`,
+    params
   );
   const vins = vinRows.map((row) => row.vin);
   if (!vins.length) {
-    ok(res, pageData([], Number(totalRows[0].n), page, size));
+    ok(res, pageData([], 0, page, size));
     return;
   }
   const visWhere = ['e.deleted = 0', 't.deleted = 0', filter.sql];
@@ -214,10 +210,9 @@ router.get('/esigns', wrap(async (req, res) => {
      ORDER BY e.vin, e.id ASC`,
     [...filter.params, ...vins]
   );
-  const byVin = groupEsignRowsByVin(records);
-  const order = new Map(vins.map((vin, index) => [vin, index]));
-  byVin.sort((a, b) => (order.get(a.vin) ?? 0) - (order.get(b.vin) ?? 0));
-  ok(res, pageData(byVin, Number(totalRows[0].n), page, size));
+  let byVin = groupEsignRowsByVin(records);
+  if (signStatus) byVin = byVin.filter((row) => row.sign_status === signStatus);
+  ok(res, pageData(byVin.slice(offset, offset + size), byVin.length, page, size));
 }));
 
 /** 各状态数量（工作台） */

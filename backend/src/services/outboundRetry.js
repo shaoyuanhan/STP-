@@ -14,11 +14,14 @@ const SQ_BIZ_TYPES = new Set(['TASK_PUSH_SQ', 'TASK_CANCEL_PUSH_SQ']);
 const RETRY_BACKOFF_MS = 5 * 60 * 1000;
 const inFlight = new Set();
 
-/** 人工重试是否开放：自动额度未用完（待重试且次数未到上限）不可点；达上限后的调用失败可点。 */
+/** 人工重试是否开放：仅调用失败（自动次数已用完）可点；待重试、调用成功均不可。 */
 function manualRetryAvailability(record) {
   const status = record.status || record.result_status || record.resultStatus;
   const retryCount = Number(record.retry_count ?? record.retryCount ?? 0);
   const maxRetryCount = Number(record.max_retry_count ?? record.maxRetryCount ?? 0);
+  if (status === 'FAIL') {
+    return { canRetry: true, reason: null };
+  }
   if (status === 'SUCCESS') {
     return { canRetry: false, reason: '该记录已调用成功，无需重试' };
   }
@@ -28,7 +31,7 @@ function manualRetryAvailability(record) {
       reason: `该记录仍在自动重试中，当前 ${retryCount}/${maxRetryCount}，次数尚未用完`,
     };
   }
-  return { canRetry: true, reason: null };
+  return { canRetry: false, reason: '仅调用失败且自动重试次数已用完后可人工重试' };
 }
 
 // 演示环境无真实外呼链路，按业务状态确定性模拟目标系统响应：

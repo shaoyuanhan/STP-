@@ -1,3 +1,7 @@
+/**
+ * 外呼记录详情与手动重试（系统日志统一列表走 /api/systemLogs）。
+ * 人工重试只允许调用失败（自动次数已用完）的记录。
+ */
 const { Router } = require('express');
 const { query } = require('../db');
 const { wrap, ok, errParam, errState, errNotFound, errBiz, pageOf, pageData } = require('../helpers');
