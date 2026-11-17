@@ -21,6 +21,7 @@ const ENDPOINT_META = [
   { match: /^\/sq\/shipping-tasks\/accept$/, biz_type: 'TASK_ACCEPT', api_name: '承运商接单上报', source: 'SHIQIAO' },
   { match: /^\/sq\/shipping-tasks\/cancel-accept$/, biz_type: 'TASK_CANCEL_ACCEPT', api_name: '承运商取消接单上报', source: 'SHIQIAO' },
   { match: /^\/sq\/shipping-tasks\/pickup$/, biz_type: 'TASK_PICKUP', api_name: '提车上报', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?shipping-tasks\/exception$/, biz_type: 'TASK_EXCEPTION', api_name: '运输异常上报', source: 'SHIQIAO' },
   { match: /^\/sq\/shipping-tasks\/arrive$/, biz_type: 'DRIVER_ARRIVE', api_name: '司机到达上报', source: 'SHIQIAO' },
   { match: /^\/wms\/outbound-status$/, biz_type: 'OUTBOUND_STATUS', api_name: '出库状态推送', source: 'WMS' },
 ];
@@ -36,7 +37,7 @@ function truncate(value) {
 
 // 报文中的任务单号／申请单号尽量抽取为业务单号，抽取不到留空（页面空显「—」）
 function extractBizNo(params) {
-  const no = String(params?.taskNo ?? params?.applyNo ?? '').trim();
+  const no = String(params?.taskNo ?? params?.applyNo ?? params?.reportNo ?? '').trim();
   return no || null;
 }
 

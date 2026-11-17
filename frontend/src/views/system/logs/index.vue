@@ -47,6 +47,7 @@ const INBOUND_BIZ_TYPES: Record<string, string> = {
   TASK_ACCEPT: '承运商接单上报',
   TASK_CANCEL_ACCEPT: '承运商取消接单上报',
   TASK_PICKUP: '提车上报',
+  TASK_EXCEPTION: '运输异常上报',
   OUTBOUND_STATUS: '出库状态推送',
 }
 const BIZ_TYPE_LABELS: Record<string, string> = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES }

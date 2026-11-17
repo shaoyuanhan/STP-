@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS `transport_exception` (
   `report_no` VARCHAR(64) NOT NULL COMMENT '异常编号,狮桥全局唯一幂等键',
   `task_id` BIGINT UNSIGNED NOT NULL COMMENT '发运任务ID',
   `exception_type` VARCHAR(64) NOT NULL COMMENT '异常类型',
-  `delay_days` INT NOT NULL DEFAULT 0 COMMENT '申报延期天数',
+  `delay_days` DECIMAL(5,1) NOT NULL DEFAULT 0 COMMENT '申报延期天数，0.5 表示半天',
   `reason` VARCHAR(500) NOT NULL COMMENT '异常原因',
   `reporter` VARCHAR(64) DEFAULT NULL COMMENT '上报人',
   `report_time` DATETIME NOT NULL COMMENT '上报时间',

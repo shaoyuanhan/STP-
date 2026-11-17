@@ -4,11 +4,12 @@ const {
   wrap, ok, errParam, errBiz, errState, errNotFound,
   pageOf, pageData, queryOf, cutStr, PRE_ARRIVAL_TASK_STATUSES,
 } = require('../helpers');
-const { verifyToken } = require('../services/security');
+const { requireAuth } = require('../services/security');
 const { loadAccess, applyTaskScope } = require('../services/access');
 const { createExceptionReviewOutbound } = require('../services/exceptionReviewOutbound');
 
 const router = Router();
+router.use(requireAuth(['ADMIN']));
 const REVIEW_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'];
 const QUERY_ALIASES = {
   taskNo: 'task_no',
@@ -19,16 +20,22 @@ const QUERY_ALIASES = {
   reportEnd: 'report_end',
 };
 
-async function authOf(req) {
-  const header = String(req.headers.authorization || '');
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const payload = verifyToken(token);
-  if (!payload?.sub || payload.type === 'DRIVER') return { payload: null, access: null };
-  return { payload, access: await loadAccess(payload.sub) };
+async function accessOf(req) {
+  return loadAccess(req.auth.sub);
 }
 
 function assertPermission(access, permission) {
-  if (access && !access.permissions.includes(permission)) throw errBiz('当前角色没有异常审批权限');
+  if (!access || !access.permissions.includes(permission)) {
+    throw errBiz(permission === 'exceptions:review' ? '当前角色没有异常审批权限' : '当前角色没有异常查看权限');
+  }
+}
+
+function assertTaskScope(access, task) {
+  if (!access || access.carriers === 'ALL') return;
+  const carrierId = Number(task.carrier_id);
+  if (!carrierId || !access.carriers.includes(carrierId)) {
+    throw errBiz('无权处理该承运商范围内的异常');
+  }
 }
 
 function hasValue(value) {
@@ -137,7 +144,7 @@ function viewOf(row) {
 }
 
 async function listExceptions(req, res) {
-  const { access } = await authOf(req);
+  const access = await accessOf(req);
   assertPermission(access, 'exceptions:view');
   const q = queryOf(req, QUERY_ALIASES);
   const { page, size, offset } = pageOf({ ...q, size: q.size ?? q.pageSize ?? 20 });
@@ -161,7 +168,7 @@ router.post('/queryPage', wrap(listExceptions));
 router.post('/:id/review', wrap(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) throw errParam('异常记录 ID 不正确');
-  const { payload, access } = await authOf(req);
+  const access = await accessOf(req);
   assertPermission(access, 'exceptions:review');
   const b = req.body || {};
   const result = String(b.result || '').trim().toUpperCase();
@@ -178,19 +185,23 @@ router.post('/:id/review', wrap(async (req, res) => {
     const [exceptionRows] = await conn.query('SELECT * FROM transport_exception WHERE id = ? FOR UPDATE', [id]);
     if (!exceptionRows.length) throw errNotFound('异常记录不存在');
     const exception = exceptionRows[0];
+    const [taskRows] = await conn.query('SELECT * FROM shipping_task WHERE id = ? AND deleted = 0 FOR UPDATE', [exception.task_id]);
+    if (!taskRows.length) throw errNotFound('关联运输任务不存在');
+    const task = taskRows[0];
+    assertTaskScope(access, task);
     if (exception.status !== 'PENDING') {
+      if (exception.status !== result) {
+        throw errState('该异常已审批，不能改为其他结果');
+      }
       const [rows] = await conn.query(`${selectSql()} WHERE e.id = ?`, [id]);
       return { row: rows[0], idempotent: true };
     }
     if (Number(exception.version) !== Number(b.version)) throw errState('异常记录已变化，请刷新后重试');
-    const [taskRows] = await conn.query('SELECT * FROM shipping_task WHERE id = ? AND deleted = 0 FOR UPDATE', [exception.task_id]);
-    if (!taskRows.length) throw errNotFound('关联运输任务不存在');
-    const task = taskRows[0];
     if (!PRE_ARRIVAL_TASK_STATUSES.includes(task.status)) {
       throw errState('任务已到达或已结束，异常审批已关闭');
     }
-    const reviewerId = Number(payload?.sub) || null;
-    const reviewerName = cutStr(payload?.name || String(b.reviewerName || '').trim() || '系统管理员', 64);
+    const reviewerId = Number(req.auth.sub) || null;
+    const reviewerName = cutStr(req.auth.name || '系统管理员', 64);
 
     if (result === 'APPROVED') {
       const approvedArriveTime = calculateApprovedArriveTime(task.predicted_arrive_time, exception.delay_days);

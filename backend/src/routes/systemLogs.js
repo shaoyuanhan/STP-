@@ -38,7 +38,8 @@ const INBOUND_BIZ_TYPES = {
   TASK_RECEIVE: '发运任务下发', TASK_CANCEL: '发运任务取消', TASK_CANCEL_CHECK: '取消校验',
   ESIGN_SYNC: '电子签同步', RECEIPT_SYNC: '回单同步', DRIVER_SYNC: '司机信息同步',
   TRACKING_REPORT: '在途点位上报', DRIVER_ARRIVE: '司机到达上报', TASK_ACCEPT: '承运商接单上报',
-  TASK_CANCEL_ACCEPT: '承运商取消接单上报', TASK_PICKUP: '提车上报', OUTBOUND_STATUS: '出库状态推送',
+  TASK_CANCEL_ACCEPT: '承运商取消接单上报', TASK_PICKUP: '提车上报', TASK_EXCEPTION: '运输异常上报',
+  OUTBOUND_STATUS: '出库状态推送',
 };
 const BIZ_TYPE_LABELS = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES };
 
