@@ -36,4 +36,10 @@ function resolveRegion(provinceCode, cityCode, districtCode) {
   return regionByCodes.get(`${provinceCode}:${cityCode}:${districtCode}`) || null;
 }
 
-module.exports = { regionOptions, resolveRegion };
+function resolveRegionByAdcode(adcode) {
+  const code = String(adcode || '').trim();
+  if (!/^\d{6}$/.test(code)) return null;
+  return resolveRegion(`${code.slice(0, 2)}0000`, `${code.slice(0, 4)}00`, code);
+}
+
+module.exports = { regionOptions, resolveRegion, resolveRegionByAdcode };

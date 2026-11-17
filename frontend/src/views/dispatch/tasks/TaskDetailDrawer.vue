@@ -3,7 +3,7 @@
  * 任务详情抽屉（契约 5.4 / PRD 3.③⑦）
  *
  * 分区：基础信息（含 CRM 备注）/ 物料明细（一车一单单车明细 + 运费）/
- *       发运信息 / 承运信息（派单备注 + 取消记录）/
+ *       发运信息 / 承运信息 /
  *       运输日志轴（status_log）
  *
  * 说明：基础信息/物料明细/发运信息/承运信息用公共 DetailSection；
@@ -12,7 +12,6 @@
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import DetailSection from '@/components/DetailSection.vue'
-import MoneyText from '@/components/MoneyText.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import TransportLogAxis from './TransportLogAxis.vue'
 import { getShippingTask } from '@/services/tasks'
@@ -118,29 +117,7 @@ function formatDelay(value: unknown): string | null {
   return parts.join(' ')
 }
 
-/** 派单备注：取最近一次派单/改派记录的 remark（契约：派单备注存 dispatch_record.remark） */
-const dispatchRemark = computed(() => {
-  const records = detail.value?.dispatchRecords ?? []
-  const hit = [...records].reverse().find((r) => r.action === 'DISPATCH' || r.action === 'REASSIGN')
-  return hit?.remark || ''
-})
-
-/** 取消记录：CRM 取消 + STP 取消派单记录（含当时承运商） */
-const cancelRecords = computed<string[]>(() => {
-  const list: string[] = []
-  const t = task.value
-  if (t?.cancel_reason) {
-    list.push(`${t.cancel_time ? `${datetime(t.cancel_time)} ` : ''}CRM 取消：${t.cancel_reason}`)
-  }
-  for (const record of detail.value?.dispatchRecords ?? []) {
-    if (record.action !== 'CANCEL_DISPATCH') continue
-    const time = record.dispatch_time ? `${datetime(record.dispatch_time)} ` : ''
-    const carrier = record.carrier_name ? `（承运商：${record.carrier_name}）` : ''
-    const text = [record.cancel_reason, record.remark].filter(Boolean).join('——')
-    list.push(`${time}取消派单${carrier}：${text}`)
-  }
-  return list
-})
+/** 派单备注、取消记录不在详情展示：取消原因与操作人以运输日志轴为准 */
 
 </script>
 
@@ -174,7 +151,6 @@ const cancelRecords = computed<string[]>(() => {
             <n-descriptions-item label="任务状态">
               <StatusTag type="task" :value="task.status" />
             </n-descriptions-item>
-            <n-descriptions-item label="订单号">{{ task.order_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运申请单号">{{ task.apply_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="客户名称（合同主体）">{{ task.customer_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="大区">{{ task.region || '-' }}</n-descriptions-item>
@@ -182,7 +158,6 @@ const cancelRecords = computed<string[]>(() => {
             <n-descriptions-item label="销售人员联系方式">
               {{ task.sales_phone ? formatPhone(task.sales_phone) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="创建人">{{ task.create_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="创建时间">
               {{ task.create_time ? datetime(task.create_time) : '-' }}
             </n-descriptions-item>
@@ -217,7 +192,7 @@ const cancelRecords = computed<string[]>(() => {
           <!-- 发运信息 -->
           <DetailSection title="发运信息">
             <n-descriptions-item label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="发运地点">{{ task.storage_location || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="存放地点">{{ task.storage_location || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
             <n-descriptions-item label="提车地区">{{ task.pickup_area || '-' }}</n-descriptions-item>
             <n-descriptions-item label="提车联系人">{{ task.pickup_contact || '-' }}</n-descriptions-item>
@@ -256,14 +231,17 @@ const cancelRecords = computed<string[]>(() => {
             <n-descriptions-item label="延期时间">
               {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="里程">
+            <n-descriptions-item label="CRM 计划里程">
               {{ hasValue(task.mileage) ? `${task.mileage} km` : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="计划运费">
-              <MoneyText :value="task.plan_freight" prefix="¥" bold />
+            <n-descriptions-item label="路线预算里程">
+              {{ hasValue(task.route_mileage) ? `${task.route_mileage} km` : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="实际运费">
-              <MoneyText :value="task.actual_freight" prefix="¥" bold />
+            <n-descriptions-item label="实际里程">
+              {{ hasValue(task.actual_mileage) ? `${task.actual_mileage} km` : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="实际终点" :span="3">
+              {{ task.actual_end_address || '-' }}
             </n-descriptions-item>
           </DetailSection>
 
@@ -280,21 +258,8 @@ const cancelRecords = computed<string[]>(() => {
               {{ task.driver_phone ? formatPhone(task.driver_phone) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="承运单号">{{ task.transport_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="计划提车日期">
+            <n-descriptions-item label="司机计划提车日期">
               {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item label="承运商预计到达时间">
-              {{ task.estimated_arrive_time ? datetime(task.estimated_arrive_time) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item label="派单备注" :span="3">
-              <span class="pre-wrap">{{ dispatchRemark || '-' }}</span>
-            </n-descriptions-item>
-            <n-descriptions-item v-if="cancelRecords.length" label="取消记录" :span="3">
-              <div class="cancel-records">
-                <div v-for="(item, index) in cancelRecords" :key="index" class="cancel-records__item">
-                  {{ item }}
-                </div>
-              </div>
             </n-descriptions-item>
           </DetailSection>
 
@@ -329,16 +294,5 @@ const cancelRecords = computed<string[]>(() => {
 .pre-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.cancel-records {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.cancel-records__item {
-  overflow-wrap: anywhere;
-  line-height: 1.6;
 }
 </style>

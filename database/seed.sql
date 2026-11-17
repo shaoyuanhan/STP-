@@ -42,6 +42,8 @@ INSERT INTO driver (driver_name, phone, id_card, carrier_id, license_no, license
 -- ---------------------------------------------------------------------
 -- 3. 发运任务（13 条，覆盖全部 9 种状态；均为一车一单，任务 12/13 同属发运申请 APPLY-20261020-001 用于一签多 VIN 演示）
 --    公共语境：深向重卡自合肥工厂发运；mileage 为 CRM 发运申请下发的线路里程
+--    字段口径：只填该状态阶段业务上应存在的值——待派单无承运商/司机/承运单号，到达前无到达时间与实际里程，
+--              未延期不记延期时间；已提车起补实际起点，已出库/在途补预计剩余分钟
 -- ---------------------------------------------------------------------
 INSERT INTO shipping_task
 (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address, receiver_phone,
@@ -81,8 +83,8 @@ INSERT INTO shipping_task
  1,4,8600.00,460.00,NULL,'IN_TRANSIT',NULL,NULL,NULL,5,'CRM 系统','2026-10-15 10:00:00'),
 -- 9 已到达（待对账运费单）
 ('FY202610140001','APPLY-20261014-001','SO-2610-0110','济南明湖汽车贸易有限公司','华东','吴敏','+8613700000001','山东省济南市','济南市历城区郭店街道临港路1号','+8613612340010',
- '深向科技合肥工厂','合肥整车库','送车','合肥市包河区上海路88号','2026-10-14','2026-10-14 14:50:00','2026-10-14 14:05:00','2026-10-15 18:40:00',NULL,
- 2,3,9600.00,640.00,9600.00,'ARRIVED',NULL,NULL,'等待客户签收交接',8,'CRM 系统','2026-10-14 09:00:00'),
+ '深向科技合肥工厂','合肥整车库','送车','合肥市包河区上海路88号','2026-10-14','2026-10-14 14:50:00','2026-10-14 14:05:00','2026-10-18 10:30:00',NULL,
+ 2,3,9600.00,640.00,9600.00,'ARRIVED',NULL,NULL,'京台高速封路绕行，晚于预测到达 18 小时',8,'CRM 系统','2026-10-14 09:00:00'),
 -- 10 已完结（运费单已对账且存在调整记录）
 ('FY202610130001','APPLY-20261013-001','SO-2610-0111','武汉顺凯汽车销售服务有限公司','华中','张倩','+8613700000002','湖北省武汉市','武汉市东西湖区金北一路特1号','+8613612340014',
  '深向科技合肥工厂','合肥整车库','送车','合肥市包河区上海路88号','2026-10-13','2026-10-13 15:00:00','2026-10-13 14:20:00','2026-10-14 09:30:00','2026-10-14 16:30:00',
@@ -106,6 +108,101 @@ UPDATE shipping_task
        pickup_address = '安徽省合肥市蜀山区锦绣社区江淮重卡厂',
        pickup_contact = '刘海滨',
        pickup_phone = '+8617755101872';
+
+UPDATE shipping_task
+   SET receiver_name = CASE id
+     WHEN 1 THEN '陈建国' WHEN 2 THEN '陈晓峰' WHEN 3 THEN '赵鹏飞'
+     WHEN 4 THEN '张伟' WHEN 5 THEN '刘洋' WHEN 6 THEN '陈晨'
+     WHEN 7 THEN '王磊' WHEN 8 THEN '周杰' WHEN 9 THEN '李强'
+     WHEN 10 THEN '吴昊' WHEN 11 THEN '陈宇'
+     WHEN 12 THEN '赵磊' WHEN 13 THEN '赵磊'
+     ELSE receiver_name END
+ WHERE id BETWEEN 1 AND 13;
+
+-- 流程节点演示值：CRM 起终点坐标、承运商接单回填、司机提车、到达实际起终点与里程
+UPDATE shipping_task
+   SET start_longitude = 117.309600, start_latitude = 31.821200
+ WHERE id BETWEEN 1 AND 13;
+
+UPDATE shipping_task
+   SET end_longitude = CASE id
+     WHEN 1 THEN 120.642400 WHEN 2 THEN 120.270000 WHEN 3 THEN 113.763000
+     WHEN 4 THEN 121.575000 WHEN 5 THEN 113.225000 WHEN 6 THEN 121.225000
+     WHEN 7 THEN 116.710000 WHEN 8 THEN 121.165000 WHEN 9 THEN 117.236000
+     WHEN 10 THEN 114.130000 WHEN 11 THEN 113.540000 WHEN 12 THEN 113.764000
+     WHEN 13 THEN 113.764000 END,
+       end_latitude = CASE id
+     WHEN 1 THEN 31.421000 WHEN 2 THEN 30.230000 WHEN 3 THEN 34.716000
+     WHEN 4 THEN 31.175000 WHEN 5 THEN 28.220000 WHEN 6 THEN 31.240000
+     WHEN 7 THEN 40.170000 WHEN 8 THEN 31.292000 WHEN 9 THEN 36.758000
+     WHEN 10 THEN 30.660000 WHEN 11 THEN 23.070000 WHEN 12 THEN 34.716000
+     WHEN 13 THEN 34.716000 END
+ WHERE id BETWEEN 1 AND 13;
+
+UPDATE shipping_task
+   SET transport_no = CONCAT('SQ', DATE_FORMAT(create_time, '%Y%m%d'), LPAD(id, 4, '0')),
+       estimated_arrive_time = CASE id
+     WHEN 5 THEN '2026-10-20 18:00:00' WHEN 6 THEN '2026-10-18 12:00:00'
+     WHEN 7 THEN '2026-10-19 12:00:00' WHEN 8 THEN '2026-10-16 18:00:00'
+     WHEN 9 THEN '2026-10-15 20:00:00' WHEN 10 THEN '2026-10-14 12:00:00'
+     WHEN 11 THEN '2026-10-15 12:00:00' WHEN 12 THEN '2026-10-21 18:00:00'
+     WHEN 13 THEN '2026-10-21 18:00:00' END
+ WHERE id BETWEEN 4 AND 13;
+
+UPDATE shipping_task
+   SET ship_time = '2026-10-12 10:10:00', outbound_date = '2026-10-12 10:15:00'
+ WHERE id = 11;
+UPDATE shipping_task SET ship_time = '2026-10-20 11:00:00' WHERE id IN (12, 13);
+
+UPDATE shipping_task
+   SET actual_mileage = 648.60,
+       actual_start_address = pickup_address,
+       actual_start_longitude = start_longitude,
+       actual_start_latitude = start_latitude,
+       actual_end_address = delivery_address,
+       actual_end_longitude = end_longitude,
+       actual_end_latitude = end_latitude
+ WHERE id = 9;
+
+UPDATE shipping_task
+   SET actual_mileage = 631.40,
+       actual_start_address = pickup_address,
+       actual_start_longitude = start_longitude,
+       actual_start_latitude = start_latitude,
+       actual_end_address = delivery_address,
+       actual_end_longitude = end_longitude,
+       actual_end_latitude = end_latitude
+ WHERE id = 10;
+
+-- 路线预算里程（route_mileage）：初始继承 CRM 计划里程，起终点编辑后再按最新坐标重算
+UPDATE shipping_task
+   SET route_mileage = mileage
+ WHERE id BETWEEN 1 AND 13;
+
+-- 客户预计提车时间：CRM 发运申请下发，全部任务均有值
+UPDATE shipping_task
+   SET customer_expected_pickup_time = CASE id
+     WHEN 1 THEN '2026-10-21 09:00:00' WHEN 2 THEN '2026-10-21 09:00:00' WHEN 3 THEN '2026-10-22 09:00:00'
+     WHEN 4 THEN '2026-10-19 09:00:00' WHEN 5 THEN '2026-10-19 09:00:00' WHEN 6 THEN '2026-10-17 09:00:00'
+     WHEN 7 THEN '2026-10-16 09:00:00' WHEN 8 THEN '2026-10-15 09:00:00' WHEN 9 THEN '2026-10-14 09:00:00'
+     WHEN 10 THEN '2026-10-13 09:00:00' WHEN 11 THEN '2026-10-12 09:00:00'
+     WHEN 12 THEN '2026-10-20 09:00:00' WHEN 13 THEN '2026-10-20 09:00:00' END
+ WHERE id BETWEEN 1 AND 13;
+
+-- 已提车及之后：实际起点取提车点（司机提车即记录，与到达后的实际终点成对）
+UPDATE shipping_task
+   SET actual_start_address = pickup_address,
+       actual_start_longitude = start_longitude,
+       actual_start_latitude = start_latitude
+ WHERE id IN (6, 7, 8, 9, 10, 11, 12, 13);
+
+-- 已出库/在途：预计剩余分钟按剩余导航里程 / 日均 500km 折算；详情打开时后端按最新点位重算
+UPDATE shipping_task
+   SET remaining_minutes = CASE id
+     WHEN 7 THEN 2880 WHEN 8 THEN 72 WHEN 12 THEN 43 WHEN 13 THEN 23 END
+ WHERE id IN (7, 8, 12, 13);
+
+-- 已到达/已完结：延期时间由文末统一按「实际到达 − 预测到达」补算，任务 9 为晚点样例、任务 10 为准点样例
 
 -- ---------------------------------------------------------------------
 -- 4. 任务车辆明细（一车一单：每个任务仅 1 台车，head.plan_freight 即该车计划运费）
@@ -187,7 +284,7 @@ INSERT INTO task_status_log (task_id, task_no, from_status, to_status, source, o
 (9,'FY202610140001','CARRIER_ACCEPTED','PICKED','SQ','狮桥物流','司机王海涛确认提车发运，提车照片已同步','["/static/uploads/demo/pickup-loading.jpg","/static/uploads/20261021/40956c2e-3c0f-4bc1-96d7-74dd0e5c3feb.png","/static/uploads/20261022/62a1c141-7363-4e73-88ef-1bb8d9d9ba39.jpg","/static/uploads/20261023/e4569100-563d-45d8-990c-6d56ba74b674.jpg"]','狮桥物流','2026-10-14 14:05:00'),
 (9,'FY202610140001','PICKED','OUTBOUND','WMS','WMS 系统','WMS出库回传，车辆已出库',NULL,'WMS 系统','2026-10-14 14:50:00'),
 (9,'FY202610140001','OUTBOUND','IN_TRANSIT','SQ','狮桥物流','首次位置回传：淮南市 S12滁新高速，时速 62km/h',NULL,'狮桥物流','2026-10-14 15:10:00'),
-(9,'FY202610140001','IN_TRANSIT','ARRIVED','SQ','狮桥物流','司机王海涛确认到达，实际运费 9600.00 元，里程 640 公里','["/static/uploads/demo/arrive-destination.jpg","/static/uploads/demo/arrive-dashboard.jpg"]','狮桥物流','2026-10-15 18:40:00'),
+(9,'FY202610140001','IN_TRANSIT','ARRIVED','SQ','狮桥物流','司机王海涛确认到达，实际运费 9600.00 元，实际里程 648.60 公里，异常费用 0.00 元','["/static/uploads/demo/arrive-destination.jpg","/static/uploads/demo/arrive-dashboard.jpg"]','狮桥物流','2026-10-18 10:30:00'),
 -- 任务10 已完结
 (10,'FY202610130001',NULL,'WAIT_DISPATCH','CRM','CRM 系统','接收CRM发运申请，生成待派单任务',NULL,'CRM 系统','2026-10-13 10:00:00'),
 (10,'FY202610130001','WAIT_DISPATCH','DISPATCHED','STP','系统管理员','派单至承运商：狮桥物流股份有限公司',NULL,'系统管理员','2026-10-13 10:40:00'),
@@ -195,7 +292,7 @@ INSERT INTO task_status_log (task_id, task_no, from_status, to_status, source, o
 (10,'FY202610130001','CARRIER_ACCEPTED','PICKED','SQ','狮桥物流','司机陈建国确认提车发运，提车照片已同步','["/static/uploads/demo/pickup-loading.jpg","/static/uploads/20261022/8f0de4a0-0a01-47eb-9abc-fc86ca38f3e0.jpg","/static/uploads/20261023/71711e6b-a1b8-45ed-bad6-2b97b42e5ca6.jpg","/static/uploads/20261021/23d7e8a2-26f5-44be-a323-3bc7ce742d22.jpg"]','狮桥物流','2026-10-13 14:20:00'),
 (10,'FY202610130001','PICKED','OUTBOUND','WMS','WMS 系统','WMS出库回传，车辆已出库',NULL,'WMS 系统','2026-10-13 15:00:00'),
 (10,'FY202610130001','OUTBOUND','IN_TRANSIT','SQ','狮桥物流','首次位置回传：六安市 G40沪陕高速，时速 65km/h',NULL,'狮桥物流','2026-10-13 15:30:00'),
-(10,'FY202610130001','IN_TRANSIT','ARRIVED','SQ','狮桥物流','司机陈建国确认到达，实际运费 9800.00 元，里程 620 公里，已生成运费结算单 YF202610130001','["/static/uploads/demo/arrive-destination.jpg","/static/uploads/demo/arrive-dashboard.jpg"]','狮桥物流','2026-10-14 09:30:00'),
+(10,'FY202610130001','IN_TRANSIT','ARRIVED','SQ','狮桥物流','司机陈建国确认到达，实际运费 9800.00 元，实际里程 631.40 公里，异常费用 0.00 元，已生成运费结算单 YF202610130001','["/static/uploads/demo/arrive-destination.jpg","/static/uploads/demo/arrive-dashboard.jpg"]','狮桥物流','2026-10-14 09:30:00'),
 (10,'FY202610130001','ARRIVED','FINISHED','SQ','狮桥物流','司机与客户完成交接，运单完结','["/static/uploads/demo/finish-handover.jpg","/static/uploads/demo/finish-paperwork.jpg"]','狮桥物流','2026-10-14 16:30:00'),
 -- 任务11 在途取消
 (11,'FY202610120001',NULL,'WAIT_DISPATCH','CRM','CRM 系统','接收CRM发运申请，生成待派单任务',NULL,'CRM 系统','2026-10-12 08:00:00'),
@@ -220,6 +317,15 @@ INSERT INTO task_status_log (task_id, task_no, from_status, to_status, source, o
 (13,'FY202610200002','PICKED','OUTBOUND','WMS','WMS 系统','WMS出库回传，车辆已出库',NULL,'WMS 系统','2026-10-20 14:40:00'),
 (13,'FY202610200002','OUTBOUND','IN_TRANSIT','SQ','狮桥物流','司机王海涛确认提车发运，首次位置回传：合肥市 G3京台高速，时速 60km/h',NULL,'狮桥物流','2026-10-20 15:05:00');
 
+UPDATE task_status_log l
+ JOIN shipping_task t ON t.id = l.task_id
+   SET l.remark = CONCAT(l.remark, '，承运单号 ', t.transport_no,
+                         '，预计到达 ', DATE_FORMAT(t.estimated_arrive_time, '%Y-%m-%d %H:%i:%s'))
+ WHERE l.to_status = 'CARRIER_ACCEPTED'
+   AND t.transport_no IS NOT NULL
+   AND t.estimated_arrive_time IS NOT NULL
+   AND l.remark NOT LIKE '%承运单号%';
+
 -- ---------------------------------------------------------------------
 -- 7. 在途轨迹（狮桥每小时回传；transport_no = SQ+yyyyMMdd+任务id补零4位）
 -- ---------------------------------------------------------------------
@@ -233,16 +339,34 @@ INSERT INTO transport_track (task_id, task_no, transport_no, longitude, latitude
 (8,'FY202610150001','SQ202610150008',120.981000,31.386000,'昆山市 G2京沪高速',48.00,'2026-10-15 23:30:00','狮桥物流','2026-10-15 23:30:00'),
 (8,'FY202610150001','SQ202610150008',121.108000,31.452000,'太仓市 G15沈海高速',42.00,'2026-10-16 01:30:00','狮桥物流','2026-10-16 01:30:00'),
 (8,'FY202610150001','SQ202610150008',121.265000,31.375000,'上海市嘉定区 G15沈海高速',38.00,'2026-10-16 03:00:00','狮桥物流','2026-10-16 03:00:00'),
+(8,'FY202610150001','SQ202610150008',121.150000,31.290000,'上海市嘉定区安亭镇',35.00,DATE_SUB(NOW(), INTERVAL 15 MINUTE),'狮桥物流',DATE_SUB(NOW(), INTERVAL 15 MINUTE)),
 (9,'FY202610140001','SQ202610140009',116.850000,32.630000,'淮南市 S12滁新高速',62.00,'2026-10-14 15:10:00','狮桥物流','2026-10-14 15:10:00'),
-(9,'FY202610140001','SQ202610140009',117.390000,32.920000,'蚌埠市 G3京台高速',64.00,'2026-10-14 16:10:00','狮桥物流','2026-10-14 16:10:00');
+(9,'FY202610140001','SQ202610140009',117.390000,32.920000,'蚌埠市 G3京台高速',64.00,'2026-10-14 16:10:00','狮桥物流','2026-10-14 16:10:00'),
+(9,'FY202610140001','SQ202610140009',117.236000,36.758000,'济南市历城区郭店街道临港路1号',0.00,'2026-10-18 10:30:00','狮桥物流','2026-10-18 10:30:00'),
+(10,'FY202610130001','SQ202610130010',115.850000,31.850000,'六安市 G40沪陕高速',65.00,'2026-10-13 15:30:00','狮桥物流','2026-10-13 15:30:00'),
+(10,'FY202610130001','SQ202610130010',114.130000,30.660000,'武汉市东西湖区金北一路特1号',0.00,'2026-10-14 09:30:00','狮桥物流','2026-10-14 09:30:00'),
+(11,'FY202610120001','SQ202610120011',117.320000,31.780000,'合肥市 G3京台高速',60.00,'2026-10-12 10:30:00','狮桥物流','2026-10-12 10:30:00'),
+(12,'FY202610200001','SQ202610200012',117.320000,31.780000,'合肥市 G3京台高速',62.00,'2026-10-20 15:05:00','狮桥物流','2026-10-20 15:05:00'),
+(12,'FY202610200001','SQ202610200012',113.700000,34.700000,'郑州市二七区京广快速路',36.00,DATE_SUB(NOW(), INTERVAL 10 MINUTE),'狮桥物流',DATE_SUB(NOW(), INTERVAL 10 MINUTE)),
+(13,'FY202610200002','SQ202610200013',117.320000,31.780000,'合肥市 G3京台高速',60.00,'2026-10-20 15:05:00','狮桥物流','2026-10-20 15:05:00'),
+(13,'FY202610200002','SQ202610200013',113.710000,34.710000,'郑州市管城回族区经开第十七大街',32.00,DATE_SUB(NOW(), INTERVAL 5 MINUTE),'狮桥物流',DATE_SUB(NOW(), INTERVAL 5 MINUTE));
 
 -- ---------------------------------------------------------------------
 -- 8. 运费结算单（YF202610140001 待对账；YF202610130001 已对账且含调整记录）
 -- ---------------------------------------------------------------------
 INSERT INTO freight_bill
 (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, plan_freight, actual_freight, finish_time, reconcile_status, reconcile_time, reconciler, create_name, create_time) VALUES
-('YF202610140001',9,'FY202610140001',2,3,'合肥市','济南市',640.00,9600.00,9600.00,NULL,0,NULL,NULL,'狮桥物流','2026-10-15 18:40:00'),
+('YF202610140001',9,'FY202610140001',2,3,'合肥市','济南市',640.00,9600.00,9600.00,NULL,0,NULL,NULL,'狮桥物流','2026-10-18 10:30:00'),
 ('YF202610130001',10,'FY202610130001',1,1,'合肥市','武汉市',620.00,9800.00,9200.00,'2026-10-14 16:30:00',1,'2026-10-15 09:00:00','系统管理员','狮桥物流','2026-10-14 09:30:00');
+
+UPDATE freight_bill f
+ JOIN shipping_task t ON t.id = f.task_id
+   SET f.actual_mileage = t.actual_mileage,
+       f.actual_start_address = t.actual_start_address,
+       f.actual_end_address = t.actual_end_address,
+       f.exception_fee = t.exception_fee,
+       f.exception_desc = t.exception_desc
+ WHERE t.actual_mileage IS NOT NULL;
 
 -- 运费调整记录（结算侧修改运费，每次修改一条）
 INSERT INTO freight_adjust_log (freight_bill_id, freight_no, before_freight, after_freight, adjust_reason, operator, create_name, create_time) VALUES
@@ -264,7 +388,7 @@ INSERT INTO esign_record
 ('ES202610150001',8,'FY202610150001','LZXBCGH48P1D20009','APPLY-20261015-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-15 16:00:00','深向-物流-待物流签署',NULL,'CRM 系统','2026-10-15 16:00:00'),
 -- 任务 9 已到达：物流交接单提车后已完成签署；客户交接单到达后待客户签署
 ('ES202610140001',9,'FY202610140001','LZXBCGH48P1D20010','APPLY-20261014-001','物流电子签','承运商提车后在途','安捷整车运输有限公司','2026-10-14 14:10:00','深向-物流:已完成签署','2026-10-14 20:00:00','CRM 系统','2026-10-14 14:10:00'),
-('ES202610140002',9,'FY202610140001','LZXBCGH48P1D20010','APPLY-20261014-001','客户电子签','司机到达交付地','安捷整车、客户','2026-10-15 18:45:00','深向-物流-客户-待客户签署',NULL,'CRM 系统','2026-10-15 18:45:00'),
+('ES202610140002',9,'FY202610140001','LZXBCGH48P1D20010','APPLY-20261014-001','客户电子签','司机到达交付地','安捷整车、客户','2026-10-18 10:35:00','深向-物流-客户-待客户签署',NULL,'CRM 系统','2026-10-18 10:35:00'),
 -- 任务 10 已完结：物流交接单与客户交接单均已完成签署
 ('ES202610130001',10,'FY202610130001','LZXBCGH48P1D20011','APPLY-20261013-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-13 14:25:00','深向-物流:已完成签署','2026-10-13 20:00:00','CRM 系统','2026-10-13 14:25:00'),
 ('ES202610130002',10,'FY202610130001','LZXBCGH48P1D20011','APPLY-20261013-001','客户电子签','司机到达交付地','狮桥物流、客户','2026-10-14 09:40:00','已完成签署','2026-10-14 16:20:00','CRM 系统','2026-10-14 09:40:00'),
@@ -292,7 +416,9 @@ INSERT INTO sys_sequences (seq_key, seq_val, create_name) VALUES
 -- 预测到达、延期：与 backend/src/services/taskEstimate.js 同一公式。预计剩余分钟由后端按导航里程补写。
 UPDATE shipping_task
    SET predicted_arrive_time = CAST(DATE_FORMAT(
-         DATE_ADD(create_time, INTERVAL ((24 + mileage / 500 * 24) * 3600) SECOND),
+         DATE_ADD(create_time, INTERVAL ((CASE
+           WHEN pickup_area LIKE '%合肥%' AND delivery_area LIKE '%临沂%' THEN 24
+           ELSE 48 END + mileage / 500 * 24) * 3600) SECOND),
          '%Y-%m-%d %H:%i:00') AS DATETIME)
  WHERE deleted = 0 AND mileage IS NOT NULL AND mileage > 0 AND predicted_arrive_time IS NULL;
 

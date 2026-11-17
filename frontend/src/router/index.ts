@@ -30,12 +30,6 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '承运商管理', group: '基础数据' },
       },
       {
-        path: 'factories',
-        name: 'factories',
-        component: () => import('@/views/base/factories/index.vue'),
-        meta: { title: '工厂管理', group: '基础数据' },
-      },
-      {
         path: 'pickup-points',
         name: 'pickup-points',
         component: () => import('@/views/base/pickup-points/index.vue'),
@@ -56,6 +50,12 @@ const routes: RouteRecordRaw[] = [
       // 旧「全国态势 / 历史轨迹」入口统一并入运输监控，保留链接兼容
       { path: 'tracking/overview', redirect: '/tracking' },
       { path: 'tracking/history', redirect: '/tracking?scope=history' },
+      {
+        path: 'exceptions',
+        name: 'exceptions',
+        component: () => import('@/views/dispatch/exceptions/index.vue'),
+        meta: { title: '异常审批', group: '运输调度' },
+      },
       {
         path: 'tracking',
         name: 'tracking',
@@ -180,12 +180,6 @@ const routes: RouteRecordRaw[] = [
         name: 'portal-driver-task-detail',
         component: () => import('@/views/portal/driver/TaskDetail.vue'),
         meta: { title: '任务详情' },
-      },
-      {
-        path: 'messages',
-        name: 'portal-driver-messages',
-        component: () => import('@/views/portal/driver/Messages.vue'),
-        meta: { title: '消息' },
       },
     ],
   },

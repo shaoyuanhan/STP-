@@ -113,11 +113,11 @@ const taskColumns: DataTableColumns<ShippingTaskListItem> = [
     },
   },
   {
-    title: '线路参考价',
+    title: '线路参考价（元）',
     key: 'plan_freight',
-    width: 110,
+    width: 128,
     align: 'right',
-    render: (row) => h(MoneyText, { value: freightOf(row), prefix: '¥' }),
+    render: (row) => h(MoneyText, { value: freightOf(row) }),
   },
 ]
 
@@ -220,19 +220,14 @@ async function handleSubmit() {
           require-mark-placement="left"
         >
           <n-form-item label="承运商" path="carrier_id">
-            <div class="batch-modal__field">
-              <n-select
-                v-model:value="form.carrier_id"
-                class="batch-modal__select"
-                :options="carrierOptions"
-                :loading="carriersLoading"
-                filterable
-                placeholder="请选择承运商"
-              />
-              <div class="batch-modal__hint">
-                批量派单仅对待派单任务生效，非待派单自动跳过；仅可选择合作中的承运商
-              </div>
-            </div>
+            <n-select
+              v-model:value="form.carrier_id"
+              class="batch-modal__select"
+              :options="carrierOptions"
+              :loading="carriersLoading"
+              filterable
+              placeholder="请选择承运商"
+            />
           </n-form-item>
           <n-form-item label="批量派单备注">
             <n-input
@@ -323,19 +318,6 @@ async function handleSubmit() {
 
 .batch-modal__total :deep(.money-text) {
   color: #1890ff;
-}
-
-.batch-modal__field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  width: 100%;
-}
-
-.batch-modal__hint {
-  font-size: 12px;
-  color: #999999;
-  line-height: 1.5;
 }
 
 .batch-modal__result-grid {

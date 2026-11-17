@@ -17,6 +17,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 
 DROP TABLE IF EXISTS esign_record;
 DROP TABLE IF EXISTS freight_adjust_log;
+DROP TABLE IF EXISTS transport_exception;
 DROP TABLE IF EXISTS freight_bill;
 DROP TABLE IF EXISTS transport_track;
 DROP TABLE IF EXISTS task_status_log;
@@ -130,15 +131,25 @@ CREATE TABLE `shipping_task` (
   `outbound_date` DATETIME DEFAULT NULL COMMENT '出库日期,WMS出库回传',
   `ship_time` DATETIME DEFAULT NULL COMMENT '发运时间,司机提车发运时间',
   `arrive_time` DATETIME DEFAULT NULL COMMENT '到达时间,司机操作到达',
-  `predicted_arrive_time` DATETIME DEFAULT NULL COMMENT '预测到达时间,任务创建时按创建时间+24小时+里程/500公里*24小时计算并保存',
+  `predicted_arrive_time` DATETIME DEFAULT NULL COMMENT '预测到达时间,任务接收时间+发车准备时长+预测里程/500公里*24小时;编辑后预测里程取最新路线预算里程',
   `remaining_minutes` INT DEFAULT NULL COMMENT '预计剩余时间(分钟),后端按最近上报点到终点的驾车导航里程、日均500公里折算;已完结为空',
   `delay_minutes` INT DEFAULT NULL COMMENT '延期时间(分钟),实际到达晚于预测到达的分钟数;未延期不记录',
   `finish_time` DATETIME DEFAULT NULL COMMENT '完结时间,司机点击完结',
   `carrier_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '承运商ID,派单后回填',
   `driver_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '司机ID,承运商分配后回填',
   `plan_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '计划运费,线路参考价,CRM同步不可修改,一车一单即单车计划运费',
-  `mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '里程km,CRM发运申请下发,结算运费单继承',
-  `actual_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '实际运费,司机到达后回写',
+  `mileage` DECIMAL(10,2) DEFAULT NULL COMMENT 'CRM计划里程km,CRM发运申请下发,结算运费单继承',
+  `route_mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '路线预算里程km,初始取CRM计划里程,待派单起终点编辑后按最新坐标重算并用于预测到达;不覆盖CRM计划里程',
+  `actual_mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '实际里程km,按最终提车地址与到达坐标计算',
+  `actual_start_address` VARCHAR(255) DEFAULT NULL COMMENT '实际起点地址,取最后一次保存的提车地址',
+  `actual_start_longitude` DECIMAL(11,7) DEFAULT NULL COMMENT '实际起点经度',
+  `actual_start_latitude` DECIMAL(10,7) DEFAULT NULL COMMENT '实际起点纬度',
+  `actual_end_address` VARCHAR(255) DEFAULT NULL COMMENT '实际终点地址,取狮桥到达位置描述',
+  `actual_end_longitude` DECIMAL(11,7) DEFAULT NULL COMMENT '实际终点经度,狮桥到达上报',
+  `actual_end_latitude` DECIMAL(10,7) DEFAULT NULL COMMENT '实际终点纬度,狮桥到达上报',
+  `exception_fee` DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '异常费用,独立于实际运费',
+  `exception_desc` VARCHAR(500) DEFAULT NULL COMMENT '异常费用描述',
+  `actual_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '实际运费,司机到达后回写,不包含异常费用',
   `status` VARCHAR(16) NOT NULL DEFAULT 'WAIT_DISPATCH' COMMENT '状态:WAIT_DISPATCH-待派单,DISPATCHED-已派单,CARRIER_ACCEPTED-承运商已接单,PICKED-已提车,OUTBOUND-已出库,IN_TRANSIT-在途,ARRIVED-已到达,FINISHED-已完结,CANCELLED-已取消',
   `cancel_reason` VARCHAR(255) DEFAULT NULL COMMENT '取消原因',
   `cancel_time` DATETIME DEFAULT NULL COMMENT '取消时间',
@@ -279,9 +290,14 @@ CREATE TABLE `freight_bill` (
   `driver_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '司机ID',
   `start_location` VARCHAR(128) DEFAULT NULL COMMENT '起始地',
   `end_location` VARCHAR(128) DEFAULT NULL COMMENT '讫地',
-  `mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '里程km',
+  `mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '计划里程km',
+  `actual_mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '实际里程km',
+  `actual_start_address` VARCHAR(255) DEFAULT NULL COMMENT '实际起点地址快照',
+  `actual_end_address` VARCHAR(255) DEFAULT NULL COMMENT '实际终点地址快照',
   `plan_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '计划运费',
-  `actual_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '实际运费,司机到达后回填',
+  `actual_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '实际运费,司机到达后回填,不包含异常费用',
+  `exception_fee` DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT '异常费用,独立对账字段',
+  `exception_desc` VARCHAR(500) DEFAULT NULL COMMENT '异常费用描述',
   `finish_time` DATETIME DEFAULT NULL COMMENT '完结时间',
   `reconcile_status` TINYINT NOT NULL DEFAULT 0 COMMENT '对账状态:0-待对账,1-已对账',
   `reconcile_time` DATETIME DEFAULT NULL COMMENT '对账时间',
@@ -299,6 +315,34 @@ CREATE TABLE `freight_bill` (
   KEY `idx_carrier_id` (`carrier_id`),
   KEY `idx_reconcile_status` (`reconcile_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运费结算单表';
+
+CREATE TABLE `transport_exception` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `report_no` VARCHAR(64) NOT NULL COMMENT '异常编号,全局唯一;司机端按YC+年月日+4位每日流水生成',
+  `request_no` VARCHAR(64) DEFAULT NULL COMMENT '司机端请求编号,重复提交幂等键',
+  `task_id` BIGINT UNSIGNED NOT NULL COMMENT '发运任务ID',
+  `exception_type` VARCHAR(64) NOT NULL COMMENT '异常类型:发运前异常/在途异常/签收异常',
+  `delay_days` DECIMAL(5,1) NOT NULL DEFAULT 0 COMMENT '申报延期天数，0.5 表示半天',
+  `reason` VARCHAR(500) NOT NULL COMMENT '异常原因',
+  `reporter` VARCHAR(64) DEFAULT NULL COMMENT '上报人',
+  `report_time` DATETIME NOT NULL COMMENT '上报时间',
+  `attachments` TEXT COMMENT '异常附件JSON数组',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'PENDING' COMMENT '审批状态:PENDING-待审批,APPROVED-已通过,REJECTED-已驳回',
+  `before_predicted_arrive_time` DATETIME DEFAULT NULL COMMENT '审批前预测到达时间',
+  `approved_arrive_time` DATETIME DEFAULT NULL COMMENT '核准后预测到达时间',
+  `review_comment` VARCHAR(500) DEFAULT NULL COMMENT '审批意见',
+  `reviewer_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '审批人ID',
+  `reviewer_name` VARCHAR(64) DEFAULT NULL COMMENT '审批人姓名',
+  `review_time` DATETIME DEFAULT NULL COMMENT '审批时间',
+  `version` INT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_exception_report_no` (`report_no`),
+  UNIQUE KEY `uk_exception_request_no` (`request_no`),
+  KEY `idx_exception_task_id` (`task_id`),
+  KEY `idx_exception_status_time` (`status`,`report_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='运输异常上报与审批表';
 
 -- ---------------------------------------------------------------------
 -- 10. freight_adjust_log 运费调整记录表（每次修改运费一条）
@@ -477,46 +521,21 @@ ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `deleted` = 0;
 
 
 -- ---------------------------------------------------------------------
--- 15. factory 工厂主数据表
+-- 15. factory_pickup_point 发运地点（提车点）表
+--     提车点名称与 CRM 发运地点匹配，城市编码用于狮桥 startCityCode
 -- ---------------------------------------------------------------------
-CREATE TABLE `factory` (
-  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `company_code` VARCHAR(32) NOT NULL COMMENT '公司编码',
-  `company_name` VARCHAR(128) NOT NULL COMMENT '公司名称',
-  `factory_code` VARCHAR(32) NOT NULL COMMENT '工厂编码，全局唯一',
-  `factory_name` VARCHAR(128) NOT NULL COMMENT '工厂名称',
-  `contact_person` VARCHAR(64) NOT NULL COMMENT '工厂联系人',
-  `contact_phone` VARCHAR(20) NOT NULL COMMENT '工厂联系人电话，E.164',
-  `create_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '创建人ID',
-  `create_name` VARCHAR(64) DEFAULT NULL COMMENT '创建人姓名',
-  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-  `update_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '更新人ID',
-  `update_name` VARCHAR(64) DEFAULT NULL COMMENT '更新人姓名',
-  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-  `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除：0-未删除，1-已删除',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_factory_code` (`factory_code`),
-  KEY `idx_factory_company` (`company_code`),
-  KEY `idx_factory_create_time` (`create_time`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工厂主数据表';
-
 CREATE TABLE `factory_pickup_point` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `factory_id` BIGINT UNSIGNED NOT NULL COMMENT '所属工厂ID',
-  `pickup_code` VARCHAR(32) NOT NULL COMMENT '提车点编码，全局唯一',
-  `pickup_name` VARCHAR(128) NOT NULL COMMENT '提车点名称/仓库',
-  `province_code` CHAR(6) NOT NULL COMMENT '省级行政区划代码',
-  `province_name` VARCHAR(64) NOT NULL COMMENT '省份名称',
-  `city_code` CHAR(6) NOT NULL COMMENT '地级行政区划代码，用于狮桥startCityCode',
-  `city_name` VARCHAR(64) NOT NULL COMMENT '城市名称',
-  `district_code` CHAR(6) NOT NULL COMMENT '县级行政区划代码',
-  `district_name` VARCHAR(64) NOT NULL COMMENT '区县名称',
-  `detail_address` VARCHAR(255) NOT NULL COMMENT '详细地址，用于狮桥startAddress',
-  `contact_person` VARCHAR(64) NOT NULL COMMENT '提车联系人，用于狮桥startContact',
-  `contact_phone` VARCHAR(20) NOT NULL COMMENT '提车联系人电话，E.164，用于狮桥startPhone',
-  `is_default` TINYINT NOT NULL DEFAULT 0 COMMENT '是否默认提车点：0-否，1-是',
-  `enabled` TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用：0-停用，1-启用',
-  `remark` VARCHAR(512) DEFAULT NULL COMMENT '备注',
+  `factory` VARCHAR(64) NOT NULL COMMENT '工厂名称',
+  `point_name` VARCHAR(128) NOT NULL COMMENT '提车点名称/仓库，与 CRM 发运地点匹配',
+  `province` VARCHAR(32) NOT NULL COMMENT '提车省份',
+  `city` VARCHAR(32) NOT NULL COMMENT '提车城市',
+  `district` VARCHAR(32) NOT NULL COMMENT '提车区/县',
+  `city_code` VARCHAR(16) NOT NULL COMMENT '城市编码',
+  `address` VARCHAR(255) NOT NULL COMMENT '详细地址',
+  `contact_name` VARCHAR(64) NOT NULL COMMENT '提车联系人姓名',
+  `contact_phone` VARCHAR(20) NOT NULL COMMENT '提车联系人电话，E.164',
+  `remark` VARCHAR(255) DEFAULT NULL COMMENT '备注',
   `create_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '创建人ID',
   `create_name` VARCHAR(64) DEFAULT NULL COMMENT '创建人姓名',
   `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -525,11 +544,10 @@ CREATE TABLE `factory_pickup_point` (
   `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除：0-未删除，1-已删除',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_factory_pickup_code` (`pickup_code`),
-  KEY `idx_factory_pickup_factory` (`factory_id`, `deleted`, `enabled`),
-  KEY `idx_factory_pickup_region` (`province_code`,`city_code`,`district_code`),
-  KEY `idx_factory_pickup_create_time` (`create_time`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工厂提车点主数据表';
+  UNIQUE KEY `uk_pickup_point_name` (`point_name`),
+  KEY `idx_pickup_point_region` (`province`, `city`, `district`),
+  KEY `idx_pickup_point_create_time` (`create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发运地点（提车点）表';
 
 -- ---------------------------------------------------------------------
 -- 16. sys_sequences 单据序列号表
@@ -537,10 +555,11 @@ CREATE TABLE `factory_pickup_point` (
 --     FY    -> FY202610190001     任务单号,按日重置
 --     YF    -> YF202610190001     运费单号,按日重置
 --     PD    -> PD202610190001     批量派单批次号,按日重置
+--     YC    -> YC202611130001     异常编号,按日重置
 -- ---------------------------------------------------------------------
 CREATE TABLE `sys_sequences` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `seq_key` VARCHAR(64) NOT NULL COMMENT '序列键:CAR全局;FY/YF/PD为 前缀:yyyyMMdd 按日重置',
+  `seq_key` VARCHAR(64) NOT NULL COMMENT '序列键:CAR全局;FY/YF/PD/YC为 前缀:yyyyMMdd 按日重置',
   `seq_val` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '当前序列值',
   `create_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '创建人ID',
   `create_name` VARCHAR(64) DEFAULT NULL COMMENT '创建人姓名',
@@ -558,7 +577,7 @@ CREATE TABLE `sys_sequences` (
 -- ---------------------------------------------------------------------
 CREATE TABLE `outbound_retry_record` (
   `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `biz_type` VARCHAR(32) NOT NULL COMMENT '业务类型:TASK_PUSH_SQ-发运任务推送狮桥,TASK_CANCEL_PUSH_SQ-取消派单推送狮桥,RECEIPT_PUSH_CRM-回单推送CRM,OUTBOUND_PUSH_WMS-出库推送WMS',
+  `biz_type` VARCHAR(32) NOT NULL COMMENT '业务类型:TASK_PUSH_SQ-发运任务推送狮桥,TASK_CANCEL_PUSH_SQ-取消派单推送狮桥,EXCEPTION_REVIEW_PUSH_SQ-异常审批结果推送狮桥,RECEIPT_PUSH_CRM-回单推送CRM,OUTBOUND_PUSH_WMS-出库推送WMS',
   `biz_no` VARCHAR(64) NOT NULL COMMENT '业务单号,任务单号',
   `target_system` VARCHAR(16) NOT NULL COMMENT '目标系统:SQ/CRM/WMS',
   `request_url` VARCHAR(255) DEFAULT NULL COMMENT '请求地址',

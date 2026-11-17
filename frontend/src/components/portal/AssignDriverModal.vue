@@ -26,7 +26,9 @@ const loading = ref(false)
 const submitting = ref(false)
 const drivers = ref<PortalDriver[]>([])
 const driverId = ref<number | null>(null)
+const transportNo = ref('')
 const planPickupDate = ref<string | null>(null)
+const estimatedArriveTime = ref<string | null>(null)
 
 function today() {
   const d = new Date()
@@ -56,7 +58,9 @@ watch(
   async (visible) => {
     if (!visible) return
     driverId.value = null
+    transportNo.value = ''
     planPickupDate.value = null
+    estimatedArriveTime.value = null
     loading.value = true
     try {
       drivers.value = await fetchCarrierDrivers({ carrier_id: props.carrierId })
@@ -74,19 +78,29 @@ function close() {
 
 async function submit() {
   if (!props.taskId) return
-  if (!driverId.value) {
-    message.warning('请选择司机')
+  if (!transportNo.value.trim()) {
+    message.warning('请输入承运单号')
     return
   }
   if (!planPickupDate.value) {
     message.warning('请选择计划提车日期')
     return
   }
+  if (!estimatedArriveTime.value) {
+    message.warning('请选择预计到达时间')
+    return
+  }
+  if (!driverId.value) {
+    message.warning('请选择司机')
+    return
+  }
   submitting.value = true
   try {
     const res = await assignCarrierTask(props.taskId, {
       driver_id: driverId.value,
+      transport_no: transportNo.value.trim(),
       plan_pickup_date: planPickupDate.value,
+      estimated_arrive_time: estimatedArriveTime.value,
       version: Number(props.version ?? 0),
     })
     message.success(`接单成功，已指派 ${res.driver_name}`)
@@ -111,11 +125,24 @@ async function submit() {
   >
     <n-spin :show="loading">
       <div class="assign">
+        <n-input
+          v-model:value="transportNo"
+          :maxlength="64"
+          placeholder="请输入承运单号"
+        />
         <n-date-picker
           v-model:formatted-value="planPickupDate"
           type="date"
           value-format="yyyy-MM-dd"
-          placeholder="请选择计划提车日期（承运商回传）"
+          placeholder="请选择计划提车日期"
+          clearable
+          style="width: 100%"
+        />
+        <n-date-picker
+          v-model:formatted-value="estimatedArriveTime"
+          type="datetime"
+          value-format="yyyy-MM-dd HH:mm:ss"
+          placeholder="请选择预计到达时间"
           clearable
           style="width: 100%"
         />

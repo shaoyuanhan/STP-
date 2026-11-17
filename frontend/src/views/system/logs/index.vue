@@ -24,12 +24,14 @@ const dialog = useDialog()
 const OUTBOUND_BIZ_TYPES: Record<string, string> = {
   TASK_PUSH_SQ: '发运任务推送狮桥',
   TASK_CANCEL_PUSH_SQ: '取消派单推送狮桥',
+  EXCEPTION_REVIEW_PUSH_SQ: '异常审批结果推送狮桥',
   RECEIPT_PUSH_CRM: '回单推送CRM',
   OUTBOUND_PUSH_WMS: '出库推送WMS',
 }
 const OUTBOUND_API_NAMES: Record<string, string> = {
   TASK_PUSH_SQ: '/open-api/task/push',
   TASK_CANCEL_PUSH_SQ: '/open-api/task/cancel-push',
+  EXCEPTION_REVIEW_PUSH_SQ: '/open-api/transport-exception/review-result',
   RECEIPT_PUSH_CRM: '/open-api/receipt/push',
   OUTBOUND_PUSH_WMS: '/open-api/outbound/notify',
 }

@@ -165,32 +165,41 @@ async function onPasswordSubmit() {
     <div class="mini__phone">
       <div class="mini__sheet">
         <div class="mini__brand">
-          <svg viewBox="0 0 36 36" aria-hidden="true">
-            <path d="M7 9.2 18 4l11 5.2L18 14.4 7 9.2Z" />
-            <path d="M7 16.2 18 11l11 5.2L18 21.4 7 16.2Z" />
-            <path d="M11.2 22.2 18 18.6l6.8 3.6L18 32l-6.8-9.8Z" />
-          </svg>
-          <span>深向</span>
+          <img
+            class="mini__logo"
+            src="@/assets/brand-deepway-driver.png"
+            alt="DEEP WAY 深向"
+            width="278"
+            height="72"
+          />
         </div>
         <p class="mini__title">司机小程序</p>
+        <p class="mini__sub">安全登录 · 用于运输任务操作</p>
 
         <form v-if="mode === 'sms'" @submit.prevent="onSmsSubmit">
           <label>
             <input
               :value="phone"
+              name="phone"
+              type="tel"
+              aria-label="手机号"
               inputmode="numeric"
               placeholder="请输入手机号"
               autocomplete="tel"
+              spellcheck="false"
               @input="onPhoneInput"
             />
           </label>
           <label class="mini__code">
             <input
               v-model="code"
+              name="sms-code"
+              aria-label="短信验证码"
               inputmode="numeric"
               maxlength="6"
               placeholder="请输入验证码"
               autocomplete="one-time-code"
+              spellcheck="false"
             />
             <button type="button" class="mini__send" :disabled="loading || countdown > 0" @click="onSendCode">
               {{ codeButtonText }}
@@ -201,10 +210,25 @@ async function onPasswordSubmit() {
 
         <form v-else @submit.prevent="onPasswordSubmit">
           <label>
-            <input :value="account" placeholder="请输入账号或手机号" autocomplete="username" @input="onAccountInput" />
+            <input
+              :value="account"
+              name="username"
+              aria-label="账号或手机号"
+              placeholder="请输入账号或手机号"
+              autocomplete="username"
+              spellcheck="false"
+              @input="onAccountInput"
+            />
           </label>
           <label>
-            <input v-model="password" type="password" placeholder="请输入密码" autocomplete="current-password" />
+            <input
+              v-model="password"
+              name="current-password"
+              type="password"
+              aria-label="密码"
+              placeholder="请输入密码"
+              autocomplete="current-password"
+            />
           </label>
           <button type="submit" :disabled="loading">{{ loading ? '登录中…' : '登 录' }}</button>
         </form>
@@ -235,40 +259,58 @@ async function onPasswordSubmit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #eeeeee;
+  background: #f5f6fb;
 }
 .mini__phone {
+  position: relative;
   width: min(390px, 100%);
   height: min(780px, 100%);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #fff;
-  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.12);
+  border: 1px solid #eeeeee;
+  background: #f5f6fb;
 }
 .mini__sheet {
+  position: relative;
   flex: 1;
-  padding: 56px 28px 20px;
+  display: flex;
+  flex-direction: column;
+  margin: 32px 16px 16px;
+  padding: 24px 20px 18px;
+  border: 1px solid #eeeeee;
+  border-radius: 4px;
+  background: #ffffff;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.mini__sheet::-webkit-scrollbar {
+  display: none;
 }
 .mini__brand {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: #2d3033;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: 2px;
+  gap: 10px;
 }
-.mini__brand svg {
-  width: 30px;
-  height: 30px;
-  fill: #2d3033;
+.mini__logo {
+  display: block;
+  width: 156px;
+  height: auto;
+  border-radius: 4px;
 }
 .mini__title {
-  margin: 8px 0 22px;
+  margin: 16px 0 0;
+  color: #2d3033;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+}
+.mini__sub {
+  margin: 6px 0 24px;
   color: #666666;
-  font-size: 13px;
+  font-size: 12px;
   text-align: center;
 }
 form {
@@ -278,16 +320,23 @@ form {
 }
 input {
   width: 100%;
-  height: 42px;
+  height: 44px;
   padding: 0 12px;
   border: 1px solid #eeeeee;
   border-radius: 4px;
+  background: #ffffff;
+  color: #2d3033;
   font-size: 14px;
-  outline: none;
   box-sizing: border-box;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
-input:focus {
-  border-color: #2d3033;
+input::placeholder {
+  color: #999999;
+}
+input:focus-visible {
+  border-color: #1890ff;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.12);
 }
 .mini__code {
   position: relative;
@@ -300,48 +349,80 @@ input:focus {
   position: absolute;
   top: 6px;
   right: 6px;
-  height: 30px;
+  height: 32px;
   min-width: 96px;
-  border: 1px solid #eeeeee;
+  border: 1px solid #1890ff;
   border-radius: 4px;
-  background: #fff;
-  color: #2d3033;
+  background: #ffffff;
+  color: #1890ff;
   font-size: 12px;
   cursor: pointer;
+  touch-action: manipulation;
+}
+.mini__send:hover {
+  background: #e6f7ff;
 }
 .mini__send:disabled {
+  border-color: #eeeeee;
+  background: #f5f6fb;
   color: #999999;
   cursor: default;
 }
 button[type='submit'] {
-  height: 42px;
-  margin-top: 6px;
-  border: 0;
+  height: 44px;
+  margin-top: 8px;
+  border: 1px solid #1890ff;
   border-radius: 4px;
-  background: #2d3033;
-  color: #fff;
-  font-size: 15px;
-  letter-spacing: 6px;
+  background: #1890ff;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 2px;
   cursor: pointer;
+  touch-action: manipulation;
+}
+button[type='submit']:hover {
+  border-color: #369cfd;
+  background: #369cfd;
+}
+button[type='submit']:active {
+  border-color: #087ae3;
+  background: #087ae3;
 }
 button[type='submit']:disabled {
-  opacity: 0.7;
+  opacity: 0.6;
+  cursor: default;
+}
+button:focus-visible {
+  outline: 2px solid #1890ff;
+  outline-offset: 2px;
 }
 .mini__switch {
-  margin: 14px 0 0;
+  margin: 16px 0 0;
   text-align: center;
 }
 .mini__switch button {
+  min-height: 32px;
   border: 0;
   background: transparent;
-  color: #666666;
+  color: #1890ff;
   font-size: 12px;
   cursor: pointer;
+  touch-action: manipulation;
+}
+.mini__switch button:hover {
+  color: #087ae3;
 }
 .mini__copy {
-  margin: 28px 0 0;
+  margin: auto 0 0;
+  padding-top: 28px;
   color: #999999;
-  font-size: 12px;
+  font-size: 11px;
   text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  input {
+    transition: none;
+  }
 }
 </style>

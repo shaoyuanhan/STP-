@@ -1,8 +1,8 @@
 /**
  * 发运任务时间：预测到达、预计剩余、延期。全部在后端计算并落库，供详情展示和报表使用。
  *
- * 预测到达 = 运单同步时间（create_time）+ 24 小时 + 里程 / 500 × 24 小时，秒归零。
- *   任务创建时按当时的 CRM 里程写入，之后里程被到达回传覆盖也不再改，避免预测被实际里程改写。
+ * 预测到达 = 运单同步时间（create_time）+ 发车准备时长 + 里程 / 500 × 24 小时，秒归零。
+ *   合肥至临沂准备 1 天，其他路线准备 2 天；初始预测使用 CRM 计划里程，起终点编辑后使用路线预算里程。
  *
  * 预计剩余分钟 = 四舍五入(剩余导航公里 / 500 × 24 × 60)。
  *   剩余公里取最近上报点到终点的高德驾车距离；没有轨迹时，已出库则用出库点。
@@ -15,8 +15,9 @@
 const { query } = require('../db');
 const { fetchRemainingKm } = require('./amapRoute');
 
-const TRANSIT_START_HOURS = 24;
 const DAILY_MILEAGE = 500;
+const DEFAULT_PREPARATION_DAYS = 2;
+const HEFEI_LINYI_PREPARATION_DAYS = 1;
 /** 晚满 24 小时仍算晚点，下一分钟才是超时。与延期分钟同一套整分钟。 */
 const DELAY_GRACE_MINUTES = 24 * 60;
 
@@ -40,12 +41,18 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+function resolvePreparationDays(pickupArea, deliveryArea) {
+  return String(pickupArea || '').includes('合肥') && String(deliveryArea || '').includes('临沂')
+    ? HEFEI_LINYI_PREPARATION_DAYS
+    : DEFAULT_PREPARATION_DAYS;
+}
+
 /** 预测到达时间，格式 YYYY-MM-DD HH:mm:00；里程无效时返回 null */
-function predictedArriveTime(createTime, mileage) {
+function predictedArriveTime(createTime, mileage, pickupArea, deliveryArea) {
   const base = parseDate(createTime);
   const km = Number(mileage);
   if (!base || !Number.isFinite(km) || km <= 0) return null;
-  const hours = TRANSIT_START_HOURS + (km / DAILY_MILEAGE) * 24;
+  const hours = resolvePreparationDays(pickupArea, deliveryArea) * 24 + (km / DAILY_MILEAGE) * 24;
   const arrival = new Date(base.getTime() + hours * 60 * 60 * 1000);
   arrival.setSeconds(0, 0);
   return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:${pad(arrival.getMinutes())}:00`;
@@ -140,9 +147,9 @@ function lateMinutes(compareTime, predicted) {
 }
 
 /**
- * 对照预测到达，只在查询时计算，不落库。在途和已到达用同一套三档。
- * 未起运、已取消、没有预测到达：null。
- * 已出库/在途用当前时间，已到达/已完结用实际到达。
+ * 对照预测到达，只在查询时计算，不落库。
+ * 除已取消外全状态判定：已到达/已完结用实际到达，其余（含未起运）用当前时间。
+ * 已取消、没有预测到达、已到达但没有到达时间：null。
  * 整分钟 ≤ 0 为准点，1 分钟到 24 小时为晚点，再晚为超时。
  */
 function timelinessFromMinutes(minutes) {
@@ -154,17 +161,13 @@ function timelinessFromMinutes(minutes) {
 
 function timelinessCode({ status, predictedArriveTime: predicted, arriveTime, now }) {
   if (!status || status === 'CANCELLED') return null;
-  if (['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED', 'PICKED'].includes(status)) return null;
   if (!predicted) return null;
 
-  if (status === 'OUTBOUND' || status === 'IN_TRANSIT') {
-    return timelinessFromMinutes(lateMinutes(now, predicted));
-  }
   if (status === 'ARRIVED' || status === 'FINISHED') {
     if (!arriveTime) return null;
     return timelinessFromMinutes(lateMinutes(arriveTime, predicted));
   }
-  return null;
+  return timelinessFromMinutes(lateMinutes(now, predicted));
 }
 
 /** 与 timelinessCode 同一规则的 SQL。nowText 必须是本函数校验过的上海时间串。 */
@@ -174,17 +177,14 @@ function timelinessSql(nowText) {
   }
   const now = `'${nowText}'`;
   const grace = DELAY_GRACE_MINUTES;
+  const compareTime = `CASE WHEN t.status IN ('ARRIVED','FINISHED') THEN t.arrive_time ELSE ${now} END`;
   return `CASE
-    WHEN t.status IN ('WAIT_DISPATCH','DISPATCHED','CARRIER_ACCEPTED','PICKED','CANCELLED') THEN NULL
+    WHEN t.status IS NULL OR t.status = 'CANCELLED' THEN NULL
     WHEN t.predicted_arrive_time IS NULL THEN NULL
-    WHEN t.status IN ('OUTBOUND','IN_TRANSIT') AND TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, ${now}) <= 0 THEN 'PUNCTUAL'
-    WHEN t.status IN ('OUTBOUND','IN_TRANSIT') AND TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, ${now}) <= ${grace} THEN 'WITHIN_GRACE'
-    WHEN t.status IN ('OUTBOUND','IN_TRANSIT') THEN 'OVER_GRACE'
     WHEN t.status IN ('ARRIVED','FINISHED') AND t.arrive_time IS NULL THEN NULL
-    WHEN t.status IN ('ARRIVED','FINISHED') AND TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, t.arrive_time) <= 0 THEN 'PUNCTUAL'
-    WHEN t.status IN ('ARRIVED','FINISHED') AND TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, t.arrive_time) <= ${grace} THEN 'WITHIN_GRACE'
-    WHEN t.status IN ('ARRIVED','FINISHED') THEN 'OVER_GRACE'
-    ELSE NULL
+    WHEN TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, ${compareTime}) <= 0 THEN 'PUNCTUAL'
+    WHEN TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, ${compareTime}) <= ${grace} THEN 'WITHIN_GRACE'
+    ELSE 'OVER_GRACE'
   END`;
 }
 
@@ -197,8 +197,10 @@ function scheduleRemainingRefresh(taskId) {
 }
 
 module.exports = {
-  TRANSIT_START_HOURS,
+  DEFAULT_PREPARATION_DAYS,
+  HEFEI_LINYI_PREPARATION_DAYS,
   DAILY_MILEAGE,
+  resolvePreparationDays,
   DELAY_GRACE_MINUTES,
   TIMELINESS_LABELS,
   predictedArriveTime,

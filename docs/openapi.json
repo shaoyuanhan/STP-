@@ -16,7 +16,7 @@
       "name": "01 通用"
     },
     {
-      "name": "02 基础数据·工厂与发运地点"
+      "name": "02 基础数据·发运地点"
     },
     {
       "name": "02 基础数据·承运商"
@@ -244,39 +244,15 @@
         }
       }
     },
-    "/api/factories": {
+    "/api/pickup-points": {
       "get": {
         "tags": [
-          "02 基础数据·工厂与发运地点"
+          "02 基础数据·发运地点"
         ],
-        "summary": "工厂分页列表",
+        "summary": "发运地点（提车点）分页列表",
         "parameters": [
           {
-            "name": "company_code",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "公司编码，模糊匹配"
-          },
-          {
-            "name": "company_name",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "公司名称，模糊匹配"
-          },
-          {
-            "name": "factory_code",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "工厂编码，模糊匹配"
-          },
-          {
-            "name": "factory_name",
+            "name": "factory",
             "in": "query",
             "schema": {
               "type": "string"
@@ -284,273 +260,7 @@
             "description": "工厂名称，模糊匹配"
           },
           {
-            "name": "contact_person",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "工厂联系人，模糊匹配"
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "default": 1
-            }
-          },
-          {
-            "name": "size",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "default": 10,
-              "maximum": 100
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 Factory"
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "新增工厂",
-        "description": "工厂编码全局唯一，重复返回 A0002。请求字段同时兼容 camelCase。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FactoryPayload"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "新增成功，data 为完整 Factory"
-          },
-          "400": {
-            "description": "A0001 参数校验失败 / A0002 工厂编码已存在"
-          }
-        }
-      }
-    },
-    "/api/factories/queryPage": {
-      "post": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "工厂分页查询（POST）",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FactoryQuery"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 Factory"
-          }
-        }
-      }
-    },
-    "/api/factories/{id}": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "integer"
-          }
-        }
-      ],
-      "get": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "工厂详情",
-        "responses": {
-          "200": {
-            "description": "成功，data 为 Factory"
-          },
-          "404": {
-            "description": "D0002 工厂不存在"
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "编辑工厂",
-        "description": "所有主数据字段均需传入；工厂编码仍执行全局唯一校验。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FactoryPayload"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "保存成功，data 为更新后的 Factory"
-          },
-          "400": {
-            "description": "A0001 参数校验失败 / A0002 工厂编码已存在"
-          },
-          "404": {
-            "description": "D0002 工厂不存在"
-          }
-        }
-      }
-    },
-    "/api/factories/export": {
-      "get": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "导出工厂 Excel（GET）",
-        "description": "接受与工厂列表相同的筛选参数，最多导出 50000 条。",
-        "responses": {
-          "200": {
-            "description": "xlsx 文件",
-            "content": {
-              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "导出工厂 Excel（POST）",
-        "description": "筛选条件可传 JSON，字段同 FactoryQuery，最多导出 50000 条。",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FactoryQuery"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "xlsx 文件",
-            "content": {
-              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/factories/import": {
-      "post": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "工厂 Excel 导入",
-        "description": "multipart 字段名为 file，仅支持 .xlsx，文件不超过 5MB。必需表头：公司编码、公司名称、工厂编码、工厂名称、工厂联系人、工厂联系人电话；逐行独立事务。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "file"
-                ],
-                "properties": {
-                  "file": {
-                    "type": "string",
-                    "format": "binary"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "导入完成，data 结构见 FactoryImportResult"
-          },
-          "400": {
-            "description": "A0001 文件缺失、格式错误、表头缺失或无有效数据行"
-          }
-        }
-      }
-    },
-    "/api/factories/import/template": {
-      "get": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "下载工厂导入模板",
-        "description": "别名：GET /api/factories/import-template。",
-        "responses": {
-          "200": {
-            "description": "仅含表头的 xlsx 文件",
-            "content": {
-              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/pickup-points": {
-      "get": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "发运地点（提车点）分页列表",
-        "parameters": [
-          {
-            "name": "factory_id",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            },
-            "description": "所属工厂ID"
-          },
-          {
-            "name": "pickup_code",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "提车点编码，模糊匹配"
-          },
-          {
-            "name": "pickup_name",
+            "name": "point_name",
             "in": "query",
             "schema": {
               "type": "string"
@@ -558,32 +268,28 @@
             "description": "提车点名称/仓库，模糊匹配"
           },
           {
-            "name": "province_code",
+            "name": "province",
             "in": "query",
             "schema": {
               "type": "string"
             },
-            "description": "省级行政区划代码，精确匹配"
+            "description": "提车省份，精确匹配"
           },
           {
-            "name": "contact_person",
+            "name": "city",
             "in": "query",
             "schema": {
               "type": "string"
             },
-            "description": "提车联系人，模糊匹配"
+            "description": "提车城市，模糊匹配"
           },
           {
-            "name": "enabled",
+            "name": "contact_name",
             "in": "query",
             "schema": {
-              "type": "integer",
-              "enum": [
-                0,
-                1
-              ]
+              "type": "string"
             },
-            "description": "1 启用 / 0 停用"
+            "description": "提车联系人姓名，模糊匹配"
           },
           {
             "name": "page",
@@ -606,18 +312,15 @@
         "responses": {
           "200": {
             "description": "成功，data 为 {list,total,page,size}，list 元素结构见 PickupPoint"
-          },
-          "400": {
-            "description": "A0001 启用状态筛选值无效"
           }
         }
       },
       "post": {
         "tags": [
-          "02 基础数据·工厂与发运地点"
+          "02 基础数据·发运地点"
         ],
         "summary": "新增发运地点（提车点）",
-        "description": "新增后默认启用；省市区代码必须为有效的三级行政区划且层级匹配；城市编码由后端保存，供狮桥 startCityCode 使用。",
+        "description": "提车点名称全局唯一，且需与 CRM 发运地点名称保持一致；省市区名称与城市编码按所选地区一并保存，城市编码供狮桥 startCityCode 使用。",
         "requestBody": {
           "required": true,
           "content": {
@@ -633,10 +336,7 @@
             "description": "新增成功，data 为 PickupPoint"
           },
           "400": {
-            "description": "A0001 参数或行政区划校验失败 / A0002 提车点编码已存在"
-          },
-          "404": {
-            "description": "D0002 所属工厂不存在"
+            "description": "A0001 参数校验失败 / A0002 提车点名称已存在"
           }
         }
       }
@@ -654,7 +354,7 @@
       ],
       "put": {
         "tags": [
-          "02 基础数据·工厂与发运地点"
+          "02 基础数据·发运地点"
         ],
         "summary": "编辑发运地点（提车点）",
         "description": "编辑不改变启停状态；设为默认时自动取消同工厂其他提车点的默认标识，停用点不可设为默认。",
@@ -670,69 +370,28 @@
         },
         "responses": {
           "200": {
-            "description": "保存成功，data 为更新后的 PickupPoint"
+            "description": "保存成功，data 为 PickupPoint"
           },
           "400": {
-            "description": "A0001 参数校验失败 / A0002 编码重复或停用点设为默认"
+            "description": "A0001 参数校验失败 / A0002 提车点名称已存在"
           },
           "404": {
-            "description": "D0002 提车点或所属工厂不存在"
+            "description": "D0002 发运地点不存在"
           }
         }
-      }
-    },
-    "/api/pickup-points/{id}/status": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "integer"
-          }
-        }
-      ],
-      "put": {
+      },
+      "delete": {
         "tags": [
-          "02 基础数据·工厂与发运地点"
+          "02 基础数据·发运地点"
         ],
-        "summary": "启用/停用发运地点",
-        "description": "停用默认提车点时同步取消其默认标识。",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "enabled"
-                ],
-                "properties": {
-                  "enabled": {
-                    "type": "integer",
-                    "enum": [
-                      0,
-                      1
-                    ],
-                    "description": "1 启用 / 0 停用"
-                  }
-                }
-              },
-              "example": {
-                "enabled": 0
-              }
-            }
-          }
-        },
+        "summary": "删除发运地点（提车点）",
+        "description": "逻辑删除，删除后不再作为可选发运地点。",
         "responses": {
           "200": {
-            "description": "状态更新成功，data 为 PickupPoint"
-          },
-          "400": {
-            "description": "A0001 状态值无效"
+            "description": "删除成功，data 为 {id}"
           },
           "404": {
-            "description": "D0002 提车点不存在"
+            "description": "D0002 发运地点不存在"
           }
         }
       }
@@ -740,7 +399,7 @@
     "/api/pickup-points/regions": {
       "get": {
         "tags": [
-          "02 基础数据·工厂与发运地点"
+          "02 基础数据·发运地点"
         ],
         "summary": "省市区级联选项",
         "responses": {
@@ -763,42 +422,6 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/RegionOption"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/pickup-points/factory-options": {
-      "get": {
-        "tags": [
-          "02 基础数据·工厂与发运地点"
-        ],
-        "summary": "发运地点所属工厂选项",
-        "responses": {
-          "200": {
-            "description": "成功，data 为工厂选项数组",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "example": "00000"
-                    },
-                    "message": {
-                      "type": "string",
-                      "example": "success"
-                    },
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/FactoryOption"
                       }
                     }
                   }
@@ -1558,6 +1181,88 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/shipping-tasks/address-suggestions": {
+      "get": {
+        "tags": [
+          "04 运输调度·发运任务"
+        ],
+        "summary": "详细地址联想并回填省市区",
+        "description": "按高德输入提示返回候选地址，并通过区县 adcode 匹配本地三级行政区划。与关键词无关、无法精确到区县或缺少有效坐标的候选不返回；area 为省|市|区，region_codes 依次对应省、市、区级联编码。",
+        "parameters": [
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "description": "详细地址关键词"
+          },
+          {
+            "name": "city",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "description": "可选城市限定：城市名称、citycode 或 adcode"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20,
+              "default": 10
+            },
+            "description": "最多返回条数"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data.total 为候选数量，data.list 为候选地址",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "success",
+                  "data": {
+                    "total": 1,
+                    "list": [
+                      {
+                        "id": "B0LBDZXVRP",
+                        "name": "深向科技股份有限公司",
+                        "detail_address": "江淮大道99号深向科技股份有限公司",
+                        "formatted_address": "安徽省合肥市肥西县江淮大道99号深向科技股份有限公司",
+                        "area": "安徽省|合肥市|肥西县",
+                        "region_codes": [
+                          "340000",
+                          "340100",
+                          "340123"
+                        ],
+                        "province": "安徽省",
+                        "city": "合肥市",
+                        "district": "肥西县",
+                        "adcode": "340123",
+                        "longitude": 117.14954,
+                        "latitude": 31.751592
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A0001 关键词、城市或返回条数不合法；A0002 地址联想服务暂不可用，请手动选择省市区"
           }
         }
       }
@@ -5320,317 +5025,135 @@
   },
   "components": {
     "schemas": {
-      "Factory": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "integer",
-            "example": 1
-          },
-          "company_code": {
-            "type": "string",
-            "example": "SX"
-          },
-          "company_name": {
-            "type": "string",
-            "example": "深向科技"
-          },
-          "factory_code": {
-            "type": "string",
-            "example": "JH"
-          },
-          "factory_name": {
-            "type": "string",
-            "example": "江淮工厂"
-          },
-          "contact_person": {
-            "type": "string",
-            "example": "张三"
-          },
-          "contact_phone": {
-            "type": "string",
-            "example": "13800000000"
-          },
-          "create_time": {
-            "type": "string",
-            "example": "2026-10-29 10:00:00"
-          },
-          "update_time": {
-            "type": "string",
-            "example": "2026-10-29 10:00:00"
-          }
-        }
-      },
-      "FactoryPayload": {
-        "type": "object",
-        "required": [
-          "company_code",
-          "company_name",
-          "factory_code",
-          "factory_name",
-          "contact_person",
-          "contact_phone"
-        ],
-        "properties": {
-          "company_code": {
-            "type": "string",
-            "maxLength": 32
-          },
-          "company_name": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "factory_code": {
-            "type": "string",
-            "maxLength": 32,
-            "description": "全局唯一"
-          },
-          "factory_name": {
-            "type": "string",
-            "maxLength": 128
-          },
-          "contact_person": {
-            "type": "string",
-            "maxLength": 64
-          },
-          "contact_phone": {
-            "type": "string",
-            "maxLength": 20
-          }
-        },
-        "example": {
-          "company_code": "SX",
-          "company_name": "深向科技",
-          "factory_code": "JH",
-          "factory_name": "江淮工厂",
-          "contact_person": "张三",
-          "contact_phone": "13800000000"
-        }
-      },
-      "FactoryQuery": {
-        "type": "object",
-        "properties": {
-          "company_code": {
-            "type": "string",
-            "description": "模糊匹配"
-          },
-          "company_name": {
-            "type": "string",
-            "description": "模糊匹配"
-          },
-          "factory_code": {
-            "type": "string",
-            "description": "模糊匹配"
-          },
-          "factory_name": {
-            "type": "string",
-            "description": "模糊匹配"
-          },
-          "contact_person": {
-            "type": "string",
-            "description": "模糊匹配"
-          },
-          "page": {
-            "type": "integer",
-            "default": 1
-          },
-          "size": {
-            "type": "integer",
-            "default": 10,
-            "maximum": 100
-          }
-        }
-      },
-      "FactoryImportResult": {
-        "type": "object",
-        "properties": {
-          "total": {
-            "type": "integer"
-          },
-          "success": {
-            "type": "integer"
-          },
-          "failed": {
-            "type": "integer"
-          },
-          "results": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "row": {
-                  "type": "integer",
-                  "description": "Excel 行号"
-                },
-                "success": {
-                  "type": "boolean"
-                },
-                "code": {
-                  "type": "string",
-                  "example": "00000"
-                },
-                "message": {
-                  "type": "string"
-                },
-                "factoryId": {
-                  "type": "integer",
-                  "description": "导入成功时返回"
-                }
-              }
-            }
-          }
-        }
-      },
-      "FactoryOption": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "integer"
-          },
-          "factory_code": {
-            "type": "string"
-          },
-          "factory_name": {
-            "type": "string"
-          },
-          "company_name": {
-            "type": "string"
-          }
-        }
-      },
       "PickupPoint": {
         "type": "object",
         "properties": {
           "id": {
             "type": "integer"
           },
-          "factory_id": {
-            "type": "integer"
-          },
-          "factory_code": {
-            "type": "string"
-          },
-          "factory_name": {
-            "type": "string"
-          },
-          "company_code": {
-            "type": "string"
-          },
-          "company_name": {
-            "type": "string"
-          },
-          "pickup_code": {
+          "factory": {
             "type": "string",
-            "example": "JH-HF-SCK"
+            "example": "江淮重卡合肥工厂",
+            "description": "工厂名称"
           },
-          "pickup_name": {
+          "point_name": {
             "type": "string",
-            "example": "合肥-生产库"
+            "example": "合肥-生产库",
+            "description": "提车点名称/仓库，与 CRM 发运地点匹配"
           },
-          "province_code": {
+          "province": {
             "type": "string",
-            "example": "340000"
+            "example": "安徽省",
+            "description": "提车省份"
           },
-          "province_name": {
+          "city": {
             "type": "string",
-            "example": "安徽省"
+            "example": "合肥市",
+            "description": "提车城市"
+          },
+          "district": {
+            "type": "string",
+            "example": "蜀山区",
+            "description": "提车区/县"
           },
           "city_code": {
             "type": "string",
             "example": "340100",
-            "description": "地级行政区划代码，供狮桥 startCityCode 使用"
+            "description": "城市编码，供狮桥 startCityCode 使用"
           },
-          "city_name": {
+          "address": {
             "type": "string",
-            "example": "合肥市"
+            "example": "安徽省合肥市蜀山区锦绣社区江淮重卡厂"
           },
-          "district_code": {
+          "contact_name": {
             "type": "string",
-            "example": "340104"
-          },
-          "district_name": {
-            "type": "string",
-            "example": "蜀山区"
-          },
-          "detail_address": {
-            "type": "string"
-          },
-          "contact_person": {
-            "type": "string"
+            "example": "刘海滨"
           },
           "contact_phone": {
-            "type": "string"
-          },
-          "is_default": {
-            "type": "integer",
-            "enum": [
-              0,
-              1
-            ]
-          },
-          "enabled": {
-            "type": "integer",
-            "enum": [
-              0,
-              1
-            ]
+            "type": "string",
+            "example": "+8617755101872"
           },
           "remark": {
+            "type": "string",
+            "nullable": true
+          },
+          "create_id": {
+            "type": "integer",
+            "nullable": true
+          },
+          "create_name": {
             "type": "string",
             "nullable": true
           },
           "create_time": {
             "type": "string"
           },
+          "update_id": {
+            "type": "integer",
+            "nullable": true
+          },
+          "update_name": {
+            "type": "string",
+            "nullable": true
+          },
           "update_time": {
             "type": "string"
+          },
+          "deleted": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
           }
         }
       },
       "PickupPointPayload": {
         "type": "object",
         "required": [
-          "factory_id",
-          "pickup_code",
-          "pickup_name",
-          "province_code",
+          "factory",
+          "point_name",
+          "province",
+          "city",
+          "district",
           "city_code",
-          "district_code",
-          "detail_address",
-          "contact_person",
+          "address",
+          "contact_name",
           "contact_phone"
         ],
         "properties": {
-          "factory_id": {
-            "type": "integer"
-          },
-          "pickup_code": {
+          "factory": {
             "type": "string",
-            "maxLength": 32,
-            "description": "全局唯一"
+            "maxLength": 64,
+            "description": "工厂名称"
           },
-          "pickup_name": {
+          "point_name": {
             "type": "string",
-            "maxLength": 128
+            "maxLength": 128,
+            "description": "提车点名称/仓库，全局唯一"
           },
-          "province_code": {
+          "province": {
             "type": "string",
-            "pattern": "^\\d{6}$"
+            "maxLength": 32
+          },
+          "city": {
+            "type": "string",
+            "maxLength": 32
+          },
+          "district": {
+            "type": "string",
+            "maxLength": 32
           },
           "city_code": {
             "type": "string",
             "pattern": "^\\d{6}$",
-            "description": "地级行政区划代码"
+            "description": "城市编码"
           },
-          "district_code": {
-            "type": "string",
-            "pattern": "^\\d{6}$"
-          },
-          "detail_address": {
+          "address": {
             "type": "string",
             "maxLength": 255
           },
-          "contact_person": {
+          "contact_name": {
             "type": "string",
             "maxLength": 64
           },
@@ -5638,67 +5161,35 @@
             "type": "string",
             "maxLength": 20
           },
-          "is_default": {
-            "type": "boolean",
-            "default": false,
-            "description": "同一工厂最多一个默认提车点；停用点不可设为默认"
-          },
           "remark": {
             "type": "string",
-            "maxLength": 512
+            "maxLength": 255
           }
-        },
-        "example": {
-          "factory_id": 1,
-          "pickup_code": "JH-HF-SCK",
-          "pickup_name": "合肥-生产库",
-          "province_code": "340000",
-          "city_code": "340100",
-          "district_code": "340104",
-          "detail_address": "安徽省合肥市蜀山区锦绣社区江淮重卡厂",
-          "contact_person": "刘海宾",
-          "contact_phone": "17755101872",
-          "is_default": true,
-          "remark": ""
         }
       },
       "PickupPointQuery": {
         "type": "object",
         "properties": {
-          "factory_id": {
-            "type": "integer"
+          "factory": {
+            "type": "string"
           },
-          "pickup_code": {
-            "type": "string",
-            "description": "模糊匹配"
+          "point_name": {
+            "type": "string"
           },
-          "pickup_name": {
-            "type": "string",
-            "description": "模糊匹配"
+          "province": {
+            "type": "string"
           },
-          "province_code": {
-            "type": "string",
-            "description": "精确匹配"
+          "city": {
+            "type": "string"
           },
-          "contact_person": {
-            "type": "string",
-            "description": "模糊匹配"
-          },
-          "enabled": {
-            "type": "integer",
-            "enum": [
-              0,
-              1
-            ]
+          "contact_name": {
+            "type": "string"
           },
           "page": {
-            "type": "integer",
-            "default": 1
+            "type": "integer"
           },
           "size": {
-            "type": "integer",
-            "default": 10,
-            "maximum": 100
+            "type": "integer"
           }
         }
       },

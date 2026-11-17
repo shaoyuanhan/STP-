@@ -11,6 +11,7 @@ const {
 } = require('../helpers');
 const { notify } = require('./notify');
 const { delayMinutes, scheduleRemainingRefresh } = require('./taskEstimate');
+const { buildArrivalActuals } = require('./taskActuals');
 
 const PICKUP_PHOTO_MIN = Number(process.env.PICKUP_PHOTO_MIN) || 4;
 
@@ -68,12 +69,20 @@ async function saveFiles(conn, { task, bizType, photos, uploaderType, uploaderId
 }
 
 /** 承运商接单并指派司机 */
-async function assignDriver({ taskId, carrierId, carrierName, driverId, planPickupDate, version, operator, operatorName }) {
+async function assignDriver({ taskId, carrierId, carrierName, driverId, transportNo, planPickupDate, estimatedArriveTime, version, operator, operatorName }) {
+  const carrierTransportNo = String(transportNo ?? '').trim();
+  if (!carrierTransportNo) throw errParam('请填写承运单号');
+  if (carrierTransportNo.length > 64) throw errParam('承运单号不能超过 64 字');
   const pickupDate = String(planPickupDate ?? '').trim();
   const parsedPickupDate = new Date(`${pickupDate}T00:00:00`);
   if (!pickupDate || Number.isNaN(parsedPickupDate.getTime()) || localDateStr(parsedPickupDate) !== pickupDate) {
     throw errParam('请选择有效的计划提车日期');
   }
+  const estimatedText = String(estimatedArriveTime ?? '').trim();
+  const parsedEstimated = new Date(estimatedText.replace(' ', 'T'));
+  if (!estimatedText || Number.isNaN(parsedEstimated.getTime())) throw errParam('请选择有效的预计到达时间');
+  const estimated = localDateTime(parsedEstimated);
+
   const result = await withTransaction(async (conn) => {
     const task = await lockTask(conn, taskId);
     assertVersion(task, version);
@@ -93,9 +102,10 @@ async function assignDriver({ taskId, carrierId, carrierName, driverId, planPick
 
     await conn.query(
       `UPDATE shipping_task
-         SET status = 'CARRIER_ACCEPTED', driver_id = ?, plan_pickup_date = ?, version = version + 1, update_name = ?
+         SET status = 'CARRIER_ACCEPTED', driver_id = ?, transport_no = ?, plan_pickup_date = ?,
+             estimated_arrive_time = ?, version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
-      [driver.id, pickupDate, operatorName, task.id, task.version]
+      [driver.id, carrierTransportNo, pickupDate, estimated, operatorName, task.id, task.version]
     );
     await conn.query(
       `INSERT INTO dispatch_record
@@ -110,7 +120,7 @@ async function assignDriver({ taskId, carrierId, carrierName, driverId, planPick
       taskId: task.id, taskNo: task.task_no,
       fromStatus: 'DISPATCHED', toStatus: 'CARRIER_ACCEPTED',
       source: 'CARRIER', operator: carrierName,
-      remark: `承运商确认接单，指派司机：${driver.driver_name}（${driver.phone}）`,
+      remark: `承运商确认接单，指派司机：${driver.driver_name}（${driver.phone}），承运单号 ${carrierTransportNo}，预计到达 ${estimated}`,
     });
 
     return { task, driver, version: Number(task.version) + 1 };
@@ -132,6 +142,8 @@ async function assignDriver({ taskId, carrierId, carrierName, driverId, planPick
     version: result.version,
     driver_id: result.driver.id,
     driver_name: result.driver.driver_name,
+    transport_no: carrierTransportNo,
+    estimated_arrive_time: estimated,
   };
 }
 
@@ -194,11 +206,8 @@ async function pickupTask({ taskId, driverId, version, photos, pickupDate, opera
 }
 
 /** 司机确认到达（必须已出库进入在途；实际运费必填） */
-async function arriveTask({ taskId, driverId, version, photos, actualFreight, mileage, arriveTime, operator }) {
+async function arriveTask({ taskId, driverId, version, photos, actualFreight, longitude, latitude, locationDesc, exceptionFee, exceptionDesc, arriveTime, operator }) {
   const freight = assertAmount(actualFreight, { label: '实际运费' });
-  const mileageNum = (mileage === undefined || mileage === null || mileage === '')
-    ? null
-    : assertAmount(mileage, { label: '里程' });
   const list = normalizePhotos(photos);
 
   let dateTime = null;
@@ -227,16 +236,25 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, mi
     );
     if (vehicles.length !== 1) throw errBiz('任务车辆明细异常（一车一单应为 1 台车），请联系管理员');
 
-    const finalMileage = mileageNum !== null ? mileageNum : (task.mileage === null ? null : Number(task.mileage));
+    const actuals = await buildArrivalActuals(task, { longitude, latitude, locationDesc, exceptionFee, exceptionDesc }, false);
+    const finalMileage = actuals.actualMileage;
     const storedArrive = dateTime || localDateTime();
     const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
 
     await conn.query(
       `UPDATE shipping_task
          SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
-             mileage = COALESCE(?, mileage), delay_minutes = ?, remaining_minutes = NULL, version = version + 1, update_name = ?
+             actual_mileage = ?, actual_start_address = ?, actual_start_longitude = ?, actual_start_latitude = ?,
+             actual_end_address = ?, actual_end_longitude = ?, actual_end_latitude = ?,
+             exception_fee = ?, exception_desc = ?, delay_minutes = ?, remaining_minutes = NULL,
+             version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
-      [storedArrive, freight, mileageNum, delay, operator, task.id, task.version]
+      [
+        storedArrive, freight, actuals.actualMileage,
+        actuals.actualStartAddress, actuals.actualStartLongitude, actuals.actualStartLatitude,
+        actuals.actualEndAddress, actuals.actualEndLongitude, actuals.actualEndLatitude,
+        actuals.exceptionFee, actuals.exceptionDesc, delay, operator, task.id, task.version,
+      ]
     );
     await conn.query(
       'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
@@ -249,7 +267,7 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, mi
       taskId: task.id, taskNo: task.task_no,
       fromStatus: 'IN_TRANSIT', toStatus: 'ARRIVED',
       source: 'DRIVER', operator,
-      remark: `司机确认到达，实际运费 ${freight}${finalMileage !== null ? `，里程 ${finalMileage} km` : ''}${dateTime ? `，到达时间 ${dateTime}` : ''}`,
+      remark: `司机确认到达，实际运费 ${freight}${Number(actuals.exceptionFee) > 0 ? `，异常费用 ${actuals.exceptionFee}` : ''}${finalMileage !== null ? `，实际里程 ${finalMileage} km` : ''}${dateTime ? `，到达时间 ${dateTime}` : ''}`,
       photos: list,
     });
 
@@ -263,16 +281,18 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, mi
       await conn.query(
         `INSERT INTO freight_bill
           (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage,
-           plan_freight, actual_freight, reconcile_status, create_name, update_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+           actual_mileage, actual_start_address, actual_end_address,
+           plan_freight, actual_freight, exception_fee, exception_desc, reconcile_status, create_name, update_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
           task.ship_location, task.delivery_address || task.delivery_area,
-          finalMileage, task.plan_freight, freight, operator, operator,
+          task.mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+          task.plan_freight, freight, actuals.exceptionFee, actuals.exceptionDesc, operator, operator,
         ]
       );
     }
-    return { task, version: Number(task.version) + 1, freightNo };
+    return { task, version: Number(task.version) + 1, freightNo, actuals };
   });
 
   await notify({
@@ -288,6 +308,8 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, mi
     status: 'ARRIVED',
     version: result.version,
     freight_no: result.freightNo,
+    actual_mileage: result.actuals.actualMileage,
+    exception_fee: result.actuals.exceptionFee,
   };
 }
 

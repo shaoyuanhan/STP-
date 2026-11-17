@@ -34,12 +34,24 @@ export interface PortalTask {
   customer_name: string
   status: string
   ship_location?: string | null
+  pickup_area?: string | null
+  pickup_address?: string | null
+  pickup_contact?: string | null
+  pickup_phone?: string | null
   delivery_area?: string | null
   delivery_address?: string | null
   plan_freight?: string | number | null
   actual_freight?: string | number | null
   mileage?: string | number | null
+  actual_mileage?: string | number | null
+  actual_start_address?: string | null
+  actual_end_address?: string | null
+  exception_fee?: string | number | null
+  exception_desc?: string | null
+  transport_no?: string | null
   plan_pickup_date?: string | null
+  estimated_arrive_time?: string | null
+  predicted_arrive_time?: string | null
   outbound_date?: string | null
   ship_time?: string | null
   arrive_time?: string | null
@@ -138,6 +150,25 @@ export interface PortalNotification {
   create_time: string
 }
 
+export interface DriverException {
+  id: number
+  report_no: string
+  task_id: number
+  exception_type: string
+  delay_days: number
+  reason: string
+  reporter?: string | null
+  report_time: string
+  attachments: string[]
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  before_predicted_arrive_time?: string | null
+  approved_arrive_time?: string | null
+  review_comment?: string | null
+  reviewer_name?: string | null
+  review_time?: string | null
+  version: number
+}
+
 export interface PageData<T> {
   list: T[]
   total: number
@@ -179,7 +210,9 @@ export function updateProfile(profile: PortalProfile): void {
 }
 
 export function can(code: string): boolean {
-  const permissions = getProfile()?.permissions
+  const profile = getProfile()
+  if (profile?.role === 'PLATFORM001') return true
+  const permissions = profile?.permissions
   if (!permissions) return true
   return permissions.includes(code)
 }
@@ -372,7 +405,13 @@ export function fetchCarrierTask(id: number): Promise<PortalTaskDetail> {
 
 export function assignCarrierTask(
   id: number,
-  payload: { driver_id: number; plan_pickup_date: string; version: number }
+  payload: {
+    driver_id: number
+    transport_no: string
+    plan_pickup_date: string
+    estimated_arrive_time: string
+    version: number
+  }
 ): Promise<{ status: string; version: number; driver_name: string }> {
   return post(`/portal/carrier/tasks/${id}/assign`, payload)
 }
@@ -458,10 +497,22 @@ export function driverArrive(
     version: number
     photos: string[]
     actual_freight: number
-    mileage?: number | null
+    exception_fee?: number
+    exception_desc?: string
     arrive_time?: string
+    /** 到达点经纬度（GCJ-02），用于计算实际里程与实际终点 */
+    longitude?: number
+    latitude?: number
+    /** 到达位置描述，作为实际终点地址 */
+    location_desc?: string
   }
-): Promise<{ status: string; version: number; freight_no: string }> {
+): Promise<{
+  status: string
+  version: number
+  freight_no: string
+  actual_mileage: number | null
+  exception_fee: string
+}> {
   return post(`/portal/driver/tasks/${id}/arrive`, payload)
 }
 
@@ -472,12 +523,18 @@ export function driverFinish(
   return post(`/portal/driver/tasks/${id}/finish`, payload)
 }
 
-export function fetchDriverNotifications(): Promise<PortalNotification[]> {
-  return get('/portal/driver/notifications')
+export function fetchDriverExceptions(id: number): Promise<DriverException[]> {
+  return get(`/portal/driver/tasks/${id}/exceptions`)
 }
 
-export function readDriverNotification(id: number): Promise<null> {
-  return post(`/portal/driver/notifications/${id}/read`)
+export function reportDriverException(id: number, payload: {
+  request_no: string
+  exception_type: string
+  delay_days: number
+  reason: string
+  attachments?: string[]
+}): Promise<DriverException & { idempotent: boolean }> {
+  return post(`/portal/driver/tasks/${id}/exceptions`, payload)
 }
 
 // ---------------- 展示辅助 ----------------

@@ -56,6 +56,7 @@ async function withTransaction(fn) {
  * FY  -> FY202610190001    任务单号：FY+年月日+四位序列号（按日重置）
  * YF  -> YF202610190001    运费单号：YF+年月日+四位序列号（按日重置）
  * PD  -> PD202610190001    批量派单批次号：PD+年月日+四位序列号（按日重置）
+ * YC  -> YC202611130001    异常编号：YC+年月日+四位序列号（按日重置）
  *
  * 原子性：UPDATE ... SET seq_val = LAST_INSERT_ID(seq_val + 1) 后，
  * 同一连接内 SELECT LAST_INSERT_ID() 可取到自增后的值（MySQL 官方机制）。

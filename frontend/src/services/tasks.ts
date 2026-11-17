@@ -7,8 +7,9 @@
  * 不在前端拼接提示语。
  */
 
-import { download, get, getEnvelope, postEnvelope } from './http'
+import { download, get, getEnvelope, postEnvelope, put } from './http'
 import type {
+  AddressSuggestion,
   ApiEnvelope,
   BatchDispatchPayload,
   BatchDispatchResult,
@@ -19,6 +20,8 @@ import type {
   ShippingTaskDetail,
   ShippingTaskListItem,
   ShippingTaskQuery,
+  TaskRoutePayload,
+  TaskRouteResult,
 } from '@/types/api'
 
 /**
@@ -50,6 +53,18 @@ export function listShippingTasks(
 /** 任务详情（head 全字段 + vehicles/dispatchRecords/statusLogs/tracks/esigns/allowedActions） */
 export function getShippingTask(id: number | string): Promise<ShippingTaskDetail> {
   return get<ShippingTaskDetail>(`/shipping-tasks/${id}`)
+}
+
+export function updateTaskRoute(id: number, payload: TaskRoutePayload): Promise<TaskRouteResult> {
+  return put<TaskRouteResult>(`/shipping-tasks/${id}/route`, payload)
+}
+
+export async function listAddressSuggestions(keyword: string, limit = 8): Promise<AddressSuggestion[]> {
+  const data = await get<{ list: AddressSuggestion[]; total: number }>(
+    '/shipping-tasks/address-suggestions',
+    { keyword, limit },
+  )
+  return data.list
 }
 
 /** 导出 Excel：按当前筛选条件导出全量（不分页） */

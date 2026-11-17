@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue'
-import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui'
-import { NButton, NTag, useMessage } from 'naive-ui'
+import type { CascaderOption, DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui'
+import { NButton, useMessage } from 'naive-ui'
 import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
@@ -9,82 +9,62 @@ import PhoneInput from '@/components/PhoneInput.vue'
 import ConfirmAction from '@/components/ConfirmAction.vue'
 import {
   createPickupPoint,
-  listPickupPointFactories,
+  deletePickupPoint,
   listPickupPointRegions,
   listPickupPoints,
   updatePickupPoint,
-  updatePickupPointStatus,
 } from '@/services/pickupPoints'
 import { dateOnly, formatPhone } from '@/utils/format'
-import type {
-  PickupPoint,
-  PickupPointFactoryOption,
-  PickupPointPayload,
-  PickupPointQuery,
-  RegionOption,
-} from '@/types/api'
+import type { PickupPoint, PickupPointPayload, PickupPointQuery, RegionOption } from '@/types/api'
 
 interface PageTableHandle {
   reload: () => Promise<void>
   refresh: () => Promise<void>
 }
 
+interface RegionEntry {
+  province: string
+  city: string
+  district: string
+  cityCode: string
+}
+
 const message = useMessage()
 const tableRef = ref<PageTableHandle | null>(null)
 const filterExpanded = ref(false)
 const regionOptions = ref<RegionOption[]>([])
-const factoryOptions = ref<PickupPointFactoryOption[]>([])
 const regionLoading = ref(false)
-const factoryLoading = ref(false)
+const regionIndex = ref(new Map<string, RegionEntry>())
+const regionCodeByName = ref(new Map<string, string>())
+
+const filter = reactive({
+  factory: '',
+  point_name: '',
+  province: null as string | null,
+  city: '',
+  contact_name: '',
+})
+
+type AppliedQuery = PickupPointQuery & { _t: number }
+const applied = ref<AppliedQuery>({ _t: 0 })
+
+const provinceOptions = computed<SelectOption[]>(() =>
+  regionOptions.value.map((item) => ({ label: item.label, value: item.label })),
+)
 
 function envSuccessText(env: { message?: string | null }, fallback: string): string {
   const text = String(env?.message ?? '').trim()
   return text && text.toLowerCase() !== 'success' ? text : fallback
 }
 
-function regionText(row: PickupPoint): string {
-  return [row.province_name, row.city_name, row.district_name].filter(Boolean).join(' / ') || '-'
-}
-
-const filter = reactive({
-  factory_id: null as number | null,
-  pickup_code: '',
-  pickup_name: '',
-  province_code: null as string | null,
-  contact_person: '',
-  enabled: null as string | null,
-})
-
-type AppliedQuery = PickupPointQuery & { _t: number }
-const applied = ref<AppliedQuery>({ _t: 0 })
-
-const factorySelectOptions = computed<SelectOption[]>(() =>
-  factoryOptions.value.map((item) => ({
-    label: `${item.factory_name}（${item.factory_code}）`,
-    value: item.id,
-  })),
-)
-const provinceOptions = computed<SelectOption[]>(() =>
-  regionOptions.value.map((item) => ({ label: item.label, value: item.value })),
-)
-const statusOptions: SelectOption[] = [
-  { label: '启用', value: '1' },
-  { label: '停用', value: '0' },
-]
-const defaultPointOptions: SelectOption[] = [
-  { label: '是', value: '1' },
-  { label: '否', value: '0' },
-]
-
 function buildAppliedQuery(): AppliedQuery {
   const trim = (value: string) => value.trim() || undefined
   return {
-    factory_id: filter.factory_id ?? undefined,
-    pickup_code: trim(filter.pickup_code),
-    pickup_name: trim(filter.pickup_name),
-    province_code: filter.province_code || undefined,
-    contact_person: trim(filter.contact_person),
-    enabled: filter.enabled ?? undefined,
+    factory: trim(filter.factory),
+    point_name: trim(filter.point_name),
+    province: filter.province ?? undefined,
+    city: trim(filter.city),
+    contact_name: trim(filter.contact_name),
     _t: Date.now(),
   }
 }
@@ -94,12 +74,11 @@ function handleSearch() {
 }
 
 function handleReset() {
-  filter.factory_id = null
-  filter.pickup_code = ''
-  filter.pickup_name = ''
-  filter.province_code = null
-  filter.contact_person = ''
-  filter.enabled = null
+  filter.factory = ''
+  filter.point_name = ''
+  filter.province = null
+  filter.city = ''
+  filter.contact_name = ''
   applied.value = buildAppliedQuery()
 }
 
@@ -108,39 +87,24 @@ async function fetchPickupPoints({ page, pageSize }: { page: number; pageSize: n
 }
 
 const columns: DataTableColumns<PickupPoint> = [
-  { title: '公司名称', key: 'company_name', width: 220, ellipsis: { tooltip: true } },
-  { title: '所属工厂', key: 'factory_name', width: 160, ellipsis: { tooltip: true } },
-  { title: '提车点编码', key: 'pickup_code', width: 140, ellipsis: { tooltip: true } },
-  { title: '提车点名称/仓库', key: 'pickup_name', width: 180, ellipsis: { tooltip: true } },
-  { title: '提车地区', key: 'region', width: 220, render: (row) => regionText(row) },
-  { title: '详细地址', key: 'detail_address', width: 280, ellipsis: { tooltip: true } },
-  { title: '联系人', key: 'contact_person', width: 100 },
+  { title: '工厂名称', key: 'factory', width: 180, ellipsis: { tooltip: true } },
+  { title: '提车点名称/仓库', key: 'point_name', width: 200, ellipsis: { tooltip: true } },
+  { title: '提车省份', key: 'province', width: 120 },
+  { title: '提车城市', key: 'city', width: 120 },
+  { title: '提车区/县', key: 'district', width: 120 },
+  { title: '城市编码', key: 'city_code', width: 110 },
+  { title: '详细地址', key: 'address', width: 280, ellipsis: { tooltip: true } },
+  { title: '联系人', key: 'contact_name', width: 100 },
   {
     title: '联系电话',
     key: 'contact_phone',
     width: 150,
     render: (row) => formatPhone(row.contact_phone),
   },
+  { title: '备注', key: 'remark', width: 180, ellipsis: { tooltip: true }, render: (row) => row.remark || '—' },
+  { title: '创建人', key: 'create_name', width: 100, render: (row) => row.create_name || '—' },
   {
-    title: '默认',
-    key: 'is_default',
-    width: 80,
-    render: (row) => row.is_default === 1
-      ? h(NTag, { size: 'small', type: 'primary', bordered: false }, { default: () => '默认' })
-      : '-',
-  },
-  {
-    title: '状态',
-    key: 'enabled',
-    width: 80,
-    render: (row) => h(
-      NTag,
-      { size: 'small', type: row.enabled === 1 ? 'success' : 'default', bordered: false },
-      { default: () => (row.enabled === 1 ? '启用' : '停用') },
-    ),
-  },
-  {
-    title: '创建日期',
+    title: '创建时间',
     key: 'create_time',
     width: 120,
     render: (row) => dateOnly(row.create_time),
@@ -148,7 +112,7 @@ const columns: DataTableColumns<PickupPoint> = [
   {
     title: '操作',
     key: 'actions',
-    width: 150,
+    width: 140,
     align: 'center',
     fixed: 'right',
     render: (row) => h('div', { class: 'action-buttons' }, [
@@ -159,13 +123,8 @@ const columns: DataTableColumns<PickupPoint> = [
       ),
       h(
         NButton,
-        {
-          size: 'small',
-          quaternary: true,
-          type: row.enabled === 1 ? 'error' : 'primary',
-          onClick: () => openStatusConfirm(row),
-        },
-        { default: () => (row.enabled === 1 ? '停用' : '启用') },
+        { size: 'small', quaternary: true, type: 'error', onClick: () => openDeleteConfirm(row) },
+        { default: () => '删除' },
       ),
     ]),
   },
@@ -177,34 +136,27 @@ const submitting = ref(false)
 const formRef = ref<FormInst | null>(null)
 const phoneRef = ref<InstanceType<typeof PhoneInput> | null>(null)
 const formModel = reactive({
-  factory_id: null as number | null,
-  pickup_code: '',
-  pickup_name: '',
+  factory: '',
+  point_name: '',
   region: null as string | null,
-  detail_address: '',
-  contact_person: '',
+  city_code: '',
+  address: '',
+  contact_name: '',
   contact_phone: '',
-  is_default: '0' as '0' | '1',
   remark: '',
 })
 
 const formRules: FormRules = {
-  factory_id: [{
-    required: true,
-    message: '请选择所属工厂',
-    trigger: ['change', 'blur'],
-    validator: () => Boolean(formModel.factory_id),
-  }],
-  pickup_code: [{ required: true, message: '请输入提车点编码', trigger: ['input', 'blur'] }],
-  pickup_name: [{ required: true, message: '请输入提车点名称/仓库', trigger: ['input', 'blur'] }],
+  factory: [{ required: true, message: '请输入工厂名称', trigger: ['input', 'blur'] }],
+  point_name: [{ required: true, message: '请输入提车点名称/仓库', trigger: ['input', 'blur'] }],
   region: [{
     required: true,
     message: '请选择完整的省、市、区',
     trigger: ['change', 'blur'],
     validator: () => Boolean(formModel.region),
   }],
-  detail_address: [{ required: true, message: '请输入详细地址', trigger: ['input', 'blur'] }],
-  contact_person: [{ required: true, message: '请输入提车联系人', trigger: ['input', 'blur'] }],
+  address: [{ required: true, message: '请输入详细地址', trigger: ['input', 'blur'] }],
+  contact_name: [{ required: true, message: '请输入提车联系人姓名', trigger: ['input', 'blur'] }],
   contact_phone: [
     { required: true, message: '请输入提车联系人电话', trigger: ['input', 'blur'] },
     {
@@ -215,25 +167,35 @@ const formRules: FormRules = {
   ],
 }
 
+const cascaderOptions = computed<CascaderOption[]>(() => regionOptions.value as CascaderOption[])
+
+function regionNameKey(province: string, city: string, district: string): string {
+  return `${province}/${city}/${district}`
+}
+
+function handleRegionChange(value: string | number | null) {
+  const entry = value ? regionIndex.value.get(String(value)) : null
+  formModel.city_code = entry?.cityCode ?? ''
+}
+
 function openForm(row: PickupPoint | null = null) {
   editing.value = row
-  formModel.factory_id = row?.factory_id ?? null
-  formModel.pickup_code = row?.pickup_code ?? ''
-  formModel.pickup_name = row?.pickup_name ?? ''
-  formModel.region = row?.district_code ?? null
-  formModel.detail_address = row?.detail_address ?? ''
-  formModel.contact_person = row?.contact_person ?? ''
+  formModel.factory = row?.factory ?? ''
+  formModel.point_name = row?.point_name ?? ''
+  formModel.region = row ? (regionCodeByName.value.get(regionNameKey(row.province, row.city, row.district)) ?? null) : null
+  formModel.city_code = row?.city_code ?? ''
+  formModel.address = row?.address ?? ''
+  formModel.contact_name = row?.contact_name ?? ''
   formModel.contact_phone = row?.contact_phone ?? ''
-  formModel.is_default = row?.is_default === 1 ? '1' : '0'
   formModel.remark = row?.remark ?? ''
   showForm.value = true
 }
 
-const defaultPointTip = computed(() =>
-  editing.value?.enabled === 0
-    ? '该提车点已停用，请先在列表启用后再设为默认'
-    : '同一工厂仅保留一个默认提车点',
-)
+const selectedRegionText = computed(() => {
+  const entry = formModel.region ? regionIndex.value.get(formModel.region) : null
+  if (!entry) return ''
+  return `${entry.province} / ${entry.city} / ${entry.district}（城市编码 ${entry.cityCode}）`
+})
 
 async function submitForm() {
   try {
@@ -241,17 +203,21 @@ async function submitForm() {
   } catch {
     return
   }
+  const entry = formModel.region ? regionIndex.value.get(formModel.region) : null
+  if (!entry) {
+    message.error('请选择有效的省、市、区')
+    return
+  }
   const payload: PickupPointPayload = {
-    factory_id: formModel.factory_id ?? 0,
-    pickup_code: formModel.pickup_code.trim(),
-    pickup_name: formModel.pickup_name.trim(),
-    province_code: formModel.region ? `${formModel.region.slice(0, 2)}0000` : '',
-    city_code: formModel.region ? `${formModel.region.slice(0, 4)}00` : '',
-    district_code: formModel.region ?? '',
-    detail_address: formModel.detail_address.trim(),
-    contact_person: formModel.contact_person.trim(),
+    factory: formModel.factory.trim(),
+    point_name: formModel.point_name.trim(),
+    province: entry.province,
+    city: entry.city,
+    district: entry.district,
+    city_code: entry.cityCode,
+    address: formModel.address.trim(),
+    contact_name: formModel.contact_name.trim(),
     contact_phone: formModel.contact_phone,
-    is_default: formModel.is_default === '1',
     remark: formModel.remark.trim(),
   }
   submitting.value = true
@@ -259,7 +225,7 @@ async function submitForm() {
     const env = editing.value
       ? await updatePickupPoint(editing.value.id, payload)
       : await createPickupPoint(payload)
-    message.success(envSuccessText(env, editing.value ? '提车点信息已保存' : '新增提车点成功'))
+    message.success(envSuccessText(env, editing.value ? '发运地点信息已保存' : '新增发运地点成功'))
     showForm.value = false
     await tableRef.value?.refresh()
   } catch (error) {
@@ -269,61 +235,57 @@ async function submitForm() {
   }
 }
 
-const showStatusConfirm = ref(false)
-const statusTarget = ref<PickupPoint | null>(null)
-const statusSubmitting = ref(false)
+const showDeleteConfirm = ref(false)
+const deleteTarget = ref<PickupPoint | null>(null)
+const deleteSubmitting = ref(false)
 
-function openStatusConfirm(row: PickupPoint) {
-  statusTarget.value = row
-  showStatusConfirm.value = true
+function openDeleteConfirm(row: PickupPoint) {
+  deleteTarget.value = row
+  showDeleteConfirm.value = true
 }
 
-const statusConfirmTitle = computed(() =>
-  statusTarget.value?.enabled === 1 ? '确认停用该提车点？' : '确认启用该提车点？',
-)
-
-const statusConfirmContent = computed(() => {
-  const row = statusTarget.value
-  if (!row) return ''
-  if (row.enabled === 1) {
-    const defaultTip = row.is_default === 1 ? '，并同步取消默认提车点标识' : ''
-    return `停用后「${row.pickup_name}」不再作为可选提车点${defaultTip}。`
-  }
-  return `启用后「${row.pickup_name}」将恢复为可选提车点。`
-})
-
-async function confirmStatusChange() {
-  const row = statusTarget.value
+async function confirmDelete() {
+  const row = deleteTarget.value
   if (!row) return
-  const next: 1 | 0 = row.enabled === 1 ? 0 : 1
-  statusSubmitting.value = true
+  deleteSubmitting.value = true
   try {
-    const env = await updatePickupPointStatus(row.id, next)
-    message.success(envSuccessText(env, next === 0 ? '提车点已停用' : '提车点已启用'))
-    showStatusConfirm.value = false
+    const env = await deletePickupPoint(row.id)
+    message.success(envSuccessText(env, '发运地点已删除'))
+    showDeleteConfirm.value = false
     await tableRef.value?.refresh()
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '操作失败，请稍后重试')
+    message.error(error instanceof Error ? error.message : '删除失败，请稍后重试')
   } finally {
-    statusSubmitting.value = false
+    deleteSubmitting.value = false
   }
 }
 
-async function loadFactories() {
-  factoryLoading.value = true
-  try {
-    factoryOptions.value = await listPickupPointFactories()
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '工厂选项加载失败')
-  } finally {
-    factoryLoading.value = false
+function indexRegions(options: RegionOption[]): { byCode: Map<string, RegionEntry>; byName: Map<string, string> } {
+  const byCode = new Map<string, RegionEntry>()
+  const byName = new Map<string, string>()
+  for (const province of options) {
+    for (const city of province.children ?? []) {
+      for (const district of city.children ?? []) {
+        byCode.set(district.value, {
+          province: province.label,
+          city: city.label,
+          district: district.label,
+          cityCode: city.value,
+        })
+        byName.set(regionNameKey(province.label, city.label, district.label), district.value)
+      }
+    }
   }
+  return { byCode, byName }
 }
 
 async function loadRegions() {
   regionLoading.value = true
   try {
     regionOptions.value = await listPickupPointRegions()
+    const indexed = indexRegions(regionOptions.value)
+    regionIndex.value = indexed.byCode
+    regionCodeByName.value = indexed.byName
   } catch (error) {
     message.error(error instanceof Error ? error.message : '行政区划数据加载失败')
   } finally {
@@ -331,35 +293,22 @@ async function loadRegions() {
   }
 }
 
-onMounted(() => {
-  loadFactories()
-  loadRegions()
-})
+onMounted(loadRegions)
 </script>
 
 <template>
   <div class="stp-page">
     <n-card class="query-card" :bordered="false">
       <QueryBar>
-        <QueryField label="所属工厂">
-          <n-select
-            v-model:value="filter.factory_id"
-            clearable
-            filterable
-            :loading="factoryLoading"
-            :options="factorySelectOptions"
-            placeholder="请选择所属工厂"
-          />
-        </QueryField>
-        <QueryField label="提车点编码">
-          <n-input v-model:value="filter.pickup_code" clearable placeholder="请输入提车点编码" @keydown.enter="handleSearch" />
+        <QueryField label="工厂名称">
+          <n-input v-model:value="filter.factory" clearable placeholder="请输入工厂名称" @keydown.enter="handleSearch" />
         </QueryField>
         <QueryField label="提车点/仓库">
-          <n-input v-model:value="filter.pickup_name" clearable placeholder="请输入提车点或仓库名称" @keydown.enter="handleSearch" />
+          <n-input v-model:value="filter.point_name" clearable placeholder="请输入提车点或仓库名称" @keydown.enter="handleSearch" />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="所在省份">
+        <QueryField v-show="filterExpanded" label="提车省份">
           <n-select
-            v-model:value="filter.province_code"
+            v-model:value="filter.province"
             clearable
             filterable
             :loading="regionLoading"
@@ -367,11 +316,11 @@ onMounted(() => {
             placeholder="请选择省份"
           />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="提车联系人">
-          <n-input v-model:value="filter.contact_person" clearable placeholder="请输入联系人" @keydown.enter="handleSearch" />
+        <QueryField v-show="filterExpanded" label="提车城市">
+          <n-input v-model:value="filter.city" clearable placeholder="请输入城市" @keydown.enter="handleSearch" />
         </QueryField>
-        <QueryField v-show="filterExpanded" label="启用状态">
-          <n-select v-model:value="filter.enabled" clearable :options="statusOptions" placeholder="请选择状态" />
+        <QueryField v-show="filterExpanded" label="联系人">
+          <n-input v-model:value="filter.contact_name" clearable placeholder="请输入联系人" @keydown.enter="handleSearch" />
         </QueryField>
         <template #actions>
           <n-button quaternary class="query-card__toggle" @click="filterExpanded = !filterExpanded">
@@ -387,10 +336,10 @@ onMounted(() => {
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <span class="table-toolbar__hint">
-          集中维护工厂下属仓库和发运地点（提车点），省市区、详细地址及联系人均以具体提车点为准
+          维护发运地点（提车点），提车点名称需与 CRM 发运地点保持一致，城市编码用于狮桥提车城市匹配
         </span>
         <div class="table-toolbar__actions">
-          <n-button type="primary" @click="openForm()">新增提车点</n-button>
+          <n-button type="primary" @click="openForm()">新增发运地点</n-button>
         </div>
       </div>
       <PageTable
@@ -398,7 +347,7 @@ onMounted(() => {
         :columns="columns"
         :remote="fetchPickupPoints"
         :query="applied"
-        :scroll-x="1900"
+        :scroll-x="2100"
       />
     </n-card>
 
@@ -407,7 +356,7 @@ onMounted(() => {
       preset="card"
       size="huge"
       :bordered="false"
-      :title="editing ? '编辑提车点' : '新增提车点'"
+      :title="editing ? '编辑发运地点' : '新增发运地点'"
       class="form-modal"
       :style="{ width: '680px', maxWidth: '94vw' }"
       :mask-closable="!submitting"
@@ -418,58 +367,52 @@ onMounted(() => {
         :model="formModel"
         :rules="formRules"
         label-placement="left"
-        label-width="110"
+        label-width="120"
         require-mark-placement="left"
       >
-        <n-form-item label="所属工厂" path="factory_id">
-          <n-select
-            v-model:value="formModel.factory_id"
-            filterable
-            :loading="factoryLoading"
-            :options="factorySelectOptions"
-            :disabled="submitting"
-            placeholder="请选择所属工厂"
-          />
-        </n-form-item>
-        <n-form-item label="提车点编码" path="pickup_code">
-          <div class="form-field">
-            <n-input
-              v-model:value="formModel.pickup_code"
-              :maxlength="32"
-              clearable
-              :disabled="submitting"
-              placeholder="请输入全局唯一的提车点编码"
-            />
-            <span class="field-tip">建议使用稳定编码，例如 JH-HF-SCK，保存后仍可在编辑时调整</span>
-          </div>
-        </n-form-item>
-        <n-form-item label="提车点/仓库" path="pickup_name">
+        <n-form-item label="工厂名称" path="factory">
           <n-input
-            v-model:value="formModel.pickup_name"
-            :maxlength="128"
+            v-model:value="formModel.factory"
+            :maxlength="64"
             clearable
             :disabled="submitting"
-            placeholder="例如：合肥-生产库"
+            placeholder="请输入工厂名称，例如：江淮重卡合肥工厂"
           />
+        </n-form-item>
+        <n-form-item label="提车点/仓库" path="point_name">
+          <div class="form-field">
+            <n-input
+              v-model:value="formModel.point_name"
+              :maxlength="128"
+              clearable
+              :disabled="submitting"
+              placeholder="例如：合肥-生产库"
+            />
+            <span class="field-tip">与 CRM 下发的发运地点名称保持一致，用于自动匹配提车信息</span>
+          </div>
         </n-form-item>
         <n-form-item label="提车地区" path="region">
           <div class="form-field">
             <n-cascader
               v-model:value="formModel.region"
-              :options="regionOptions"
+              :options="cascaderOptions"
               :loading="regionLoading"
               :disabled="submitting"
               clearable
               filterable
               expand-trigger="hover"
               placeholder="请选择省 / 市 / 区"
+              @update:value="handleRegionChange"
             />
-            <span class="field-tip">保存省市区名称及六位行政区划代码，城市代码使用地级市编码</span>
+            <span v-if="selectedRegionText" class="field-tip">{{ selectedRegionText }}</span>
+            <span v-else-if="editing?.city_code" class="field-tip">
+              原地区：{{ editing.province }} / {{ editing.city }} / {{ editing.district }}（城市编码 {{ editing.city_code }}），请重新选择
+            </span>
           </div>
         </n-form-item>
-        <n-form-item label="详细地址" path="detail_address">
+        <n-form-item label="详细地址" path="address">
           <n-input
-            v-model:value="formModel.detail_address"
+            v-model:value="formModel.address"
             type="textarea"
             :rows="2"
             :maxlength="255"
@@ -478,9 +421,9 @@ onMounted(() => {
             placeholder="请输入完整省市区、道路、门牌号及仓库导航信息"
           />
         </n-form-item>
-        <n-form-item label="提车联系人" path="contact_person">
+        <n-form-item label="提车联系人" path="contact_name">
           <n-input
-            v-model:value="formModel.contact_person"
+            v-model:value="formModel.contact_name"
             :maxlength="64"
             clearable
             :disabled="submitting"
@@ -498,22 +441,12 @@ onMounted(() => {
             <span class="field-tip">默认中国 +86，支持手机、座机和 400/800 电话</span>
           </div>
         </n-form-item>
-        <n-form-item label="默认提车点">
-          <div class="form-field">
-            <n-select
-              v-model:value="formModel.is_default"
-              :options="defaultPointOptions"
-              :disabled="submitting || editing?.enabled === 0"
-            />
-            <span class="field-tip">{{ defaultPointTip }}</span>
-          </div>
-        </n-form-item>
         <n-form-item label="备注">
           <n-input
             v-model:value="formModel.remark"
             type="textarea"
             :rows="2"
-            :maxlength="512"
+            :maxlength="255"
             show-count
             :disabled="submitting"
             placeholder="可填写导航说明或仓库特殊要求"
@@ -523,7 +456,7 @@ onMounted(() => {
       <template #footer>
         <div class="modal-footer">
           <n-button type="primary" :loading="submitting" @click="submitForm">
-            {{ editing ? '保存' : '新增提车点' }}
+            {{ editing ? '保存' : '新增发运地点' }}
           </n-button>
           <n-button :disabled="submitting" @click="showForm = false">取消</n-button>
         </div>
@@ -531,15 +464,15 @@ onMounted(() => {
     </n-modal>
 
     <ConfirmAction
-      v-model:show="showStatusConfirm"
-      :type="statusTarget && statusTarget.enabled === 1 ? 'error' : 'default'"
-      :title="statusConfirmTitle"
-      :content="statusConfirmContent"
-      :confirm-text="statusTarget && statusTarget.enabled === 1 ? '确认停用' : '确认启用'"
+      v-model:show="showDeleteConfirm"
+      type="error"
+      title="确认删除该发运地点？"
+      :content="deleteTarget ? `删除后「${deleteTarget.point_name}」将不再作为可选发运地点。` : ''"
+      confirm-text="确认删除"
       cancel-text="取消"
-      :loading="statusSubmitting"
+      :loading="deleteSubmitting"
       :auto-close="false"
-      @confirm="confirmStatusChange"
+      @confirm="confirmDelete"
     />
   </div>
 </template>

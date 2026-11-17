@@ -25,9 +25,11 @@ const { query, withTransaction, nextSeq } = require('../db');
 const {
   wrap, ok, errParam, errBiz, errDup, errState, errNotFound,
   localDateStr, assertPhone, assertIdCard, assertAmount, cutStr,
+  EXCEPTION_TYPES, PRE_ARRIVAL_TASK_STATUSES,
 } = require('../helpers');
 const { ensureDriverAccount } = require('../services/driverAccount');
 const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require('../services/taskEstimate');
+const { buildArrivalActuals } = require('../services/taskActuals');
 
 const router = Router();
 
@@ -257,10 +259,10 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
             (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
              receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
              ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
-             plan_freight, mileage, status, remark, create_name, update_name)
+             plan_freight, mileage, route_mileage, status, remark, create_name, update_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
           [taskNo, applyNo, vehicle.orderNo, cutStr(customerName, 128),
             cutStr(String(b.region ?? '').trim(), 64) || null,
@@ -272,7 +274,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
             cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车',
             pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
             startLongitude, startLatitude, endLongitude, endLatitude, customerExpectedPickupTime,
-            planFreight, vehicleMileages[index], cutStr(String(b.remark ?? '').trim(), 500) || null]
+            planFreight, vehicleMileages[index], vehicleMileages[index], cutStr(String(b.remark ?? '').trim(), 500) || null]
         );
         const taskId = inserted.insertId;
         await conn.query(
@@ -288,7 +290,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
             vehicle.cabinType ? cutStr(String(vehicle.cabinType).trim(), 32) : null]
         );
         const [createdRows] = await conn.query('SELECT create_time FROM shipping_task WHERE id = ?', [taskId]);
-        const predicted = predictedArriveTime(createdRows[0]?.create_time, vehicleMileages[index]);
+        const predicted = predictedArriveTime(createdRows[0]?.create_time, vehicleMileages[index], pickupArea, normalizeRegion(b.deliveryArea));
         if (predicted) {
           await conn.query('UPDATE shipping_task SET predicted_arrive_time = ? WHERE id = ?', [predicted, taskId]);
         }
@@ -841,6 +843,79 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
   ok(res, result, result.idempotent ? '重复上报，幂等处理直接返回' : '位置上报成功');
 }));
 
+router.post(['/shipping-tasks/exception', '/sq/shipping-tasks/exception'], wrap(async (req, res) => {
+  const b = req.body || {};
+  const reportNo = String(b.reportNo || '').trim();
+  const exceptionType = String(b.exceptionType || '').trim();
+  const reason = String(b.reason || '').trim();
+  const reporter = cutStr(String(b.reporter || '').trim(), 64) || null;
+  if (!reportNo) throw errParam('异常编号 reportNo 必填');
+  if (reportNo.length > 64) throw errParam('异常编号 reportNo 不能超过 64 字');
+  if (!exceptionType) throw errParam('异常类型 exceptionType 必填');
+  if (exceptionType.length > 64) throw errParam('异常类型 exceptionType 不能超过 64 字');
+  if (!EXCEPTION_TYPES.includes(exceptionType)) throw errParam(`异常类型仅支持${EXCEPTION_TYPES.join('、')}`);
+  if (b.delayDays === undefined || b.delayDays === null || b.delayDays === ''
+    || !Number.isFinite(Number(b.delayDays)) || Number(b.delayDays) < 0
+    || Math.round(Number(b.delayDays) * 2) !== Number(b.delayDays) * 2) {
+    throw errParam('申报延期天数 delayDays 必须为大于或等于 0 的半天的整数倍');
+  }
+  if (!reason) throw errParam('异常原因 reason 必填');
+  if (reason.length > 500) throw errParam('异常原因 reason 不能超过 500 字');
+  const reportTime = parseDateTime(b.reportTime, '上报时间 reportTime');
+  if (!reportTime) throw errParam('上报时间 reportTime 必填');
+  assertNotFuture(reportTime, '上报时间 reportTime');
+  if (b.attachments !== undefined && !Array.isArray(b.attachments)) throw errParam('异常附件 attachments 必须为地址数组');
+  const attachments = (b.attachments || []).map((item) => String(item || '').trim()).filter(Boolean);
+  if (attachments.some((item) => !/^https?:\/\//i.test(item) && !item.startsWith('/static/'))) {
+    throw errParam('异常附件 attachments 仅支持 http(s) 或站内文件地址');
+  }
+
+  const result = await withTransaction(async (conn) => {
+    const [existingRows] = await conn.query(
+      `SELECT e.*, t.task_no FROM transport_exception e
+       LEFT JOIN shipping_task t ON t.id = e.task_id
+       WHERE e.report_no = ? FOR UPDATE`,
+      [reportNo]
+    );
+    if (existingRows.length) return { ...existingRows[0], idempotent: true };
+    const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
+    if (!PRE_ARRIVAL_TASK_STATUSES.includes(task.status)) {
+      throw errState('任务已到达或已结束，不允许再上报运输异常');
+    }
+    const [inserted] = await conn.query(
+      `INSERT INTO transport_exception
+        (report_no, task_id, exception_type, delay_days, reason, reporter, report_time, attachments)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [reportNo, task.id, exceptionType, Number(b.delayDays), reason, reporter, reportTime, attachments.length ? JSON.stringify(attachments) : null]
+    );
+    return {
+      id: inserted.insertId,
+      report_no: reportNo,
+      task_id: task.id,
+      task_no: task.task_no,
+      exception_type: exceptionType,
+      delay_days: Number(b.delayDays),
+      status: 'PENDING',
+      report_time: reportTime,
+      version: 0,
+      idempotent: false,
+    };
+  });
+
+  ok(res, {
+    id: result.id,
+    reportNo: result.report_no,
+    taskId: result.task_id,
+    taskNo: result.task_no,
+    exceptionType: result.exception_type,
+    delayDays: Number(result.delay_days),
+    status: result.status,
+    reportTime: result.report_time,
+    version: Number(result.version),
+    idempotent: Boolean(result.idempotent),
+  }, result.idempotent ? '重复上报，返回首次处理结果' : '异常上报成功，等待 STP 审批');
+}));
+
 /* ======================= ⑫ 承运商通用：任务状态回传（状态机校验推进） ======================= */
 // ⑫ 承运商通用：任务状态回传（按状态拆分为四个接口，均走同一状态机与时间校验）
 //   通用运单状态回传接口：狮桥物流及其他承运商/三方物流供应商均可调用。
@@ -1076,7 +1151,6 @@ async function runStatusAction(req, action) {
 
       // 司机到达时填写运费信息（PRD 5）：实际运费/里程/到达时间选填，不传按计划运费与当前时间
       const reportedFreight = assertAmount(b.actualFreight, { label: '实际运费 actualFreight', required: false });
-      const reportedMileage = assertAmount(b.mileage, { label: '里程 mileage', required: false });
       const arriveTime = parseDateTime(b.arriveTime, '到达时间 arriveTime');
       assertNotFuture(arriveTime, '到达时间 arriveTime');
       assertNotBefore(arriveTime, task.ship_time, { label: '到达时间', prevLabel: '提车发运时间' });
@@ -1107,10 +1181,14 @@ async function runStatusAction(req, action) {
         throw errBiz(`车辆运费 ${vehicleFreight} 与任务实际运费 ${reportedFreight} 不一致`);
       }
       const finalFreight = vehicleFreight ?? reportedFreight ?? (Number(task.plan_freight) || 0);
-      // 里程：司机回传优先，未回传沿用 CRM 发运申请下发的里程
-      const finalMileage = reportedMileage !== null
-        ? reportedMileage
-        : (task.mileage === null || task.mileage === undefined ? null : Number(task.mileage));
+      const actuals = await buildArrivalActuals(task, {
+        longitude: b.longitude ?? b.arriveLongitude ?? b.actualEndLongitude,
+        latitude: b.latitude ?? b.arriveLatitude ?? b.actualEndLatitude,
+        locationDesc: b.locationDesc ?? b.arriveLocationDesc,
+        exceptionFee: b.exceptionFee,
+        exceptionDesc: b.exceptionDesc,
+      }, true);
+      const finalMileage = actuals.actualMileage;
 
       let freightNo = null;
       let billCreated = false;
@@ -1119,19 +1197,36 @@ async function runStatusAction(req, action) {
         const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
         await conn.query(
           `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
-                  mileage = COALESCE(?, mileage), delay_minutes = ?, remaining_minutes = NULL, version = version + 1, update_name = ?
+                  actual_mileage = ?, actual_start_address = ?, actual_start_longitude = ?, actual_start_latitude = ?,
+                  actual_end_address = ?, actual_end_longitude = ?, actual_end_latitude = ?,
+                  exception_fee = ?, exception_desc = ?, delay_minutes = ?, remaining_minutes = NULL,
+                  version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
-          [storedArrive, finalFreight, reportedMileage, delay, operatorName, task.id, task.version]
+          [
+            storedArrive, finalFreight, actuals.actualMileage,
+            actuals.actualStartAddress, actuals.actualStartLongitude, actuals.actualStartLatitude,
+            actuals.actualEndAddress, actuals.actualEndLongitude, actuals.actualEndLatitude,
+            actuals.exceptionFee, actuals.exceptionDesc, delay, operatorName, task.id, task.version,
+          ]
         );
         await conn.query(
           'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
           [finalFreight, operatorName, vehicle.id]
         );
+        await conn.query(
+          `INSERT INTO transport_track
+            (task_id, task_no, transport_no, longitude, latitude, location_desc, speed, report_time, create_name, update_name)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+          [
+            task.id, task.task_no, task.transport_no, actuals.actualEndLongitude, actuals.actualEndLatitude,
+            actuals.actualEndAddress, storedArrive, operatorName, operatorName,
+          ]
+        );
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: 'ARRIVED',
           source: logSource, operator: operatorName,
           photos: arrivePhotos,
-          remark: cutStr(`司机确认到达${reportedFreight !== null || vehicleFreight !== null ? `，实际运费 ${finalFreight}` : ''}${finalMileage !== null ? `，里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}${arrivePhotoNote}`, 255),
+          remark: cutStr(`司机确认到达${reportedFreight !== null || vehicleFreight !== null ? `，实际运费 ${finalFreight}` : ''}${Number(actuals.exceptionFee) > 0 ? `，异常费用 ${actuals.exceptionFee}` : ''}${finalMileage !== null ? `，实际里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}${arrivePhotoNote}`, 255),
         });
       } else {
         await writeStatusLog(conn, {
@@ -1150,17 +1245,21 @@ async function runStatusAction(req, action) {
         await conn.query(
           `INSERT INTO freight_bill
             (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage,
-             plan_freight, actual_freight, reconcile_status, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+             actual_mileage, actual_start_address, actual_end_address,
+             plan_freight, actual_freight, exception_fee, exception_desc, reconcile_status, create_name, update_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
           [freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
            task.ship_location, task.delivery_address || task.delivery_area,
-           finalMileage, task.plan_freight, finalFreight, operatorName, operatorName]
+           task.mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+           task.plan_freight, finalFreight, actuals.exceptionFee, actuals.exceptionDesc, operatorName, operatorName]
         );
         billCreated = true;
       }
       return {
         taskNo: task.task_no, status: task.status === 'ARRIVED' || task.status === 'FINISHED' ? task.status : 'ARRIVED',
-        freightNo, billCreated, actualFreight: finalFreight, mileage: finalMileage,
+        freightNo, billCreated, actualFreight: finalFreight,
+        mileage: task.mileage, actualMileage: finalMileage,
+        exceptionFee: actuals.exceptionFee,
         message: `到达确认成功${billCreated ? `，已生成运费结算单 ${freightNo}（待对账）` : `，运费单 ${freightNo} 已存在（幂等）`}`,
       };
     }

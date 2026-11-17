@@ -2,30 +2,33 @@
 /**
  * 运输调度 - 发运任务（契约 5.4 / 既有需求 2/3/5/6）
  *
- * - 筛选：任务单号/订单号/发运申请号/VIN/客户名称/状态（9 态）/承运商/创建日期区间
- * - 列表：交付地址完整展示、承运商司机合并列、计划提车/出库/发运/到达四列、操作竖排
+ * - 筛选：任务单号/订单号/发运申请号/VIN/客户名称/任务状态（9 态）/准晚点状态/承运商/计划提车日期/创建日期区间
+ * - 列表（以列表1为准，恢复列表2补充字段）：任务单号/发运申请号/客户名称/发运地点/交付地区/承运商/司机/任务状态/计划运费（元）/创建时间/计划提车日期/司机提车时间/出库日期/到达时间/完结时间/取消时间/订单号/VIN/预计里程/实际里程/准点情况/延期时间，操作单行
+ * - 里程口径：预计里程取起终点坐标计算距离（route_mileage），实际里程取任务起点到实际终点的计算距离（actual_mileage），空值显示「-」
  * - 行多选：仅「待派单」可勾选，选中后顶部「批量派单（N）」
  * - 派单/改派/取消派单携带列表行 version，D0001 冲突时提示并刷新列表
  */
 import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
-import type { DataTableColumns, SelectOption } from 'naive-ui'
-import { NButton, NCheckbox } from 'naive-ui'
+import type { DataTableColumns, DropdownOption, SelectOption } from 'naive-ui'
+import { NButton, NCheckbox, NDropdown } from 'naive-ui'
 import { useMessage } from 'naive-ui'
 import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import MoneyText from '@/components/MoneyText.vue'
 import TaskDispatchModal from './TaskDispatchModal.vue'
 import BatchDispatchModal from './BatchDispatchModal.vue'
 import CancelDispatchModal from './CancelDispatchModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
+import RouteEditModal from './RouteEditModal.vue'
 import { splitVins } from './shared'
 import { can } from '@/services/portal'
 import { listCarriers } from '@/services/carriers'
 import { exportShippingTasks, listShippingTasks } from '@/services/tasks'
 import { useDictionaryStore } from '@/stores/dictionary'
 import { dateOnly, datetime } from '@/utils/format'
-import type { ShippingTaskListItem, ShippingTaskQuery, TaskStatus } from '@/types/api'
+import type { ShippingTaskListItem, ShippingTaskQuery, TaskRouteSection, TaskStatus } from '@/types/api'
 
 /** PageTable 实例句柄 */
 interface PageTableHandle {
@@ -85,20 +88,6 @@ const timelinessOptions: SelectOption[] = [
   { label: '晚点', value: 'WITHIN_GRACE' },
   { label: '超时', value: 'OVER_GRACE' },
 ]
-
-function formatDelay(value: unknown): string | null {
-  if (value === null || value === undefined || value === '') return null
-  const totalMinutes = Math.round(Number(value))
-  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return null
-  const days = Math.floor(totalMinutes / (24 * 60))
-  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
-  const minutes = totalMinutes % 60
-  const parts: string[] = []
-  if (days > 0) parts.push(`${days} 天`)
-  if (hours > 0) parts.push(`${hours} 小时`)
-  if (minutes > 0 || !parts.length) parts.push(`${minutes} 分`)
-  return parts.join(' ')
-}
 
 /** 已应用的查询（_t 变化强制 PageTable 重新请求） */
 type AppliedQuery = {
@@ -224,6 +213,18 @@ function toggleAll(checked: boolean) {
 }
 
 // ---------------- 单元格渲染 ----------------
+function renderCarrier(row: ShippingTaskListItem) {
+  if (!row.carrier_name) return h('span', { class: 'muted' }, '-')
+  return h('span', { title: row.carrier_name }, row.carrier_name)
+}
+
+function renderDriver(row: ShippingTaskListItem) {
+  if (!row.carrier_name) return h('span', { class: 'muted' }, '-')
+  if (!row.driver_name) return h('span', { class: 'muted' }, '司机待分配')
+  return h('span', { title: row.driver_name }, row.driver_name)
+}
+
+/** VIN：一车一单，多车时首个 + 「等 N 台」，悬停可见全号 */
 function renderVins(row: ShippingTaskListItem) {
   const list = splitVins(row.vins)
   if (!list.length) return h('span', { class: 'muted' }, '-')
@@ -234,15 +235,31 @@ function renderVins(row: ShippingTaskListItem) {
   ])
 }
 
-function renderCarrier(row: ShippingTaskListItem) {
-  if (!row.carrier_name) return h('span', { class: 'muted' }, '-')
-  return h('span', { title: row.carrier_name }, row.carrier_name)
+/** 里程（预计/实际）：单位在表头，单元格只放数值，空值显示「-」 */
+function renderMileage(value: ShippingTaskListItem['route_mileage']) {
+  if (value === null || value === undefined || value === '') return h('span', { class: 'muted' }, '-')
+  return h('span', {}, String(value))
 }
 
-function renderDriver(row: ShippingTaskListItem) {
-  if (!row.carrier_name) return h('span', { class: 'muted' }, '-')
-  if (!row.driver_name) return h('span', { class: 'muted' }, '司机待分配')
-  return h('span', { title: row.driver_name }, row.driver_name)
+/** 延期时间：分钟按「X 天 X 小时 X 分」折算，未延期显示「-」 */
+function formatDelay(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '-'
+  const totalMinutes = Math.round(Number(value))
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return '-'
+  const days = Math.floor(totalMinutes / (24 * 60))
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
+  const minutes = totalMinutes % 60
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0 || !parts.length) parts.push(`${minutes} 分`)
+  return parts.join(' ')
+}
+
+function handleMoreAction(key: string | number, row: ShippingTaskListItem) {
+  if (key === 'edit-pickup') openRouteEdit(row, 'pickup')
+  if (key === 'edit-delivery') openRouteEdit(row, 'delivery')
+  if (key === 'cancel-dispatch') openCancel(row)
 }
 
 function renderActions(row: ShippingTaskListItem) {
@@ -271,15 +288,38 @@ function renderActions(row: ShippingTaskListItem) {
       ),
     )
   }
+
+  const moreOptions: DropdownOption[] = []
+  if (row.status === 'WAIT_DISPATCH' && can('tasks:edit-route')) {
+    moreOptions.push(
+      { label: '编辑起点', key: 'edit-pickup' },
+      { label: '编辑终点', key: 'edit-delivery' },
+    )
+  }
   if (row.status === 'DISPATCHED' && can('tasks:cancel')) {
+    moreOptions.push({ label: '取消派单', key: 'cancel-dispatch' })
+  }
+  if (moreOptions.length) {
     buttons.push(
       h(
-        NButton,
-        { size: 'small', quaternary: true, type: 'error', onClick: () => openCancel(row) },
-        { default: () => '取消派单' },
+        NDropdown,
+        {
+          trigger: 'click',
+          placement: 'bottom-end',
+          options: moreOptions,
+          onSelect: (key: string | number) => handleMoreAction(key, row),
+        },
+        {
+          default: () => h(
+            NButton,
+            { size: 'small', quaternary: true, type: 'primary' },
+            { default: () => '更多' },
+          ),
+        },
       ),
     )
   }
+
   return h('div', { class: 'action-buttons' }, buttons)
 }
 
@@ -321,7 +361,6 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         { default: () => row.task_no },
       ),
   },
-  { title: '订单号', key: 'order_no', width: 150, render: (row) => row.order_no || '-' },
   { title: '发运申请号', key: 'apply_no', width: 150 },
   {
     title: '客户名称',
@@ -329,7 +368,6 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     width: 150,
     ellipsis: { tooltip: true },
   },
-  { title: 'VIN', key: 'vins', width: 160, render: (row) => renderVins(row) },
   {
     title: '发运地点',
     key: 'ship_location',
@@ -338,10 +376,42 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     render: (row) => row.ship_location || '-',
   },
   {
-    title: '交付地址',
+    title: '交付地区',
     key: 'delivery_address',
     width: 200,
     render: (row) => h('span', { class: 'cell-wrap' }, row.delivery_address || '-'),
+  },
+  {
+    title: '承运商',
+    key: 'carrier_name',
+    width: 150,
+    minWidth: 130,
+    ellipsis: { tooltip: true },
+    render: (row) => renderCarrier(row),
+  },
+  {
+    title: '司机',
+    key: 'driver_name',
+    width: 100,
+    render: (row) => renderDriver(row),
+  },
+  {
+    title: '任务状态',
+    key: 'status',
+    width: 104,
+    render: (row) => h(StatusTag, { type: 'task', value: row.status }),
+  },
+  {
+    title: '计划运费（元）',
+    key: 'plan_freight',
+    width: 120,
+    render: (row) => h(MoneyText, { value: row.plan_freight }),
+  },
+  {
+    title: '创建时间',
+    key: 'create_time',
+    width: 180,
+    render: (row) => datetime(row.create_time),
   },
   {
     title: '计划提车日期',
@@ -362,57 +432,60 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     render: (row) => (row.outbound_date ? datetime(row.outbound_date) : '-'),
   },
   {
-    title: '到达日期',
+    title: '到达时间',
     key: 'arrive_time',
     width: 180,
     render: (row) => (row.arrive_time ? datetime(row.arrive_time) : '-'),
   },
   {
-    title: '里程',
-    key: 'mileage',
-    width: 96,
-    render: (row) =>
-      row.mileage !== null && row.mileage !== undefined && row.mileage !== ''
-        ? `${row.mileage} km`
-        : '-',
+    title: '完结时间',
+    key: 'finish_time',
+    width: 180,
+    render: (row) => (row.finish_time ? datetime(row.finish_time) : '-'),
   },
   {
-    title: '承运商',
-    key: 'carrier_name',
+    title: '取消时间',
+    key: 'cancel_time',
+    width: 180,
+    render: (row) => (row.cancel_time ? datetime(row.cancel_time) : '-'),
+  },
+  {
+    title: '订单号',
+    key: 'order_no',
     width: 150,
-    minWidth: 130,
     ellipsis: { tooltip: true },
-    render: (row) => renderCarrier(row),
+    render: (row) => row.order_no || '-',
   },
   {
-    title: '司机',
-    key: 'driver_name',
-    width: 100,
-    render: (row) => renderDriver(row),
+    title: 'VIN',
+    key: 'vins',
+    width: 200,
+    ellipsis: { tooltip: true },
+    render: (row) => renderVins(row),
   },
   {
-    title: '状态',
-    key: 'status',
-    width: 104,
-    render: (row) => h(StatusTag, { type: 'task', value: row.status }),
+    title: '预计里程（km）',
+    key: 'route_mileage',
+    width: 126,
+    render: (row) => renderMileage(row.route_mileage),
+  },
+  {
+    title: '实际里程（km）',
+    key: 'actual_mileage',
+    width: 126,
+    render: (row) => renderMileage(row.actual_mileage),
   },
   {
     title: '准点情况',
     key: 'timeliness',
-    width: 108,
+    width: 100,
     render: (row) => h(StatusTag, { type: 'timeliness', value: row.timeliness }),
   },
   {
     title: '延期时间',
     key: 'delay_minutes',
-    width: 140,
-    render: (row) => formatDelay(row.delay_minutes) || '-',
-  },
-  {
-    title: '创建时间',
-    key: 'create_time',
-    width: 180,
-    render: (row) => datetime(row.create_time),
+    width: 120,
+    render: (row) => formatDelay(row.delay_minutes),
   },
   {
     title: '操作',
@@ -424,7 +497,22 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
   },
 ])
 
+/** 横向滚动宽度按列宽合计，避免小于列宽总和时最右列被固定操作列压住 */
+const tableScrollX = computed(() =>
+  columns.value.reduce((total, col) => total + (Number((col as { width?: number }).width) || 0), 0),
+)
+
 // ---------------- 派单 / 改派 / 取消派单 / 详情 ----------------
+const showRouteEditModal = ref(false)
+const routeEditTask = ref<ShippingTaskListItem | null>(null)
+const routeEditSection = ref<TaskRouteSection>('pickup')
+
+function openRouteEdit(row: ShippingTaskListItem, section: TaskRouteSection) {
+  routeEditTask.value = row
+  routeEditSection.value = section
+  showRouteEditModal.value = true
+}
+
 const showDispatchModal = ref(false)
 const dispatchMode = ref<'dispatch' | 'reassign'>('dispatch')
 const dispatchTaskRow = ref<ShippingTaskListItem | null>(null)
@@ -491,20 +579,20 @@ function refreshList() {
         <QueryField label="客户名称">
           <n-input v-model:value="filter.customer_name" clearable placeholder="请输入客户名称" @keydown.enter="handleSearch" />
         </QueryField>
-        <QueryField label="状态">
+        <QueryField label="任务状态">
           <n-select
             v-model:value="filter.status"
             clearable
             :options="statusOptions"
-            placeholder="请选择状态"
+            placeholder="请选择任务状态"
           />
         </QueryField>
-        <QueryField label="准点情况">
+        <QueryField label="准晚点状态">
           <n-select
             v-model:value="filter.timeliness"
             clearable
             :options="timelinessOptions"
-            placeholder="请选择准点情况"
+            placeholder="请选择准晚点状态"
           />
         </QueryField>
         <QueryField v-show="filterExpanded" label="发运申请号">
@@ -536,12 +624,28 @@ function refreshList() {
           />
         </QueryField>
         <template #actions>
-          <n-button quaternary class="query-card__toggle" @click="filterExpanded = !filterExpanded">
-            {{ filterExpanded ? '收起' : '展开' }}
-            <span class="query-card__caret" :class="{ 'is-open': filterExpanded }">▾</span>
-          </n-button>
           <n-button @click="handleReset">重置</n-button>
           <n-button type="primary" @click="handleSearch">查询</n-button>
+          <n-button
+            class="query-card__toggle"
+            type="primary"
+            ghost
+            :aria-expanded="filterExpanded"
+            :aria-label="filterExpanded ? '收起筛选条件' : '展开筛选条件'"
+            @click="filterExpanded = !filterExpanded"
+          >
+            <span>{{ filterExpanded ? '收起' : '展开' }}</span>
+            <svg class="query-card__toggle-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                :d="filterExpanded ? 'M3.5 10.5 8 6l4.5 4.5' : 'M3.5 5.5 8 10l4.5-4.5'"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+              />
+            </svg>
+          </n-button>
         </template>
       </QueryBar>
     </n-card>
@@ -549,9 +653,6 @@ function refreshList() {
     <!-- 列表 -->
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
-        <span class="table-toolbar__hint">
-          仅「待派单」状态可勾选批量派单；「已派单」可改派或取消派单（需司机未接单）
-        </span>
         <n-button
           v-if="can('tasks:dispatch')"
           type="primary"
@@ -566,9 +667,17 @@ function refreshList() {
         :columns="columns"
         :remote="fetchTasks"
         :query="applied"
-        :scroll-x="3156"
+        :scroll-x="tableScrollX"
       />
     </n-card>
+
+    <RouteEditModal
+      v-model:show="showRouteEditModal"
+      :task="routeEditTask"
+      :section="routeEditSection"
+      @success="refreshList"
+      @conflict="refreshList"
+    />
 
     <!-- 派单 / 改派弹窗 -->
     <TaskDispatchModal
@@ -600,15 +709,11 @@ function refreshList() {
 </template>
 
 <style scoped>
-.query-card__caret {
-  display: inline-block;
-  margin-left: 2px;
-  font-size: 12px;
-  transition: transform 0.2s ease;
-}
-
-.query-card__caret.is-open {
-  transform: rotate(180deg);
+.query-card__toggle-icon {
+  width: 14px;
+  height: 14px;
+  margin-left: 6px;
+  vertical-align: -2px;
 }
 
 :deep(.muted) {

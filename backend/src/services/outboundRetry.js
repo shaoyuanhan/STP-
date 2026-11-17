@@ -9,6 +9,10 @@
  * 自动路径另以次数乐观锁（按读取时状态与次数条件更新）双重保险，认领失败方不调下游。
  */
 const { query } = require('../db');
+const {
+  EXCEPTION_REVIEW_PUSH_SQ,
+  simulateExceptionReviewOutcome,
+} = require('./exceptionReviewOutbound');
 
 const SQ_BIZ_TYPES = new Set(['TASK_PUSH_SQ', 'TASK_CANCEL_PUSH_SQ']);
 const RETRY_BACKOFF_MS = 5 * 60 * 1000;
@@ -37,6 +41,22 @@ function manualRetryAvailability(record) {
 // 演示环境无真实外呼链路，按业务状态确定性模拟目标系统响应：
 // 推送狮桥类记录按任务当前状态判定，其余目标系统一律成功。
 async function simulateOutcome(record) {
+  if (record.biz_type === EXCEPTION_REVIEW_PUSH_SQ) {
+    let body;
+    try {
+      body = JSON.parse(record.request_body || '{}');
+    } catch (_) {
+      return { success: false, message: '狮桥模拟返回业务错误：请求报文不是合法 JSON' };
+    }
+    if (!body.taskNo) {
+      return { success: false, message: '狮桥模拟返回业务错误：任务单号不一致' };
+    }
+    const [task] = await query(
+      'SELECT task_no FROM shipping_task WHERE task_no = ? AND deleted = 0 LIMIT 1',
+      [body.taskNo],
+    );
+    return simulateExceptionReviewOutcome(record, task);
+  }
   if (!SQ_BIZ_TYPES.has(record.biz_type)) {
     return { success: true, message: '目标系统已正常响应' };
   }

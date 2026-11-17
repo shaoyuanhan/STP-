@@ -204,14 +204,6 @@ async function handleSubmit() {
     @update:show="(value: boolean) => emit('update:show', value)"
   >
     <div v-if="task" class="dispatch-modal__body">
-      <div class="dispatch-modal__tip">
-        {{
-          isReassign
-            ? '改派将同步狮桥取消原派单，并重新下发至新承运商；由新承运商确认接单并分配司机'
-            : '派单后同步至三方物流系统（狮桥发运系统），由承运商确认接单并分配司机'
-        }}
-      </div>
-
       <n-alert v-if="actionBlocked" type="error" class="dispatch-modal__alert">
         任务状态已变化，当前不可{{ isReassign ? '改派' : '派单' }}，请关闭后刷新列表
       </n-alert>
@@ -228,23 +220,17 @@ async function handleSubmit() {
           <span>{{ task.carrier_name || '-' }}</span>
         </n-form-item>
         <n-form-item label="线路参考价">
-          <div class="dispatch-modal__price">
-            <MoneyText :value="planFreight" prefix="¥" bold />
-            <span class="dispatch-modal__price-note">取自 CRM 同步的计划运费，不可修改</span>
-          </div>
+          <MoneyText :value="planFreight" prefix="¥" bold />
         </n-form-item>
         <n-form-item label="承运商" path="carrier_id">
-          <div class="dispatch-modal__field">
-            <n-select
-              v-model:value="form.carrier_id"
-              class="dispatch-modal__select"
-              :options="carrierOptions"
-              :loading="carriersLoading"
-              filterable
-              :placeholder="isReassign ? '请选择新的承运商' : '请选择承运商'"
-            />
-            <div class="dispatch-modal__hint">仅可选择合作中的承运商；已停用的承运商不可被派单</div>
-          </div>
+          <n-select
+            v-model:value="form.carrier_id"
+            class="dispatch-modal__select"
+            :options="carrierOptions"
+            :loading="carriersLoading"
+            filterable
+            :placeholder="isReassign ? '请选择新的承运商' : '请选择承运商'"
+          />
         </n-form-item>
         <n-form-item label="派单备注">
           <n-input
@@ -284,45 +270,11 @@ async function handleSubmit() {
   gap: 4px;
 }
 
-.dispatch-modal__tip {
-  margin-bottom: 16px;
-  padding: 8px 12px;
-  background: #fafafa;
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: #666666;
-}
-
 .dispatch-modal__alert {
   margin-bottom: 12px;
 }
 
-.dispatch-modal__price {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.dispatch-modal__price-note {
-  font-size: 12px;
-  color: #999999;
-}
-
-.dispatch-modal__field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  width: 100%;
-}
-
 .dispatch-modal__select {
   width: 100%;
-}
-
-.dispatch-modal__hint {
-  font-size: 12px;
-  color: #999999;
-  line-height: 1.5;
 }
 </style>

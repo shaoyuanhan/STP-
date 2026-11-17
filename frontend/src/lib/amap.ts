@@ -16,6 +16,39 @@ export interface AMapNamespace {
   plugin?: (names: string[], cb: () => void) => void
   ToolBar?: new (opts: Record<string, unknown>) => unknown
   Scale?: new (opts?: Record<string, unknown>) => unknown
+  Geolocation?: new (opts?: Record<string, unknown>) => AMapGeolocation
+  Geocoder?: new (opts?: Record<string, unknown>) => AMapGeocoder
+}
+
+export interface AMapGeolocation {
+  getCurrentPosition: (
+    callback: (status: string, result: AMapGeolocationResult) => void,
+  ) => void
+}
+
+export interface AMapGeolocationResult {
+  position?: { lng: number; lat: number }
+  formattedAddress?: string
+  message?: string
+}
+
+export interface AMapGeocoder {
+  getAddress: (
+    position: [number, number],
+    callback: (status: string, result: AMapRegeocodeResult) => void,
+  ) => void
+  getLocation: (
+    address: string,
+    callback: (status: string, result: AMapGeocodeResult) => void,
+  ) => void
+}
+
+export interface AMapRegeocodeResult {
+  regeocode?: { formattedAddress?: string }
+}
+
+export interface AMapGeocodeResult {
+  geocodes?: { location?: string }[]
 }
 
 export interface AMapInstance {
@@ -31,6 +64,7 @@ export interface AMapInstance {
   ) => void
   setZoomAndCenter: (zoom: number, center: [number, number], immediately?: boolean) => void
   getZoom?: () => number
+  getCenter?: () => { lng: number; lat: number }
   resize: () => void
   destroy: () => void
   setPitch?: (pitch: number, immediately?: boolean) => void
@@ -41,6 +75,7 @@ export interface AMapInstance {
 export interface AMapOverlay {
   on: (event: string, handler: (event?: unknown) => void) => void
   setOptions: (opts: Record<string, unknown>) => void
+  setPosition?: (position: [number, number]) => void
   getExtData: () => { id?: number; alert?: boolean }
 }
 
@@ -101,4 +136,36 @@ export function loadAmap(): Promise<AMapNamespace> {
     throw error
   })
   return loading
+}
+
+let baseLoading: Promise<AMapNamespace> | null = null
+
+/** 轻量加载：只加载地图、定位、逆地理编码，不加载 Loca（司机端 H5 用） */
+export function loadMapBase(): Promise<AMapNamespace> {
+  const key = amapKey()
+  if (!key) return Promise.reject(new Error('未配置高德 Key'))
+  const w = window as AMapWindow
+  if (w.AMap?.Geolocation && w.AMap?.Geocoder) return Promise.resolve(w.AMap)
+  if (baseLoading) return baseLoading
+
+  const security = String(import.meta.env.VITE_AMAP_SECURITY_JS_CODE ?? '').trim()
+  if (security) w._AMapSecurityConfig = { securityJsCode: security }
+
+  baseLoading = (async () => {
+    if (!w.AMap) {
+      await loadScript(
+        `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(key)}&plugin=AMap.Geolocation,AMap.Geocoder`,
+      )
+    }
+    if (!w.AMap) throw new Error('高德地图脚本已加载，但未挂上 AMap')
+    const AMap = w.AMap
+    if (AMap.plugin && (!AMap.Geolocation || !AMap.Geocoder)) {
+      await new Promise<void>((resolve) => AMap.plugin!(['AMap.Geolocation', 'AMap.Geocoder'], () => resolve()))
+    }
+    return AMap
+  })().catch((error) => {
+    baseLoading = null
+    throw error
+  })
+  return baseLoading
 }

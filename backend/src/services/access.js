@@ -3,6 +3,8 @@
  * 角色配置功能权限（模块 + 按钮）和承运商运单数据权限。
  */
 const { query } = require('../db');
+const { errAuth } = require('../helpers');
+const { verifyToken } = require('./security');
 
 /** 功能权限目录。kind 决定这组权限属于哪类登录端。 */
 const MODULES = [
@@ -31,22 +33,12 @@ const MODULES = [
     ],
   },
   {
-    code: 'factories', name: '工厂管理', kind: 'PLATFORM',
-    actions: [
-      { code: 'factories:view', name: '查看' },
-      { code: 'factories:create', name: '新增' },
-      { code: 'factories:edit', name: '编辑' },
-      { code: 'factories:import', name: '导入' },
-      { code: 'factories:export', name: '导出' },
-    ],
-  },
-  {
     code: 'pickup-points', name: '发运地点管理', kind: 'PLATFORM',
     actions: [
       { code: 'pickup-points:view', name: '查看' },
       { code: 'pickup-points:create', name: '新增' },
       { code: 'pickup-points:edit', name: '编辑' },
-      { code: 'pickup-points:status', name: '启用/停用' },
+      { code: 'pickup-points:delete', name: '删除' },
     ],
   },
   {
@@ -54,9 +46,17 @@ const MODULES = [
     actions: [
       { code: 'tasks:view', name: '查看' },
       { code: 'tasks:dispatch', name: '派单' },
+      { code: 'tasks:edit-route', name: '编辑起终点' },
       { code: 'tasks:reassign', name: '改派' },
       { code: 'tasks:cancel', name: '取消派单' },
       { code: 'tasks:export', name: '导出' },
+    ],
+  },
+  {
+    code: 'exceptions', name: '异常审批', kind: 'PLATFORM',
+    actions: [
+      { code: 'exceptions:view', name: '查看' },
+      { code: 'exceptions:review', name: '审批' },
     ],
   },
   {
@@ -132,10 +132,6 @@ const MODULES = [
       { code: 'mini.tasks:arrive', name: '确认到达' },
       { code: 'mini.tasks:finish', name: '结单' },
     ],
-  },
-  {
-    code: 'mini-messages', name: '消息', kind: 'DRIVER',
-    actions: [{ code: 'mini.messages:view', name: '查看' }],
   },
 ];
 
@@ -323,7 +319,7 @@ async function loadAccess(accountId) {
     roleCode: account.role_code,
     roleName: account.role_name,
     roleKind: account.role_kind,
-    permissions: perms.map((row) => row.perm_code),
+    permissions: account.role_kind === 'SUPER' ? codesOf('SUPER') : perms.map((row) => row.perm_code),
     carriers,
   };
 }

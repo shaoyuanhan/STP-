@@ -65,6 +65,19 @@ export const TASK_STATUSES: TaskStatus[] = [
   'CANCELLED',
 ]
 
+export const PRE_ARRIVAL_TASK_STATUSES: TaskStatus[] = [
+  'WAIT_DISPATCH',
+  'DISPATCHED',
+  'CARRIER_ACCEPTED',
+  'PICKED',
+  'OUTBOUND',
+  'IN_TRANSIT',
+]
+
+export function isPreArrivalTaskStatus(status?: string | null): status is TaskStatus {
+  return PRE_ARRIVAL_TASK_STATUSES.some(value => value === status)
+}
+
 /** 承运商状态（tinyint：1 合作中 / 0 已停用） */
 export type CarrierStatus = 1 | 0
 
@@ -88,7 +101,7 @@ export type EsignStatus =
   | '已废弃'
 
 /** 任务当前允许的操作（后端按状态计算，契约 3.1） */
-export type TaskAllowedAction = 'DISPATCH' | 'BATCH_DISPATCH' | 'CANCEL_DISPATCH' | 'REASSIGN'
+export type TaskAllowedAction = 'DISPATCH' | 'BATCH_DISPATCH' | 'EDIT_ROUTE' | 'CANCEL_DISPATCH' | 'REASSIGN'
 
 /** 派单记录动作（dispatch_record.action） */
 export type DispatchRecordAction = 'DISPATCH' | 'REASSIGN' | 'CANCEL_DISPATCH'
@@ -305,112 +318,48 @@ export interface SystemLogQuery extends PageQuery {
 }
 
 // ---------------------------------------------------------------------------
-// 工厂
-// ---------------------------------------------------------------------------
-
-export interface Factory extends AuditFields {
-  id: number
-  company_code: string
-  company_name: string
-  factory_code: string
-  factory_name: string
-  contact_person: string
-  contact_phone: string
-}
-
-export interface FactoryPayload {
-  company_code: string
-  company_name: string
-  factory_code: string
-  factory_name: string
-  contact_person: string
-  contact_phone: string
-}
-
-export interface FactoryQuery extends PageQuery {
-  company_code?: string
-  company_name?: string
-  factory_code?: string
-  factory_name?: string
-  contact_person?: string
-}
-
-// ---------------------------------------------------------------------------
 // 发运地点（提车点）
 // ---------------------------------------------------------------------------
 
 export interface PickupPoint extends AuditFields {
   id: number
-  factory_id: number
-  factory_code: string
-  factory_name: string
-  company_code: string
-  company_name: string
-  pickup_code: string
-  pickup_name: string
-  province_code: string
-  province_name: string
+  factory: string
+  point_name: string
+  province: string
+  city: string
+  district: string
   city_code: string
-  city_name: string
-  district_code: string
-  district_name: string
-  detail_address: string
-  contact_person: string
+  address: string
+  contact_name: string
   contact_phone: string
-  is_default: number
-  enabled: number
   remark?: string | null
 }
 
 export interface PickupPointPayload {
-  factory_id: number
-  pickup_code: string
-  pickup_name: string
-  province_code: string
+  factory: string
+  point_name: string
+  province: string
+  city: string
+  district: string
   city_code: string
-  district_code: string
-  detail_address: string
-  contact_person: string
+  address: string
+  contact_name: string
   contact_phone: string
-  is_default: boolean
   remark?: string
 }
 
 export interface PickupPointQuery extends PageQuery {
-  factory_id?: number
-  pickup_code?: string
-  pickup_name?: string
-  province_code?: string
-  contact_person?: string
-  enabled?: string
-}
-
-export interface PickupPointFactoryOption {
-  id: number
-  factory_code: string
-  factory_name: string
-  company_name: string
+  factory?: string
+  point_name?: string
+  province?: string
+  city?: string
+  contact_name?: string
 }
 
 export interface RegionOption {
   label: string
   value: string
   children?: RegionOption[]
-}
-
-export interface FactoryImportRowResult {
-  row: number
-  success: boolean
-  code: string
-  message: string
-  factoryId?: number
-}
-
-export interface FactoryImportResult {
-  total: number
-  success: number
-  failed: number
-  results: FactoryImportRowResult[]
 }
 
 // ---------------------------------------------------------------------------
@@ -512,14 +461,22 @@ export interface ShippingTaskListItem extends AuditFields {
   carrier_name?: string | null
   driver_name?: string | null
   plan_freight?: MoneyValue
-  /** 里程 km（CRM 发运申请下发，到达回传可覆盖） */
+  /** CRM 计划里程 km（CRM 发运申请下发，不被地址编辑或到达回写覆盖） */
   mileage?: number | string | null
+  /** 路线预算里程 km（初始取 CRM 计划里程，起终点编辑后按最新坐标重算并用于预测到达） */
+  route_mileage?: number | string | null
+  /** 实际里程 km（按任务起点与到达坐标计算） */
+  actual_mileage?: number | string | null
   customer_expected_pickup_time?: string | null
   plan_pickup_date?: string | null
   estimated_arrive_time?: string | null
   outbound_date?: string | null
   ship_time?: string | null
   arrive_time?: string | null
+  /** 完结时间，司机点击完结 */
+  finish_time?: string | null
+  /** 取消时间 */
+  cancel_time?: string | null
   /** 预测到达时间（任务创建时由后端按里程公式落库） */
   predicted_arrive_time?: string | null
   /** 预计剩余时间，分钟（后端按导航里程折算；已完结为空） */
@@ -558,6 +515,19 @@ export interface ShippingTask extends ShippingTaskListItem {
   driver_phone?: string | null
   plan_freight?: MoneyValue
   actual_freight?: MoneyValue
+  actual_mileage?: number | string | null
+  actual_start_address?: string | null
+  actual_start_longitude?: number | string | null
+  actual_start_latitude?: number | string | null
+  actual_end_address?: string | null
+  actual_end_longitude?: number | string | null
+  actual_end_latitude?: number | string | null
+  exception_fee?: MoneyValue
+  exception_desc?: string | null
+  start_longitude?: number | string | null
+  start_latitude?: number | string | null
+  end_longitude?: number | string | null
+  end_latitude?: number | string | null
   finish_time?: string | null
   cancel_reason?: string | null
   cancel_time?: string | null
@@ -653,6 +623,58 @@ export interface ShippingTaskQuery extends PageQuery {
   plan_pickup_end?: string
   /** 对照预测到达：准点 / 晚点 / 超时 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | '' | null
+}
+
+export interface AddressSuggestion {
+  id: string | null
+  name: string
+  detail_address: string
+  formatted_address: string
+  area: string
+  region_codes: [string, string, string]
+  province: string
+  city: string
+  district: string
+  adcode: string
+  longitude: number
+  latitude: number
+}
+
+export type TaskRouteSection = 'pickup' | 'delivery'
+
+export interface TaskRoutePayload {
+  version: number
+  section: TaskRouteSection
+  pickupArea?: string
+  pickupAddress?: string
+  pickupContact?: string
+  pickupPhone?: string
+  deliveryArea?: string
+  deliveryAddress?: string
+  receiverName?: string
+  receiverPhone?: string
+}
+
+export interface TaskRouteResult {
+  task_id: number
+  task_no: string
+  status: 'WAIT_DISPATCH'
+  version: number
+  pickupArea?: string | null
+  pickupAddress?: string | null
+  pickupContact?: string | null
+  pickupPhone?: string | null
+  deliveryArea?: string | null
+  deliveryAddress?: string | null
+  receiverName?: string | null
+  receiverPhone?: string | null
+  start_longitude: number | null
+  start_latitude: number | null
+  end_longitude: number | null
+  end_latitude: number | null
+  mileage?: number | string | null
+  route_mileage: number | null
+  predicted_arrive_time: string | null
 }
 
 /** 派单/改派请求体 */
@@ -790,8 +812,13 @@ export interface FreightBill extends AuditFields {
   start_location?: string | null
   end_location?: string | null
   mileage?: number | string | null
+  actual_mileage?: number | string | null
+  actual_start_address?: string | null
+  actual_end_address?: string | null
   plan_freight?: MoneyValue
   actual_freight?: MoneyValue
+  exception_fee?: MoneyValue
+  exception_desc?: string | null
   finish_time?: string | null
   reconcile_status: ReconcileStatus
   reconcile_time?: string | null
@@ -838,6 +865,60 @@ export interface FreightBillDetail {
 export interface FreightAdjustPayload {
   actual_freight: number | string
   reason: string
+}
+
+// ---------------------------------------------------------------------------
+// 运输异常审批
+// ---------------------------------------------------------------------------
+
+export type TransportExceptionStatus = 'PENDING' | 'APPROVED' | 'REJECTED'
+
+export interface TransportException {
+  id: number
+  report_no: string
+  task_id: number
+  task_no: string
+  order_no?: string | null
+  apply_no?: string | null
+  /** 任务车辆 VIN，一车一单；异常按任务维度展示，多车时逗号分隔 */
+  vin?: string | null
+  task_status?: TaskStatus
+  carrier_name?: string | null
+  exception_type: string
+  delay_days: number
+  reason: string
+  reporter?: string | null
+  report_time: string
+  attachments: string[]
+  status: TransportExceptionStatus
+  current_predicted_arrive_time?: string | null
+  before_predicted_arrive_time?: string | null
+  approved_arrive_time?: string | null
+  review_comment?: string | null
+  reviewer_id?: number | null
+  reviewer_name?: string | null
+  review_time?: string | null
+  version: number
+  create_time?: string
+  update_time?: string
+  idempotent?: boolean
+}
+
+export interface TransportExceptionQuery extends PageQuery {
+  task_no?: string
+  apply_no?: string
+  vin?: string
+  carrier_id?: number | null
+  exception_type?: string
+  status?: TransportExceptionStatus | '' | null
+  report_start?: string
+  report_end?: string
+}
+
+export interface TransportExceptionReviewPayload {
+  result: 'APPROVED' | 'REJECTED'
+  reviewComment?: string
+  version: number
 }
 
 // ---------------------------------------------------------------------------

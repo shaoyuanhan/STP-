@@ -3,10 +3,14 @@
  * 权限：登录账号类型 DRIVER。任务只属于 token 里的那一份档案，也就是本次登录手机号。
  */
 const { Router } = require('express');
-const { query } = require('../db');
-const { wrap, ok, pageOf, pageData, errNotFound, errBiz } = require('../helpers');
+const { query, withTransaction, nextSeq } = require('../db');
+const {
+  wrap, ok, pageOf, pageData, errNotFound, errBiz, errParam, errState,
+  EXCEPTION_TYPES, PRE_ARRIVAL_TASK_STATUSES,
+} = require('../helpers');
 const { requireAuth } = require('../services/security');
 const { pickupTask, arriveTask, finishTask, withStatusLogNames, PICKUP_PHOTO_MIN } = require('../services/taskFlow');
+const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 
 const router = Router();
 router.use(requireAuth(['DRIVER']));
@@ -18,10 +22,13 @@ const TAB_STATUS = {
   finished: ['FINISHED'],
 };
 
-const TASK_SELECT = `
+function taskSelect() {
+  return `
   SELECT t.id, t.task_no, t.order_no, t.apply_no, t.customer_name, t.status,
-         t.ship_location, t.delivery_area, t.delivery_address,
-         t.plan_freight, t.actual_freight, t.mileage,
+         ${timelinessSql(shanghaiNowText())} AS timeliness,
+         t.ship_location, t.pickup_area, t.pickup_address, t.delivery_area, t.delivery_address,
+         t.plan_freight, t.actual_freight, t.mileage, t.actual_mileage,
+         t.exception_fee, t.exception_desc,
          t.plan_pickup_date, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time,
          t.create_time, t.version, c.carrier_name,
          (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v
@@ -30,6 +37,7 @@ const TASK_SELECT = `
            WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models
   FROM shipping_task t
   LEFT JOIN carrier c ON c.id = t.carrier_id`;
+}
 
 function actionsOf(status) {
   if (status === 'CARRIER_ACCEPTED') return ['PICKUP'];
@@ -37,6 +45,19 @@ function actionsOf(status) {
   if (status === 'ARRIVED') return ['FINISH'];
   if (status === 'PICKED' || status === 'OUTBOUND') return ['WAIT_OUTBOUND'];
   return [];
+}
+
+function exceptionView(row) {
+  let attachments = [];
+  if (row.attachments) {
+    try {
+      const parsed = JSON.parse(row.attachments);
+      attachments = Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      attachments = [];
+    }
+  }
+  return { ...row, attachments };
 }
 
 /** 我的任务列表 */
@@ -88,17 +109,104 @@ router.get('/tasks', wrap(async (req, res) => {
   const whereSql = `WHERE ${where.join(' AND ')}`;
   const totalRows = await query(`SELECT COUNT(*) AS n FROM shipping_task t ${whereSql}`, params);
   const rows = await query(
-    `${TASK_SELECT} ${whereSql} ORDER BY t.create_time DESC, t.id DESC LIMIT ? OFFSET ?`,
+    `${taskSelect()} ${whereSql} ORDER BY t.create_time DESC, t.id DESC LIMIT ? OFFSET ?`,
     [...params, size, offset]
   );
   ok(res, pageData(rows, Number(totalRows[0].n), page, size));
+}));
+
+router.get('/tasks/:id/exceptions', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
+  const [task] = await query(
+    `SELECT t.id
+       FROM shipping_task t
+       JOIN driver d ON d.id = t.driver_id AND d.deleted = 0
+       JOIN sys_account a ON a.id = ? AND a.deleted = 0 AND a.phone = d.phone
+      WHERE t.id = ? AND t.driver_id = ? AND t.deleted = 0`,
+    [Number(req.auth.sub), id, Number(req.auth.driverId)],
+  );
+  if (!task) throw errNotFound('任务不存在或未指派给您');
+  const rows = await query(
+    'SELECT * FROM transport_exception WHERE task_id = ? ORDER BY report_time DESC, id DESC LIMIT 100',
+    [id],
+  );
+  ok(res, rows.map(exceptionView));
+}));
+
+router.post('/tasks/:id/exceptions', wrap(async (req, res) => {
+  const taskId = Number(req.params.id);
+  if (!Number.isSafeInteger(taskId) || taskId <= 0) throw errParam('任务 ID 不正确');
+  const b = req.body || {};
+  const requestNo = String(b.request_no || '').trim();
+  const exceptionType = String(b.exception_type || '').trim();
+  const reason = String(b.reason || '').trim();
+  if (!requestNo) throw errParam('请求编号不能为空');
+  if (requestNo.length > 64) throw errParam('请求编号不能超过 64 字');
+  if (!exceptionType) throw errParam('请选择异常类型');
+  if (exceptionType.length > 64) throw errParam('异常类型不能超过 64 字');
+  if (!EXCEPTION_TYPES.includes(exceptionType)) throw errParam(`异常类型仅支持${EXCEPTION_TYPES.join('、')}`);
+  if (b.delay_days === undefined || b.delay_days === null || b.delay_days === ''
+    || !Number.isFinite(Number(b.delay_days)) || Number(b.delay_days) < 0
+    || Math.round(Number(b.delay_days) * 2) !== Number(b.delay_days) * 2) {
+    throw errParam('申报延期天数必须为大于或等于 0 的半天的整数倍');
+  }
+  if (!reason) throw errParam('请填写异常原因');
+  if (reason.length > 500) throw errParam('异常原因不能超过 500 字');
+  if (b.attachments !== undefined && !Array.isArray(b.attachments)) throw errParam('异常附件必须为地址数组');
+  const attachments = (b.attachments || []).map((item) => String(item || '').trim()).filter(Boolean);
+  if (attachments.length > 6) throw errParam('异常照片最多上传 6 张');
+  if (attachments.some((item) => !/^https?:\/\//i.test(item) && !item.startsWith('/static/'))) {
+    throw errParam('异常附件仅支持 http(s) 或站内文件地址');
+  }
+
+  const result = await withTransaction(async (conn) => {
+    const [taskRows] = await conn.query(
+      `SELECT t.*, d.driver_name
+         FROM shipping_task t
+         JOIN driver d ON d.id = t.driver_id AND d.deleted = 0
+         JOIN sys_account a ON a.id = ? AND a.deleted = 0 AND a.phone = d.phone
+        WHERE t.id = ? AND t.driver_id = ? AND t.deleted = 0
+        FOR UPDATE`,
+      [Number(req.auth.sub), taskId, Number(req.auth.driverId)],
+    );
+    if (!taskRows.length) throw errNotFound('任务不存在或未指派给您');
+    const task = taskRows[0];
+    const [existingRows] = await conn.query(
+      'SELECT * FROM transport_exception WHERE request_no = ? FOR UPDATE',
+      [requestNo],
+    );
+    if (existingRows.length) {
+      if (Number(existingRows[0].task_id) !== taskId) throw errBiz('请求编号已被使用');
+      return { row: { ...existingRows[0], task_no: task.task_no }, idempotent: true };
+    }
+    if (!PRE_ARRIVAL_TASK_STATUSES.includes(task.status)) {
+      throw errState('任务已到达或已结束，不允许再上报运输异常');
+    }
+    const reportNo = await nextSeq('YC', conn);
+    const [inserted] = await conn.query(
+      `INSERT INTO transport_exception
+        (report_no, request_no, task_id, exception_type, delay_days, reason, reporter, report_time, attachments)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+      [reportNo, requestNo, taskId, exceptionType, Number(b.delay_days), reason, task.driver_name,
+        attachments.length ? JSON.stringify(attachments) : null],
+    );
+    const [rows] = await conn.query('SELECT * FROM transport_exception WHERE id = ?', [inserted.insertId]);
+    return { row: { ...rows[0], task_no: task.task_no }, idempotent: false };
+  });
+
+  ok(res, { ...exceptionView(result.row), idempotent: result.idempotent },
+    result.idempotent ? '重复提交，返回首次上报结果' : '异常上报成功，等待 STP 审批');
 }));
 
 /** 任务详情 */
 router.get('/tasks/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const [task] = await query(
-    `SELECT t.*, c.carrier_name, c.contact_person AS carrier_contact, c.contact_phone AS carrier_phone,
+    `SELECT t.*, ${timelinessSql(shanghaiNowText())} AS timeliness,
+            (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v
+              WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
+            c.carrier_name, c.contact_person AS carrier_contact, c.contact_phone AS carrier_phone,
             d.driver_name, d.phone AS driver_phone
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
@@ -154,7 +262,11 @@ router.post('/tasks/:id/arrive', wrap(async (req, res) => {
     version: req.body.version,
     photos: req.body.photos,
     actualFreight: req.body.actual_freight,
-    mileage: req.body.mileage,
+    longitude: req.body.longitude,
+    latitude: req.body.latitude,
+    locationDesc: req.body.location_desc,
+    exceptionFee: req.body.exception_fee,
+    exceptionDesc: req.body.exception_desc,
     arriveTime: req.body.arrive_time,
     operator: req.auth.name,
   });

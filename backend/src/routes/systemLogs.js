@@ -30,6 +30,7 @@ const DIRECTION_LABELS = { OUTBOUND: '外呼', INBOUND: '入站' };
 const OUTBOUND_BIZ_TYPES = {
   TASK_PUSH_SQ: '发运任务推送狮桥',
   TASK_CANCEL_PUSH_SQ: '取消派单推送狮桥',
+  EXCEPTION_REVIEW_PUSH_SQ: '异常审批结果推送狮桥',
   RECEIPT_PUSH_CRM: '回单推送CRM',
   OUTBOUND_PUSH_WMS: '出库推送WMS',
 };

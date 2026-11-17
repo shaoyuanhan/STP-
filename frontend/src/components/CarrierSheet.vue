@@ -32,7 +32,14 @@ const sorted = computed(() =>
 
 <template>
   <Transition name="sheet">
-    <div v-if="show" class="sheet" @click.self="emit('close')">
+    <div
+      v-if="show"
+      class="sheet"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="title"
+      @click.self="emit('close')"
+    >
       <div class="sheet__panel">
         <div class="sheet__head">
           <span class="sheet__title">{{ title }}</span>
@@ -67,37 +74,61 @@ const sorted = computed(() =>
   inset: 0;
   z-index: 60;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
-  background: rgba(15, 23, 42, 0.42);
+  padding: 24px 16px;
+  background: rgba(0, 0, 0, 0.45);
+  overscroll-behavior: contain;
 }
 .sheet__panel {
-  width: min(390px, 100%);
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
-  border-radius: 12px 12px 0 0;
-  background: #fff;
+  width: 100%;
+  max-width: 360px;
+  max-height: 100%;
+  padding: 16px;
+  border: 1px solid #eeeeee;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .sheet__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eeeeee;
 }
 .sheet__title {
+  color: #2d3033;
   font-size: 15px;
   font-weight: 600;
-  color: #2d3033;
 }
 .sheet__close {
+  min-width: 40px;
+  min-height: 32px;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: #666666;
   font-size: 13px;
   cursor: pointer;
+  touch-action: manipulation;
+}
+.sheet__close:hover {
+  background: #f5f6fb;
+  color: #1890ff;
+}
+.sheet__close:focus-visible,
+.sheet__item:focus-visible {
+  outline: 2px solid #1890ff;
+  outline-offset: 2px;
 }
 .sheet__tip {
-  margin: 6px 0 12px;
-  font-size: 12px;
+  margin: 12px 0;
   color: #666666;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .sheet__item {
   display: flex;
@@ -107,17 +138,22 @@ const sorted = computed(() =>
   margin-bottom: 8px;
   padding: 12px;
   border: 1px solid #eeeeee;
-  border-radius: 8px;
-  background: #fff;
+  border-radius: 4px;
+  background: #ffffff;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+}
+.sheet__item:hover {
+  border-color: #1890ff;
 }
 .sheet__item.is-on {
-  border-color: #2d3033;
-  background: #fafafa;
+  border-color: #1890ff;
+  background: #e6f7ff;
 }
 .sheet__item:disabled {
   opacity: 0.6;
+  cursor: default;
 }
 .sheet__row {
   display: flex;
@@ -126,15 +162,18 @@ const sorted = computed(() =>
 }
 .sheet__name {
   flex: 1;
-  font-size: 14px;
-  font-weight: 600;
+  min-width: 0;
   color: #2d3033;
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 .sheet__badge {
-  padding: 1px 8px;
-  border-radius: 10px;
-  background: #2d3033;
-  color: #fff;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #1890ff;
+  color: #ffffff;
   font-size: 11px;
 }
 .sheet__badge--muted {
@@ -142,12 +181,12 @@ const sorted = computed(() =>
   color: #666666;
 }
 .sheet__meta {
-  font-size: 12px;
   color: #666666;
+  font-size: 12px;
 }
 .sheet__empty {
-  margin: 8px 0;
-  color: #666666;
+  margin: 16px 0 8px;
+  color: #999999;
   font-size: 13px;
   text-align: center;
 }
@@ -157,7 +196,7 @@ const sorted = computed(() =>
 }
 .sheet-enter-active .sheet__panel,
 .sheet-leave-active .sheet__panel {
-  transition: transform 0.22s ease;
+  transition: transform 0.18s ease;
 }
 .sheet-enter-from,
 .sheet-leave-to {
@@ -165,6 +204,14 @@ const sorted = computed(() =>
 }
 .sheet-enter-from .sheet__panel,
 .sheet-leave-to .sheet__panel {
-  transform: translateY(100%);
+  transform: translateY(8px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-enter-active,
+  .sheet-leave-active,
+  .sheet-enter-active .sheet__panel,
+  .sheet-leave-active .sheet__panel {
+    transition: none;
+  }
 }
 </style>

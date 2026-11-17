@@ -3,7 +3,11 @@
  *
  * 预计剩余时间要落库给报表用，所以驾车距离在服务端算。
  * Key 用环境变量 AMAP_KEY（Web 服务 Key，与前端 VITE_AMAP_KEY 同一类）。
+ * macOS 的 Node 默认证书链缺高德所用的 GlobalSign 根证书，npm 启动脚本
+ * 已通过 NODE_EXTRA_CA_CERTS 指向系统根证书，缺省会报 UNABLE_TO_GET_ISSUER_CERT_LOCALLY。
  */
+
+const { resolveRegionByAdcode } = require('./regions');
 
 const KEY = () => String(process.env.AMAP_KEY || '').trim();
 const BASE = 'https://restapi.amap.com';
@@ -106,6 +110,149 @@ async function fetchRemainingKm(input) {
   return { km, definitive: true };
 }
 
+async function geocodeAddress(address) {
+  const value = String(address || '').trim();
+  if (!value) return null;
+  const data = await amapGet('/v3/geocode/geo', { address: value });
+  const location = data?.geocodes?.[0]?.location;
+  if (!location) return null;
+  const [lng, lat] = String(location).split(',');
+  return toCoordinate(lng, lat);
+}
+
+function amapText(value) {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
+
+function mergeAddressAndName(address, name) {
+  if (!address) return name;
+  if (!name || address.includes(name)) return address;
+  if (name.includes(address)) return name;
+  for (let length = Math.min(address.length, name.length); length > 0; length -= 1) {
+    if (address.endsWith(name.slice(0, length))) return `${address}${name.slice(length)}`;
+  }
+  return `${address}${name}`;
+}
+
+function normalizeSearchText(value) {
+  return amapText(value).toLowerCase().replace(/[\s,，。.．、;；:：()（）\-_—|｜/／>＞]+/g, '');
+}
+
+function containsCharsInOrder(text, keyword) {
+  let offset = 0;
+  for (const char of keyword) {
+    const index = text.indexOf(char, offset);
+    if (index < 0) return false;
+    offset = index + 1;
+  }
+  return true;
+}
+
+function isRelevantAddressTip(tip, keyword) {
+  const district = amapText(tip?.district);
+  const address = amapText(tip?.address);
+  const name = amapText(tip?.name);
+  return [
+    `${district}${address}${name}`,
+    `${name}${district}${address}`,
+  ].some((text) => containsCharsInOrder(normalizeSearchText(text), keyword));
+}
+
+function normalizeAddressTip(tip) {
+  const region = resolveRegionByAdcode(amapText(tip?.adcode));
+  const [lng, lat] = amapText(tip?.location).split(',');
+  const coordinate = toCoordinate(lng, lat);
+  if (!region || !coordinate) return null;
+
+  const name = amapText(tip.name);
+  const address = amapText(tip.address);
+  const detailAddress = mergeAddressAndName(address, name);
+  if (!detailAddress) return null;
+
+  const districtText = amapText(tip.district) || `${region.province_name}${region.city_name}${region.district_name}`;
+  const formattedAddress = detailAddress.startsWith(districtText)
+    ? detailAddress
+    : `${districtText}${detailAddress}`;
+  return {
+    id: amapText(tip.id) || null,
+    name: name || detailAddress,
+    detail_address: detailAddress,
+    formatted_address: formattedAddress,
+    area: `${region.province_name}|${region.city_name}|${region.district_name}`,
+    region_codes: [region.province_code, region.city_code, region.district_code],
+    province: region.province_name,
+    city: region.city_name,
+    district: region.district_name,
+    adcode: region.district_code,
+    longitude: coordinate[0],
+    latitude: coordinate[1],
+  };
+}
+
+async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
+  const normalizedKeyword = normalizeSearchText(keyword);
+  if (!normalizedKeyword) return [];
+  const params = { keywords: String(keyword || '').trim() };
+  const cityValue = String(city || '').trim();
+  if (cityValue) {
+    params.city = cityValue;
+    params.citylimit = 'true';
+  }
+  const data = await amapGet('/v3/assistant/inputtips', params);
+  if (!data) return null;
+
+  const seen = new Set();
+  const list = [];
+  for (const tip of Array.isArray(data.tips) ? data.tips : []) {
+    if (!isRelevantAddressTip(tip, normalizedKeyword)) continue;
+    const item = normalizeAddressTip(tip);
+    if (!item) continue;
+    const key = `${item.formatted_address}|${item.longitude},${item.latitude}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push(item);
+    if (list.length >= limit) break;
+  }
+  return list;
+}
+
+function fullAddress(area, address, fallback = '') {
+  const region = String(area || '').replace(/[|｜/／>＞、]+/g, '').trim();
+  const detail = String(address || '').trim();
+  if (detail && region && detail.startsWith(region)) return detail;
+  const combined = `${region}${detail}`;
+  return combined || String(fallback || '').trim() || null;
+}
+
+async function calculateActualMileage(task, endLongitude, endLatitude) {
+  const destination = toCoordinate(endLongitude, endLatitude);
+  if (!destination) return null;
+  const startAddress = fullAddress(task.pickup_area, task.pickup_address, task.ship_location);
+  let origin = toCoordinate(task.start_longitude, task.start_latitude);
+  if (!origin && startAddress) origin = await geocodeAddress(startAddress);
+  if (!origin) return { mileage: null, startAddress, startCoordinate: null };
+  const mileage = await drivingDistanceKm(origin.join(','), destination.join(','));
+  return { mileage, startAddress, startCoordinate: origin };
+}
+
+/** 逆地理编码：坐标 → 地址；失败返回 null */
+async function reverseGeocode(longitude, latitude) {
+  const data = await amapGet('/v3/geocode/regeo', {
+    location: `${longitude},${latitude}`,
+    extensions: 'base',
+    radius: 500,
+  });
+  const regeocode = data?.regeocode;
+  const address = regeocode?.formatted_address ?? regeocode?.formattedAddress;
+  return typeof address === 'string' && address.trim() ? address.trim() : null;
+}
+
 module.exports = {
   fetchRemainingKm,
+  geocodeAddress,
+  suggestAddresses,
+  drivingDistanceKm,
+  fullAddress,
+  calculateActualMileage,
+  reverseGeocode,
 };

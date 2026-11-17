@@ -125,8 +125,9 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 ### 5.4 发运任务
 - `GET /api/shipping-tasks?task_no=&order_no=&apply_no=&vin=&customer_name=&status=&carrier_id=&start_date=&end_date=&plan_pickup_start=&plan_pickup_end=&page=&size=`
   同时支持 `POST /api/shipping-tasks/queryPage` 与 `POST /api/shipping-tasks/export`（camelCase / pageSize；派单类写接口同时接受 taskId/carrierId 等驼峰字段）。列表仍按登录账号的承运商数据权限过滤。
-  list 行：`id, task_no, order_no, apply_no, customer_name, vins(GROUP_CONCAT 顿号), vehicle_models, ship_location, delivery_address, carrier_name, driver_name, plan_pickup_date, outbound_date, ship_time, arrive_time, status, create_time, version`
+  list 行：`id, task_no, order_no, apply_no, customer_name, vins(GROUP_CONCAT 顿号), vehicle_models, ship_location, delivery_address, carrier_name, driver_name, plan_freight, route_mileage, actual_mileage, plan_pickup_date, outbound_date, ship_time, arrive_time, finish_time, cancel_time, delay_minutes, status, create_time, version`
 - `GET /api/shipping-tasks/:id` → `{ task(head 全字段+carrier_name/driver_name/driver_phone), vehicles:[], dispatchRecords:[], statusLogs:[], tracks:[], esigns:[], allowedActions:[] }`
+- `GET /api/shipping-tasks/address-suggestions?keyword=&city=&limit=` → `{list,total}`；关键词必填且不超过 100 字，`city` 可选（城市名称、citycode 或 adcode，传入后限定城市），`limit` 默认 10、范围 1-20。候选按区县 adcode 精确匹配本地三级区划，返回 `id/name/detail_address/formatted_address/area/region_codes/province/city/district/adcode/longitude/latitude`；`area` 为「省|市|区」，`region_codes` 依次对应级联省、市、区编码。无精确区县、坐标或与关键词无关的候选不返回，服务不可用时提示手动选择省市区。
 - `POST /api/shipping-tasks/dispatch` `{task_id*, carrier_id 或 external_carrier_id*, remark, version*}` → 承运商支持 STP 内部ID 或第三方ID；狮桥同步模拟（返回同步说明文案）
 - `POST /api/shipping-tasks/dispatch/cancel` `{task_id*, reason*, remark, version*}`
 - `POST /api/shipping-tasks/dispatch/reassign` `{task_id*, carrier_id 或 external_carrier_id*, remark, version*}`（仅 DISPATCHED）

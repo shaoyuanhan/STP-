@@ -3,7 +3,6 @@ import type {
   ApiEnvelope,
   PageResult,
   PickupPoint,
-  PickupPointFactoryOption,
   PickupPointPayload,
   PickupPointQuery,
   RegionOption,
@@ -15,10 +14,6 @@ export function listPickupPoints(query: PickupPointQuery = {}): Promise<PageResu
 
 export function listPickupPointRegions(): Promise<RegionOption[]> {
   return get<RegionOption[]>('/pickup-points/regions')
-}
-
-export function listPickupPointFactories(): Promise<PickupPointFactoryOption[]> {
-  return get<PickupPointFactoryOption[]>('/pickup-points/factory-options')
 }
 
 export function createPickupPoint(payload: PickupPointPayload): Promise<ApiEnvelope<PickupPoint>> {
@@ -37,11 +32,10 @@ export function updatePickupPoint(
   })
 }
 
-export function updatePickupPointStatus(id: number, enabled: 1 | 0): Promise<ApiEnvelope<PickupPoint>> {
-  return request<ApiEnvelope<PickupPoint>>({
-    url: `/pickup-points/${id}/status`,
-    method: 'PUT',
-    data: { enabled },
+export function deletePickupPoint(id: number): Promise<ApiEnvelope<{ id: number }>> {
+  return request<ApiEnvelope<{ id: number }>>({
+    url: `/pickup-points/${id}`,
+    method: 'DELETE',
     envelope: true,
   })
 }

@@ -67,9 +67,13 @@ const FREIGHT_EXPORT_COLUMNS = [
   { header: '承运商', value: (r) => text(r.carrier_name), width: 24 },
   { header: '起点', value: (r) => text(r.start_location), width: 20 },
   { header: '终点', value: (r) => text(r.end_location), width: 20 },
-  { header: '里程(km)', value: (r) => r.mileage, type: 'number', width: 12 },
-  { header: '计划运费', value: (r) => r.plan_freight, type: 'number', width: 12 },
-  { header: '实际运费', value: (r) => r.actual_freight, type: 'number', width: 12 },
+  { header: 'CRM 计划里程（km）', value: (r) => r.mileage, type: 'number', width: 16 },
+  { header: '实际里程（km）', value: (r) => r.actual_mileage, type: 'number', width: 12 },
+  { header: '实际终点', value: (r) => text(r.actual_end_address), width: 28 },
+  { header: '计划运费（元）', value: (r) => r.plan_freight, type: 'number', width: 12 },
+  { header: '实际运费（元）', value: (r) => r.actual_freight, type: 'number', width: 12 },
+  { header: '异常费用（元）', value: (r) => r.exception_fee, type: 'number', width: 12 },
+  { header: '异常描述', value: (r) => text(r.exception_desc), width: 30 },
   { header: '对账状态', value: (r) => (Number(r.reconcile_status) === 1 ? '已对账' : '待对账'), width: 10 },
   { header: '对账人', value: (r) => text(r.reconciler), width: 12 },
   { header: '对账时间', value: (r) => dateTime(r.reconcile_time), width: 18 },
@@ -95,14 +99,18 @@ async function listFreightBills(req, res) {
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM freight_bill f LEFT JOIN shipping_task t ON t.id = f.task_id ${whereSql}`, params);
   const sumRows = await query(
-    `SELECT COALESCE(SUM(f.actual_freight), 0) AS amount, COALESCE(SUM(f.plan_freight), 0) AS plan_amount
+    `SELECT COALESCE(SUM(f.actual_freight), 0) AS actual_amount,
+            COALESCE(SUM(f.exception_fee), 0) AS exception_amount,
+            COALESCE(SUM(f.plan_freight), 0) AS plan_amount
      FROM freight_bill f LEFT JOIN shipping_task t ON t.id = f.task_id ${whereSql}`,
     params
   );
   const list = await query(`${BILL_SELECT} ${whereSql} ORDER BY f.create_time DESC, f.id DESC LIMIT ? OFFSET ?`, [...params, size, offset]);
   ok(res, pageData(list, Number(totalRows[0].n), page, size, {
-    amount: Number(sumRows[0].amount),       // 实际运费合计
-    plan_amount: Number(sumRows[0].plan_amount), // 计划运费合计
+    amount: Number(sumRows[0].actual_amount),
+    actual_amount: Number(sumRows[0].actual_amount),
+    exception_amount: Number(sumRows[0].exception_amount),
+    plan_amount: Number(sumRows[0].plan_amount),
   }));
 }
 router.get('/', wrap(listFreightBills));

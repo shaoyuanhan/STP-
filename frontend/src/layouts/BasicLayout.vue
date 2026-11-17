@@ -47,12 +47,6 @@ const BASE_GROUPS: MenuGroup[] = [
     group: '基础数据',
     items: [
       {
-        path: '/factories',
-        title: '工厂管理',
-        perm: 'factories:view',
-        icon: '<path d="M3 21V9l6 3V8l6 4V4h6v17H3z"/><path d="M7 16h2M13 16h2M18 8h3"/>',
-      },
-      {
         path: '/pickup-points',
         title: '发运地点管理',
         perm: 'pickup-points:view',
@@ -82,6 +76,12 @@ const VEHICLE_GROUPS: MenuGroup[] = [
         title: '发运任务',
         perm: 'tasks:view',
         icon: '<path d="M7 2.5h7l4 4v15H7z"/><path d="M14 2.5v5h5"/><path d="M10 13h5M10 17h5"/>',
+      },
+      {
+        path: '/exceptions',
+        title: '异常审批',
+        perm: 'exceptions:view',
+        icon: '<path d="M12 3 2.8 20h18.4L12 3z"/><path d="M12 9v5M12 17.5v.1"/>',
       },
       {
         path: '/tracking',

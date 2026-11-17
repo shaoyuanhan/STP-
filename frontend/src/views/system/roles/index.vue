@@ -100,13 +100,13 @@ const detailCarrierText = computed(() => {
 /** 资源树分组（对齐侧栏菜单结构），承运商端 / 司机端单独成组 */
 const MENU_GROUPS = [
   { key: 'g-dash', label: '工作台', mods: ['dashboard'] },
-  { key: 'g-dispatch', label: '运输调度', mods: ['tasks', 'tracking'] },
+  { key: 'g-dispatch', label: '运输调度', mods: ['tasks', 'tracking', 'exceptions'] },
   { key: 'g-freight', label: '应付运费', mods: ['freight'] },
   { key: 'g-esign', label: '电子签章', mods: ['esigns'] },
   { key: 'g-base', label: '基础数据', mods: ['carriers', 'drivers'] },
   { key: 'g-system', label: '系统管理', mods: ['accounts', 'roles', 'outboundRecords'] },
   { key: 'g-carrier', label: '承运商后台', mods: ['portal-dashboard', 'portal-tasks', 'portal-drivers', 'portal-messages'] },
-  { key: 'g-driver', label: '司机小程序', mods: ['mini-tasks', 'mini-messages'] },
+  { key: 'g-driver', label: '司机小程序', mods: ['mini-tasks'] },
 ] as const
 
 /** 树数据：分组 → 模块 → 按钮（key 用模块 code / 按钮权限码） */

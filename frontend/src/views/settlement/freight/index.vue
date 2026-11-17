@@ -3,18 +3,18 @@
  * 结算管理 · 应付运费对账（契约 5.6 /api/freight-bills，snake_case）
  *
  * - 筛选：运费单号 / 任务单号 / 订单号 / 发运申请单号 / VIN / 承运商 / 任务状态 / 对账状态 / 创建时间
- * - 列表：运费单号(YF)/任务单号/客户/承运商/司机/计划运费/实际运费/调整后金额/
- *         对账状态/到达时间(运费单于任务到达时生成，取生成时间)/完结时间/操作
+ * - 列表：序号/运费单号(YF)/任务单号/订单号/客户/承运商/起始地/讫地/CRM 计划里程/实际里程/
+ *         计划运费/实际运费/异常费用/异常描述/
+ *         对账状态/对账时间/到达时间(运费单于任务到达时生成，取生成时间)/完结时间/操作
  * - 详情抽屉：运费信息 + 费用调整记录列表（操作时间 / 调整前后金额 / 原因 / 操作人）
  * - 修改运费：仅「待对账」可改，新运费 + 调整原因必填，每次修改写调整记录留痕
  * - 确认对账：0→1（reconciler=系统管理员）；已对账二次操作前端拦截提示
  *
- * 说明：调整前原始金额来自运费明细接口（freight_adjust_log 首条 before_freight），
- * 列表分页后按行并行补齐（演示数据量小），接口异常时降级为当前金额。
+ * 说明：实际运费为最终应付口径，异常费用仅作展示、不参与任何金额计算。
  */
 import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
-import { useMessage, NButton } from 'naive-ui'
-import type { DataTableColumns, FormInst, FormItemRule, PaginationProps, SelectOption } from 'naive-ui'
+import { useMessage, NButton, NDropdown, NEllipsis } from 'naive-ui'
+import type { DataTableColumns, DropdownOption, FormInst, FormItemRule, PaginationProps, SelectOption } from 'naive-ui'
 import {
   listFreightBillRows,
   exportFreightBills,
@@ -78,16 +78,13 @@ async function loadCarrierOptions() {
   }
 }
 
-// ---- 列表（手动分页 + 每行调整信息补齐） ----
+// ---- 列表（手动分页） ----
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const rows = ref<FreightBillRow[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(10)
-
-/** 每行调整信息：原始实际运费（首条调整记录 before）与是否调整过 */
-const adjustInfo = ref<Record<number, { original: number; adjusted: boolean }>>({})
+const pageSize = ref(20)
 
 /** 最近一次查询条件（导出复用，保证与列表口径一致） */
 const lastQuery = ref<FreightBillQuery>({})
@@ -114,25 +111,6 @@ async function loadPage() {
     const result = await listFreightBillRows(query)
     rows.value = result?.list ?? []
     total.value = result?.total ?? 0
-    adjustInfo.value = {}
-    // 按行补齐调整信息（当前页 ≤ pageSize 条，allSettled 保证单行失败不影响整页）
-    const list = rows.value
-    const details = await Promise.allSettled(list.map((row) => getFreightBillDetail(row.id)))
-    const info: Record<number, { original: number; adjusted: boolean }> = {}
-    details.forEach((item, index) => {
-      const row = list[index]
-      if (item.status !== 'fulfilled' || !item.value) {
-        info[row.id] = { original: Number(row.actual_freight) || 0, adjusted: false }
-        return
-      }
-      const logs = item.value.adjustLogs ?? []
-      if (logs.length) {
-        info[row.id] = { original: Number(logs[0].before_freight) || 0, adjusted: true }
-      } else {
-        info[row.id] = { original: Number(row.actual_freight) || 0, adjusted: false }
-      }
-    })
-    adjustInfo.value = info
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : String(error)
     rows.value = []
@@ -219,7 +197,7 @@ function openDetail(bill: FreightBillRow) {
 
 function openAdjust(bill: FreightBillRow) {
   adjustTarget.value = bill
-  adjustForm.amount = Number(bill.actual_freight) || 0
+  adjustForm.amount = null
   adjustForm.reason = ''
   showAdjustModal.value = true
   adjustFormRef.value?.restoreValidation()
@@ -278,46 +256,77 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     render: (row) => row.carrier_name || '-',
   },
   {
-    title: '里程',
+    title: '起始地',
+    key: 'start_location',
+    width: 180,
+    resizable: true,
+    ellipsis: { tooltip: true },
+    render: (row) => row.start_location || '-',
+  },
+  {
+    title: '讫地',
+    key: 'end_location',
+    width: 180,
+    resizable: true,
+    ellipsis: { tooltip: true },
+    render: (row) => row.end_location || '-',
+  },
+  {
+    title: 'CRM 计划里程（km）',
     key: 'mileage',
-    width: 96,
+    width: 156,
     resizable: true,
     render: (row) =>
       row.mileage !== null && row.mileage !== undefined && row.mileage !== ''
-        ? `${row.mileage} km`
+        ? String(row.mileage)
         : '-',
   },
   {
-    title: '计划运费',
-    key: 'plan_freight',
-    width: 110,
-    resizable: true,
-    render: (row) => h(MoneyText, { value: row.plan_freight, prefix: '¥' }),
-  },
-  {
-    title: '实际运费',
-    key: 'original_freight',
-    width: 110,
+    title: '实际里程（km）',
+    key: 'actual_mileage',
+    width: 132,
     resizable: true,
     render: (row) =>
-      h(MoneyText, {
-        value: adjustInfo.value[row.id]?.original ?? row.actual_freight ?? null,
-        prefix: '¥',
-      }),
+      row.actual_mileage !== null && row.actual_mileage !== undefined && row.actual_mileage !== ''
+        ? String(row.actual_mileage)
+        : '—（待补算）',
   },
   {
-    title: '调整后金额',
+    title: '计划运费（元）',
+    key: 'plan_freight',
+    width: 124,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.plan_freight }),
+  },
+  {
+    title: '实际运费（元）',
     key: 'actual_freight',
-    width: 120,
+    width: 124,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.actual_freight }),
+  },
+  {
+    title: '异常费用（元）',
+    key: 'exception_fee',
+    width: 124,
     resizable: true,
     render: (row) => {
-      const adjusted = adjustInfo.value[row.id]?.adjusted ?? false
+      const fee = Number(row.exception_fee || 0)
+      return fee ? h(MoneyText, { value: fee }) : '-'
+    },
+  },
+  {
+    title: '异常描述',
+    key: 'exception_desc',
+    width: 200,
+    resizable: true,
+    render: (row) => {
+      const desc = String(row.exception_desc || '').trim()
+      if (!desc) return '-'
       return h(
-        'span',
-        {
-          class: adjusted ? 'freight-adjusted' : '',
-        },
-        `¥${money(row.actual_freight)}`,
+        NEllipsis,
+        { style: 'max-width: 184px', lineClamp: 1 },
+        { default: () => desc, tooltip: () => desc },
       )
     },
   },
@@ -327,6 +336,13 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     width: 92,
     resizable: true,
     render: (row) => h(StatusTag, { type: 'reconcile', value: row.reconcile_status }),
+  },
+  {
+    title: '对账时间',
+    key: 'reconcile_time',
+    width: 180,
+    resizable: true,
+    render: (row) => datetime(row.reconcile_time),
   },
   {
     title: '到达时间',
@@ -345,7 +361,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
   {
     title: '操作',
     key: 'actions',
-    width: 220,
+    width: 180,
     align: 'center',
     resizable: true,
     fixed: 'right',
@@ -364,10 +380,24 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
             { size: 'small', quaternary: true, type: 'primary', onClick: () => openAdjust(row) },
             { default: () => '修改运费' },
           ),
+        )
+        const moreOptions: DropdownOption[] = [{ label: '确认对账', key: 'reconcile' }]
+        buttons.push(
           h(
-            NButton,
-            { size: 'small', quaternary: true, type: 'primary', onClick: () => askReconcile(row) },
-            { default: () => '确认对账' },
+            NDropdown,
+            {
+              trigger: 'click',
+              placement: 'bottom-end',
+              options: moreOptions,
+              onSelect: () => askReconcile(row),
+            },
+            {
+              default: () => h(
+                NButton,
+                { size: 'small', quaternary: true, type: 'primary' },
+                { default: () => '更多' },
+              ),
+            },
           ),
         )
       }
@@ -482,10 +512,10 @@ const adjustRules: Record<string, FormItemRule | FormItemRule[]> = {
   amount: {
     trigger: ['blur', 'change'],
     validator: (_rule, value: number | null) => {
-      if (value === null || value === undefined) return new Error('请输入新实际运费')
-      if (!Number.isFinite(value) || value <= 0) return new Error('新实际运费须为大于 0 的数字')
+      if (value === null || value === undefined) return new Error('请输入修改后运费')
+      if (!Number.isFinite(value) || value <= 0) return new Error('修改后运费须为大于 0 的金额')
       if (adjustTarget.value && value === Number(adjustTarget.value.actual_freight)) {
-        return new Error('新运费与当前运费一致，无需修改')
+        return new Error('修改后运费与原实际运费一致，无需修改')
       }
       return true
     },
@@ -640,12 +670,28 @@ onActivated(() => {
           />
         </QueryField>
         <template #actions>
-          <n-button quaternary class="query-card__toggle" @click="filterExpanded = !filterExpanded">
-            {{ filterExpanded ? '收起' : '展开' }}
-            <span class="query-card__caret" :class="{ 'is-open': filterExpanded }">▾</span>
-          </n-button>
           <n-button @click="handleReset">重置</n-button>
           <n-button type="primary" :loading="loading" @click="handleSearch">查询</n-button>
+          <n-button
+            class="query-card__toggle"
+            type="primary"
+            ghost
+            :aria-expanded="filterExpanded"
+            :aria-label="filterExpanded ? '收起筛选条件' : '展开筛选条件'"
+            @click="filterExpanded = !filterExpanded"
+          >
+            <span>{{ filterExpanded ? '收起' : '展开' }}</span>
+            <svg class="query-card__toggle-icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                :d="filterExpanded ? 'M3.5 10.5 8 6l4.5 4.5' : 'M3.5 5.5 8 10l4.5-4.5'"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+              />
+            </svg>
+          </n-button>
         </template>
       </QueryBar>
     </n-card>
@@ -665,7 +711,7 @@ onActivated(() => {
         :loading="loading"
         :pagination="pagination"
         :row-key="rowKey"
-        :scroll-x="1976"
+        :scroll-x="2880"
         :bordered="false"
       >
         <template #empty>
@@ -702,11 +748,17 @@ onActivated(() => {
               <n-descriptions-item label="司机">{{ drawerBill.driver_name || '-' }}</n-descriptions-item>
               <n-descriptions-item label="起始地" :span="2">{{ drawerBill.start_location || '-' }}</n-descriptions-item>
               <n-descriptions-item label="讫地" :span="2">{{ drawerBill.end_location || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="里程（km）">
+              <n-descriptions-item label="CRM 计划里程（km）">
                 {{ drawerBill.mileage || '-' }}
               </n-descriptions-item>
+              <n-descriptions-item label="实际里程（km）">
+                {{ drawerBill.actual_mileage || '—（待补算）' }}
+              </n-descriptions-item>
+              <n-descriptions-item label="实际终点" :span="2">{{ drawerBill.actual_end_address || '-' }}</n-descriptions-item>
               <n-descriptions-item label="计划运费（元）">{{ money(drawerBill.plan_freight) }}</n-descriptions-item>
               <n-descriptions-item label="实际运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="异常费用（元）">{{ Number(drawerBill.exception_fee ?? 0) > 0 ? money(drawerBill.exception_fee) : '-' }}</n-descriptions-item>
+              <n-descriptions-item label="异常描述" :span="2">{{ drawerBill.exception_desc || '-' }}</n-descriptions-item>
               <n-descriptions-item label="任务状态">
                 <StatusTag type="task" :value="drawerBill.task_status ?? null" />
               </n-descriptions-item>
@@ -758,35 +810,35 @@ onActivated(() => {
     <n-modal
       v-model:show="showAdjustModal"
       preset="card"
-      size="huge"
       class="form-modal"
-      :title="`修改运费 · ${adjustTarget?.freight_no ?? ''}`"
+      title="修改运费"
       :bordered="false"
-      :style="{ width: '600px', maxWidth: '94vw' }"
+      :style="{ width: '560px', maxWidth: '94vw' }"
       :mask-closable="false"
     >
-      <n-alert type="warning" :show-icon="false" class="freight-adjust__alert">
-        当前实际运费：<b>¥{{ money(adjustTarget?.actual_freight) }}</b
-        >。确认修改后将写入一条调整记录（原金额 → 新金额），仅「待对账」运费单可修改。
-      </n-alert>
       <n-form
         ref="adjustFormRef"
         :model="adjustForm"
         :rules="adjustRules"
         label-placement="left"
-        label-width="100"
+        label-width="132"
+        label-align="right"
         require-mark-placement="left"
       >
-        <n-form-item label="新实际运费" path="amount">
+        <n-form-item label="运费单号">
+          <n-input :value="adjustTarget?.freight_no ?? ''" disabled />
+        </n-form-item>
+        <n-form-item label="原实际运费（元）">
+          <n-input :value="adjustTarget ? `¥${money(adjustTarget.actual_freight)}` : '—'" disabled />
+        </n-form-item>
+        <n-form-item label="修改后运费（元）" path="amount">
           <n-input-number
             v-model:value="adjustForm.amount"
-            :min="0"
+            :min="0.01"
             :precision="2"
-            placeholder="请输入新实际运费（元）"
+            placeholder="请输入大于 0 的金额，最多两位小数"
             class="freight-adjust__num"
-          >
-            <template #prefix>¥</template>
-          </n-input-number>
+          />
         </n-form-item>
         <n-form-item label="调整原因" path="reason">
           <n-input
@@ -795,14 +847,17 @@ onActivated(() => {
             :rows="3"
             maxlength="255"
             show-count
-            placeholder="请填写调整原因（必填，如：里程修正、桥费补收）"
+            placeholder="请说明调整原因"
           />
         </n-form-item>
       </n-form>
+      <n-alert type="info" class="freight-adjust__tip">
+        每次修改会形成费用调整记录。已对账的运费不可修改。
+      </n-alert>
       <template #footer>
         <div class="modal-footer">
-          <n-button type="primary" :loading="adjustSubmitting" @click="submitAdjust">确认修改</n-button>
           <n-button :disabled="adjustSubmitting" @click="showAdjustModal = false">取消</n-button>
+          <n-button type="primary" :loading="adjustSubmitting" @click="submitAdjust">确认修改</n-button>
         </div>
       </template>
     </n-modal>
@@ -821,6 +876,13 @@ onActivated(() => {
 </template>
 
 <style scoped>
+.query-card__toggle-icon {
+  width: 14px;
+  height: 14px;
+  margin-left: 6px;
+  vertical-align: -2px;
+}
+
 .freight-error {
   display: flex;
   align-items: center;
@@ -873,16 +935,11 @@ onActivated(() => {
   gap: 20px;
 }
 
-.freight-adjust__alert {
-  margin-bottom: 14px;
+.freight-adjust__tip {
+  margin-top: 4px;
 }
 
 .freight-adjust__num {
   width: 100%;
-}
-
-:deep(.freight-adjusted) {
-  color: #f0a020;
-  font-weight: 600;
 }
 </style>

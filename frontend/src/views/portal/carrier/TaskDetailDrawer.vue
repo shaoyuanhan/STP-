@@ -123,7 +123,11 @@ function money(value: string | number | null | undefined, fallback: string) {
             <n-descriptions-item label="承运商">{{ detail.task.carrier_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="司机">{{ detail.task.driver_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="司机电话">{{ detail.task.driver_phone || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="承运单号">{{ detail.task.transport_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="计划提车日期">{{ detail.task.plan_pickup_date || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="承运商预计到达时间">
+              {{ detail.task.estimated_arrive_time ? datetime(detail.task.estimated_arrive_time) : '-' }}
+            </n-descriptions-item>
             <n-descriptions-item label="创建时间">
               {{ detail.task.create_time ? datetime(detail.task.create_time) : '-' }}
             </n-descriptions-item>

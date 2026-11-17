@@ -147,6 +147,11 @@ function assertAmount(value, { label = '金额', required = true, min = 0 } = {}
   return n;
 }
 
+const EXCEPTION_TYPES = Object.freeze(['发运前异常', '在途异常', '签收异常']);
+const PRE_ARRIVAL_TASK_STATUSES = Object.freeze([
+  'WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED', 'PICKED', 'OUTBOUND', 'IN_TRANSIT',
+]);
+
 /** 字符串截断保护（防止超出数据库字段长度） */
 function cutStr(v, max) {
   const s = String(v ?? '');
@@ -171,5 +176,7 @@ module.exports = {
   assertPhone,
   assertIdCard,
   assertAmount,
+  EXCEPTION_TYPES,
+  PRE_ARRIVAL_TASK_STATUSES,
   cutStr,
 };
