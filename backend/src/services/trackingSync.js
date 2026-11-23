@@ -8,6 +8,7 @@
 const { query } = require('../db');
 const { cutStr } = require('../helpers');
 const { scheduleRemainingRefresh } = require('./taskEstimate');
+const { planTrackRoute } = require('./trackRoute');
 
 const ACTIVE_STATUSES = ['IN_TRANSIT'];
 
@@ -177,6 +178,7 @@ async function pullTrackingOnce({ from, to } = {}) {
     let skipped = 0;
     const errors = [];
     const touched = new Set();
+    const insertedTrackIds = [];
 
     for (const point of points) {
       const task = resolveTask(index, point);
@@ -200,10 +202,19 @@ async function pullTrackingOnce({ from, to } = {}) {
         );
         if (result.affectedRows > 0) {
           inserted += 1;
+          insertedTrackIds.push(result.insertId);
           touched.add(task.id);
         } else skipped += 1;
       } catch (error) {
         errors.push({ taskNo: task.task_no, message: error.message });
+      }
+    }
+
+    for (const trackId of insertedTrackIds) {
+      try {
+        await planTrackRoute(trackId);
+      } catch (error) {
+        console.error(`[轨迹路线] 上报点 ${trackId} 规划失败：${error.message}`);
       }
     }
 

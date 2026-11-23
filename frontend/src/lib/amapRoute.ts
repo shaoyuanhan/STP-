@@ -22,6 +22,23 @@ interface DrivingData extends AmapEnvelope {
   route?: { paths?: { distance?: string }[] }
 }
 
+interface DrivingPathData extends AmapEnvelope {
+  route?: {
+    paths?: Array<{
+      distance?: string
+      duration?: string
+      steps?: Array<{ polyline?: string }>
+    }>
+  }
+}
+
+/** 驾车规划结果：折线坐标（[lng, lat]）+ 里程 + 耗时 */
+export interface DrivingPathResult {
+  path: Array<[number, number]>
+  km: number
+  minutes: number
+}
+
 async function amapGet<T extends AmapEnvelope>(
   path: string,
   params: Record<string, string>,
@@ -130,4 +147,50 @@ export async function fetchRemainingKm(input: RemainingRouteInput): Promise<numb
   if (!destination) return null
 
   return drivingDistanceKm(origin, destination)
+}
+
+const pathCache = new Map<string, { value: DrivingPathResult | null; expireAt: number }>()
+
+function parsePolyline(raw?: string): Array<[number, number]> {
+  if (!raw) return []
+  const points: Array<[number, number]> = []
+  for (const pair of raw.split(';')) {
+    const [lng, lat] = pair.split(',').map(Number)
+    if (Number.isFinite(lng) && Number.isFinite(lat)) points.push([lng, lat])
+  }
+  return points
+}
+
+/**
+ * 两点之间的驾车规划折线（贴合道路），用于轨迹分段与剩余路线。
+ * 失败结果短时缓存，避免同一线路反复请求。
+ */
+export async function fetchDrivingPath(
+  origin: [number, number],
+  destination: [number, number],
+): Promise<DrivingPathResult | null> {
+  const cacheKey = `${origin[0]},${origin[1]}|${destination[0]},${destination[1]}`
+  const cached = pathCache.get(cacheKey)
+  if (cached && cached.expireAt > Date.now()) return cached.value
+
+  const data = await amapGet<DrivingPathData>('/v3/direction/driving', {
+    origin: origin.join(','),
+    destination: destination.join(','),
+    extensions: 'base',
+    strategy: '0',
+  })
+  const path = data?.route?.paths?.[0]
+  const points = (path?.steps ?? []).flatMap((step) => parsePolyline(step.polyline))
+  const km = Number(path?.distance) / 1000
+  const minutes = Number(path?.duration) / 60
+  const result =
+    points.length >= 2 && Number.isFinite(km) && Number.isFinite(minutes)
+      ? { path: points, km: Math.round(km * 10) / 10, minutes: Math.round(minutes) }
+      : null
+
+  if (result) {
+    if (pathCache.size > 800) pathCache.clear()
+    pathCache.set(cacheKey, { value: result, expireAt: Date.now() + CACHE_TTL })
+  }
+  return result
 }

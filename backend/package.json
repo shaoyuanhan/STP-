@@ -5,8 +5,8 @@
   "description": "智能运输管理平台 (Smart Transport Management Platform, STP) - 后端 API (Node.js + Express + MySQL)",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
+    "start": "NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/cert.pem} node src/server.js",
+    "dev": "NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-/etc/ssl/cert.pem} node --watch src/server.js",
     "seed:overview": "node scripts/seed-overview-demo.js",
     "refresh:overview": "node scripts/refresh-overview-demo.js"
   },

@@ -30,6 +30,7 @@ const {
 const { ensureDriverAccount } = require('../services/driverAccount');
 const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require('../services/taskEstimate');
 const { buildArrivalActuals } = require('../services/taskActuals');
+const { planTrackRoute } = require('../services/trackRoute');
 
 const router = Router();
 
@@ -803,6 +804,7 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
   assertNotFuture(reportTime, '上报时间 reportTime');
 
   let refreshTaskId = null;
+  let newTrackId = null;
   const result = await withTransaction(async (conn) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
 
@@ -829,16 +831,24 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
 
     // 运输单号规则：SQ+yyyyMMdd+任务id补零4位
     const transportNo = `SQ${localDateStr().replace(/-/g, '')}${String(task.id).padStart(4, '0')}`;
-    await conn.query(
+    const [inserted] = await conn.query(
       `INSERT INTO transport_track
         (task_id, task_no, transport_no, longitude, latitude, location_desc, speed, report_time, create_name, update_name)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, '狮桥物流', '狮桥物流')`,
       [task.id, task.task_no, transportNo, longitude, latitude, locationDesc, speed, reportAt]
     );
+    newTrackId = inserted.insertId;
     refreshTaskId = task.id;
     return { transportNo, reportTime: reportAt, status: task.status, idempotent: false };
   });
 
+  if (newTrackId) {
+    try {
+      await planTrackRoute(newTrackId);
+    } catch (error) {
+      console.error(`[轨迹路线] 上报点 ${newTrackId} 规划失败：${error.message}`);
+    }
+  }
   scheduleRemainingRefresh(refreshTaskId);
   ok(res, result, result.idempotent ? '重复上报，幂等处理直接返回' : '位置上报成功');
 }));
@@ -937,6 +947,7 @@ router.post(['/shipping-tasks/exception', '/sq/shipping-tasks/exception'], wrap(
 //                                交接照片 photos 结构化写 status_log.photos；当前时间须晚于到达时间
 async function runStatusAction(req, action) {
   const b = req.body || {};
+  let newArrivalTrackId = null;
 
   const result = await withTransaction(async (conn) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
@@ -1213,7 +1224,7 @@ async function runStatusAction(req, action) {
           'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
           [finalFreight, operatorName, vehicle.id]
         );
-        await conn.query(
+        const [insertedTrack] = await conn.query(
           `INSERT INTO transport_track
             (task_id, task_no, transport_no, longitude, latitude, location_desc, speed, report_time, create_name, update_name)
            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
@@ -1222,6 +1233,7 @@ async function runStatusAction(req, action) {
             actuals.actualEndAddress, storedArrive, operatorName, operatorName,
           ]
         );
+        newArrivalTrackId = insertedTrack.insertId;
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: 'ARRIVED',
           source: logSource, operator: operatorName,
@@ -1298,6 +1310,13 @@ async function runStatusAction(req, action) {
     }
   });
 
+  if (newArrivalTrackId) {
+    try {
+      await planTrackRoute(newArrivalTrackId);
+    } catch (error) {
+      console.error(`[轨迹路线] 到达上报点 ${newArrivalTrackId} 规划失败：${error.message}`);
+    }
+  }
   return result;
 }
 

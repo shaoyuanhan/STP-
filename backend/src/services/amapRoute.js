@@ -14,20 +14,24 @@ const BASE = 'https://restapi.amap.com';
 const CACHE_TTL = 10 * 60 * 1000;
 const cache = new Map();
 
-async function amapGet(path, params) {
+async function amapGet(path, params, detailed = false) {
   const key = KEY();
-  if (!key) return null;
+  if (!key) return detailed ? { data: null, error: '未配置高德 Web 服务 Key' } : null;
   const url = new URL(`${BASE}${path}`);
   for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
   url.searchParams.set('key', key);
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) return null;
+    if (!response.ok) return detailed ? { data: null, error: `高德接口返回 HTTP ${response.status}` } : null;
     const data = await response.json();
-    return data?.status === '1' ? data : null;
+    if (data?.status !== '1') {
+      const error = `高德接口 ${data?.infocode || '未知错误'}：${data?.info || '请求失败'}`;
+      return detailed ? { data: null, error } : null;
+    }
+    return detailed ? { data, error: null } : data;
   } catch (error) {
     console.error('[高德] 请求失败：', error.message);
-    return null;
+    return detailed ? { data: null, error: error.message } : null;
   }
 }
 
@@ -72,6 +76,28 @@ async function drivingDistanceKm(origin, destination) {
   if (cache.size > 500) cache.clear();
   cache.set(cacheKey, { km, expireAt: Date.now() + CACHE_TTL });
   return km;
+}
+
+async function fetchDrivingPath(origin, destination) {
+  const { data, error } = await amapGet('/v3/direction/driving', {
+    origin: origin.join(','),
+    destination: destination.join(','),
+    extensions: 'base',
+    strategy: '0',
+  }, true);
+  if (!data) throw new Error(error);
+  const path = data?.route?.paths?.[0];
+  const points = (path?.steps || []).flatMap((step) => String(step.polyline || '')
+    .split(';')
+    .filter(Boolean)
+    .map((pair) => pair.split(',').map(Number))
+    .filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat)));
+  const distance = Number(path?.distance);
+  const duration = Number(path?.duration);
+  if (points.length < 2 || !Number.isFinite(distance) || !Number.isFinite(duration)) {
+    throw new Error('高德返回的路线缺少折线、里程或耗时');
+  }
+  return { path: points, distance, duration };
 }
 
 /** 起点：最近一次上报点位；尚无上报点位时用出库点（出库即视为首个上报点） */
@@ -252,6 +278,7 @@ module.exports = {
   geocodeAddress,
   suggestAddresses,
   drivingDistanceKm,
+  fetchDrivingPath,
   fullAddress,
   calculateActualMileage,
   reverseGeocode,

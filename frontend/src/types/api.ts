@@ -596,6 +596,11 @@ export interface TransportTrack {
   location_desc?: string | null
   speed?: number | string | null
   report_time?: string
+  route_path?: [number, number][] | string | null
+  route_distance?: number | null
+  route_duration?: number | null
+  route_status?: 'SUCCESS' | 'FAILED' | 'SKIPPED' | 'REJECTED' | null
+  route_error?: string | null
 }
 
 /** 任务详情响应（契约 5.4 GET /api/shipping-tasks/:id） */

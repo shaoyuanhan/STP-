@@ -11,11 +11,42 @@ import { listCarriers } from '@/services/carriers'
 import { getTrackingCounts, getTrackingTask, listTrackingTasks } from '@/services/tracking'
 import type { TrackingTask, TrackingTaskDetail, TransportTrack } from '@/types/api'
 import { matchCityGeo } from '@/lib/china-map'
-import { datetime, formatPhone } from '@/utils/format'
+import { fetchDrivingPath } from '@/lib/amapRoute'
+import { dateShort, datetime, formatPhone, parseDate } from '@/utils/format'
 import ChinaMap from '@/components/ChinaMap.vue'
+import TrackMap, { type TrackStats } from '@/components/TrackMap.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 type Scope = 'transit' | 'history'
+
+interface TrackPoint {
+  lng: number
+  lat: number
+  speed: number | null
+  time: string
+  tip: string
+}
+
+interface TrackSegment {
+  path: Array<[number, number]>
+  speed: number | null
+  gap: boolean
+  /** 相邻两点的时间间隔（小时），用于均速与停留统计 */
+  hours: number
+  gapHours?: number
+}
+
+interface StopPoint {
+  lng: number
+  lat: number
+  hours: number
+  tip: string
+}
+
+/** 相邻上报间隔超过该值视为定位缺失段（设备离线/无上报） */
+const GAP_HOURS = 3
+/** 路段短于该距离不做路线规划，直接用直线，减少请求 */
+const SNAP_MIN_KM = 0.8
 
 const PAGE_SIZES = [10, 20, 50, 100]
 const DEFAULT_SIZE = 20
@@ -113,6 +144,17 @@ function shortPlace(text?: string | null): string {
 
 const origin = computed(() => placeOf(selected.value?.ship_location))
 const dest = computed(() => placeOf(selected.value?.delivery_address))
+/** 交付地坐标：优先 CRM 下发经纬度，缺失时用城市坐标 */
+const destCoord = computed<[number, number] | null>(() => {
+  const task = detail.value?.task as
+    | { end_longitude?: number | string | null; end_latitude?: number | string | null }
+    | undefined
+  const lng = task?.end_longitude == null || task.end_longitude === '' ? Number.NaN : Number(task.end_longitude)
+  const lat = task?.end_latitude == null || task.end_latitude === '' ? Number.NaN : Number(task.end_latitude)
+  if (Number.isFinite(lng) && Number.isFinite(lat)) return [lng, lat]
+  if (dest.value) return [Number(dest.value.lng), Number(dest.value.lat)]
+  return null
+})
 const arrived = computed(() => {
   const status = selected.value?.status
   return isHistory.value || status === 'ARRIVED' || status === 'FINISHED'
@@ -134,15 +176,161 @@ const reportedTracks = computed(() => {
   return tracks.filter((track) => track.id !== endpointId)
 })
 
-const stops = computed(() =>
+/** 已上报轨迹点（时间升序，带车速），用于按车速着色与普通上报点展示 */
+const trackPoints = computed<TrackPoint[]>(() =>
   reportedTracks.value
-    .map((track: TransportTrack) => ({
-      lng: track.longitude == null ? Number.NaN : Number(track.longitude),
-      lat: track.latitude == null ? Number.NaN : Number(track.latitude),
-      tip: track.location_desc || track.report_time || '',
-    }))
+    .map((track: TransportTrack) => {
+      const speed = track.speed === null || track.speed === undefined || track.speed === ''
+        ? null
+        : Number(track.speed)
+      return {
+        lng: track.longitude == null ? Number.NaN : Number(track.longitude),
+        lat: track.latitude == null ? Number.NaN : Number(track.latitude),
+        speed: speed !== null && Number.isFinite(speed) ? speed : null,
+        time: String(track.report_time ?? ''),
+        tip: track.location_desc || track.report_time || '',
+      }
+    })
     .filter((point) => Number.isFinite(point.lng) && Number.isFinite(point.lat)),
 )
+
+function hoursBetween(from: string, to: string): number {
+  const start = parseDate(from)?.getTime()
+  const end = parseDate(to)?.getTime()
+  if (start == null || end == null) return 0
+  return Math.max(0, (end - start) / 3_600_000)
+}
+
+function haversineKm(from: [number, number], to: [number, number]): number {
+  const rad = Math.PI / 180
+  const dLat = (to[1] - from[1]) * rad
+  const dLng = (to[0] - from[0]) * rad
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(from[1] * rad) * Math.cos(to[1] * rad) * Math.sin(dLng / 2) ** 2
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(a)))
+}
+
+function pathKm(path: Array<[number, number]>): number {
+  let total = 0
+  for (let i = 0; i < path.length - 1; i++) total += haversineKm(path[i], path[i + 1])
+  return total
+}
+
+function segmentSpeed(from: TrackPoint, to: TrackPoint): number | null {
+  const values = [from.speed, to.speed].filter(
+    (value): value is number => value !== null && Number.isFinite(value),
+  )
+  if (!values.length) return null
+  return values.reduce((sum, value) => sum + value, 0) / values.length
+}
+
+/** 停留点：连续上报间隔 ≥ 1 小时且位移 ≤ 5 km（不含定位缺失段） */
+function inferStops(points: TrackPoint[]): StopPoint[] {
+  const result: StopPoint[] = []
+  let index = 0
+  while (index < points.length - 1) {
+    let hours = 0
+    let end = index
+    let cursor = index
+    while (cursor < points.length - 1) {
+      const gap = hoursBetween(points[cursor].time, points[cursor + 1].time)
+      const distance = haversineKm(
+        [points[cursor].lng, points[cursor].lat],
+        [points[cursor + 1].lng, points[cursor + 1].lat],
+      )
+      if (gap >= 1 && gap < GAP_HOURS && distance <= 5) {
+        hours += gap
+        end = cursor + 1
+        cursor += 1
+      } else {
+        break
+      }
+    }
+    if (hours >= 1) {
+      const point = points[end]
+      result.push({
+        lng: point.lng,
+        lat: point.lat,
+        hours: Math.round(hours * 10) / 10,
+        tip: `${point.tip || '停留点'} · 停留约 ${Math.round(hours)} 小时`,
+      })
+      index = end
+    } else {
+      index += 1
+    }
+  }
+  return result
+}
+
+const stopPoints = computed(() => inferStops(trackPoints.value))
+
+const trackSegments = ref<TrackSegment[]>([])
+const remainRoute = ref<{ path: Array<[number, number]>; km: number; eta: string } | null>(null)
+const routePlanning = ref(false)
+let routeToken = 0
+
+/** 逐段请求驾车路线：贴路、剩余路线与预计到达；切换运单时丢弃过期结果 */
+async function planRoutes() {
+  const token = ++routeToken
+  const points = trackPoints.value
+  const segments: TrackSegment[] = []
+  for (let index = 0; index < points.length - 1; index++) {
+    const from = points[index]
+    const to = points[index + 1]
+    const gapHours = hoursBetween(from.time, to.time)
+    const gap = gapHours >= GAP_HOURS
+    segments.push({
+      path: [
+        [from.lng, from.lat],
+        [to.lng, to.lat],
+      ],
+      speed: segmentSpeed(from, to),
+      gap,
+      hours: gapHours,
+      gapHours: gap ? gapHours : undefined,
+    })
+  }
+  trackSegments.value = segments
+  remainRoute.value = null
+
+  const snapTargets = segments.filter(
+    (segment) => !segment.gap && haversineKm(segment.path[0], segment.path[1]) >= SNAP_MIN_KM,
+  )
+  routePlanning.value = snapTargets.length > 0
+  if (snapTargets.length) {
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < snapTargets.length) {
+        const segment = snapTargets[cursor]
+        cursor += 1
+        const result = await fetchDrivingPath(segment.path[0], segment.path[segment.path.length - 1])
+        if (token !== routeToken) return
+        if (result) segment.path = result.path
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, snapTargets.length) }, worker))
+    if (token !== routeToken) return
+    trackSegments.value = segments.map((segment) => ({ ...segment }))
+  }
+  routePlanning.value = false
+
+  if (!arrived.value) {
+    const lastPoint = points[points.length - 1]
+    const destination = destCoord.value
+    if (lastPoint && destination) {
+      const result = await fetchDrivingPath([lastPoint.lng, lastPoint.lat], destination)
+      if (token !== routeToken) return
+      if (result) {
+        remainRoute.value = {
+          path: result.path,
+          km: result.km,
+          eta: dateShort(new Date(Date.now() + result.minutes * 60_000)),
+        }
+      }
+    }
+  }
+}
 
 const arrival = computed(() => {
   if (!arrived.value) return null
@@ -165,16 +353,43 @@ const arrival = computed(() => {
   }
   return dest.value ? { ...dest.value, label: '到达', tip: selected.value?.delivery_address || '交付地点' } : null
 })
-const hasRoute = computed(() => Boolean(origin.value || dest.value || stops.value.length))
+const hasRoute = computed(() => Boolean(origin.value || dest.value || trackPoints.value.length))
+const trackStats = ref<TrackStats | null>(null)
+function coordOf(value: number | string | null | undefined): number | null {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+const trackOrigin = computed(() => {
+  const task = detail.value?.task as { start_longitude?: number | string | null; start_latitude?: number | string | null } | undefined
+  const lng = coordOf(task?.start_longitude)
+  const lat = coordOf(task?.start_latitude)
+  const name = selected.value?.ship_location || origin.value?.tip || '起点'
+  if (lng != null && lat != null) return { name, lng, lat }
+  if (!origin.value) return null
+  return { name, lng: Number(origin.value.lng), lat: Number(origin.value.lat) }
+})
+const trackDest = computed(() => {
+  const name = (arrived.value ? arrivalPlace.value : selected.value?.delivery_address) || dest.value?.tip || '终点'
+  if (arrived.value && arrival.value) {
+    return { name, lng: Number(arrival.value.lng), lat: Number(arrival.value.lat) }
+  }
+  if (!destCoord.value) return null
+  return { name, lng: destCoord.value[0], lat: destCoord.value[1] }
+})
 const fitAvoid = [48, 72, 48, 80]
-const legend = computed(() =>
-  arrived.value
-    ? [{ color: '#1890ff', text: '已行驶轨迹', kind: 'line' as const }]
-    : [
-        { color: '#1890ff', text: '已行驶轨迹', kind: 'line' as const },
-        { color: '#999999', text: '待行驶路段', kind: 'line' as const, dashed: true },
-      ],
-)
+const legend = computed<Array<{ color: string; text: string; kind?: 'line' | 'dot'; dashed?: boolean }>>(() => {
+  const items: Array<{ color: string; text: string; kind?: 'line' | 'dot'; dashed?: boolean }> = [
+    { color: '#16a34a', text: '≥ 50 km/h', kind: 'line' },
+    { color: '#eab308', text: '30–50 km/h', kind: 'line' },
+    { color: '#ef4444', text: '< 30 km/h', kind: 'line' },
+    { color: '#1890ff', text: '速度未知', kind: 'line' },
+    { color: '#f59e0b', text: '停留点', kind: 'dot' },
+    { color: '#94a3b8', text: '定位缺失', kind: 'line', dashed: true },
+  ]
+  if (!arrived.value) items.push({ color: '#64748b', text: '剩余路线', kind: 'line', dashed: true })
+  return items
+})
 const arrivalTask = computed(() => detail.value?.task)
 const latestReport = computed(() => {
   const tracks = detail.value?.tracks ?? []
@@ -195,6 +410,75 @@ const arrivalPlace = computed(() => {
 })
 /** 浮层车辆 VIN（一车一单），客户名称在列表卡片展示 */
 const vinText = computed(() => arrivalTask.value?.vins || selected.value?.vins || '—')
+
+const stopCount = computed(() => trackStats.value?.stopCount ?? stopPoints.value.length)
+const stopHours = computed(() =>
+  trackStats.value ? Math.round(trackStats.value.stopHours) : Math.round(stopPoints.value.reduce((sum, point) => sum + point.hours, 0)),
+)
+
+const trackedKm = computed(() =>
+  trackSegments.value.reduce((sum, segment) => (segment.gap ? sum : sum + pathKm(segment.path)), 0),
+)
+const traveledHours = computed(() =>
+  trackSegments.value.reduce((sum, segment) => (segment.gap ? sum : sum + segment.hours), 0),
+)
+const avgSpeed = computed(() => {
+  if (trackStats.value) return trackStats.value.avgMovingKmh == null ? null : Math.round(trackStats.value.avgMovingKmh)
+  if (!traveledHours.value) return null
+  return Math.round((trackedKm.value / traveledHours.value) * 10) / 10
+})
+
+const plannedTotalKm = computed(() => {
+  const mileage = Number(selected.value?.mileage)
+  return Number.isFinite(mileage) && mileage > 0 ? mileage : null
+})
+const remainKm = computed(() => {
+  if (trackStats.value) return trackStats.value.remainingKm
+  if (arrived.value) return 0
+  return remainRoute.value?.km ?? null
+})
+const traveledKm = computed(() => {
+  if (trackStats.value) return trackStats.value.travelledKm
+  const total = plannedTotalKm.value
+  const remain = remainKm.value
+  if (total !== null && remain !== null) return Math.max(total - remain, 0)
+  return trackedKm.value
+})
+const totalKm = computed(() => {
+  if (plannedTotalKm.value !== null) return plannedTotalKm.value
+  const remain = remainKm.value
+  return remain !== null ? traveledKm.value + remain : trackedKm.value
+})
+const progressPct = computed(() => {
+  const total = totalKm.value
+  if (!total) return 0
+  return Math.min(100, Math.max(0, (traveledKm.value / total) * 100))
+})
+
+function kmText(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  const num = Number(value)
+  return `${num >= 10 ? Math.round(num) : num.toFixed(1)} km`
+}
+
+function agoText(value: unknown): string {
+  const time = parseDate(value)?.getTime()
+  if (time == null) return '—'
+  const minutes = Math.max(0, Math.round((Date.now() - time) / 60_000))
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  return `${Math.round(hours / 24)} 天前`
+}
+
+const etaText = computed(() => {
+  if (arrived.value) return dateShort(arrivalTask.value?.arrive_time ?? selected.value?.arrive_time)
+  if (trackStats.value) return trackStats.value.eta ? dateShort(new Date(trackStats.value.eta)) : '—'
+  if (routePlanning.value) return '规划中…'
+  return remainRoute.value?.eta ?? '—'
+})
+const lastReportAgo = computed(() => agoText(latestReport.value?.report_time))
 
 let listToken = 0
 let detailToken = 0
@@ -382,6 +666,11 @@ watch(page, () => {
   syncQuery()
 })
 
+/** 历史路段由后端随上报保存；TrackMap 仅按需规划剩余路线 */
+watch(selectedId, () => {
+  trackStats.value = null
+})
+
 onMounted(() => {
   void loadCarrierOptions()
   void loadList()
@@ -462,24 +751,30 @@ onMounted(() => {
     </n-card>
 
     <section class="stage">
+      <TrackMap
+        v-if="selected"
+        class="stage__map"
+        :tracks="detail?.tracks ?? []"
+        :origin="trackOrigin"
+        :dest="trackDest"
+        :departed-at="detail?.task?.ship_time ?? selected.ship_time ?? null"
+        :arrived="arrived"
+        :plate="latestReport?.transport_no || ''"
+        :fit-padding="[64, 220, 72, 660]"
+        height="100%"
+        @stats="trackStats = $event"
+      />
       <ChinaMap
+        v-else
         class="stage__map"
         :mode="scope"
-        :fit="hasRoute"
-        :detail-id="selectedId"
-        :fit-avoid="fitAvoid"
-        :origin="origin"
-        :dest="dest"
-        :stops="stops"
-        :arrival="arrival"
-        :arrived="arrived"
-        :legend="legend"
+        :fit="false"
         height="100%"
       />
 
       <aside v-if="selected" class="info">
         <div class="info__bar">
-          <div class="info__caption"><i />{{ arrived ? '司机到达' : '在途详情' }}</div>
+          <div class="info__caption"><i />{{ trackStats?.signalLost ? '信号异常' : arrived ? '司机到达' : '在途详情' }}</div>
           <div class="info__actions">
             <button type="button" class="info__icon" title="关闭" aria-label="关闭" @click="clearSelection">×</button>
           </div>
@@ -489,6 +784,24 @@ onMounted(() => {
           <StatusTag type="task" :value="selected.status" />
         </div>
         <p class="info__vins" :title="vinText"><span>VIN：</span>{{ vinText }}</p>
+
+        <div class="info__stats">
+          <div class="info__progress" role="progressbar" :aria-valuenow="Math.round(progressPct)" aria-valuemin="0" aria-valuemax="100">
+            <span :style="{ width: `${progressPct}%` }"></span>
+          </div>
+          <div class="info__kv">
+            <div><span>已行驶</span><b>{{ kmText(traveledKm) }}</b></div>
+            <div><span>剩余</span><b>{{ arrived ? '0 km' : kmText(remainKm) }}</b></div>
+            <div><span>{{ arrived ? '到达时间' : '预计到达' }}</span><b>{{ etaText }}</b></div>
+          </div>
+          <div class="info__kv info__kv--sub">
+            <div><span>行驶均速</span><b>{{ avgSpeed === null ? '—' : `${avgSpeed} km/h` }}</b></div>
+            <div><span>停留</span><b>{{ stopCount }} 次 · {{ stopHours }} h</b></div>
+            <div><span>最后上报</span><b>{{ lastReportAgo }}</b></div>
+          </div>
+          <p v-if="routePlanning" class="info__planning">正在按道路规划轨迹…</p>
+        </div>
+
         <dl class="info__grid">
           <div>
             <dt>司机</dt>
@@ -624,6 +937,8 @@ onMounted(() => {
 .stage__map {
   position: absolute;
   inset: 0;
+  /* Leaflet 内部图层 z-index 到几百，压进地图自己的层，才不会盖住左侧列表和信息卡 */
+  z-index: 1;
 }
 
 .stage :deep(.mp-legend) {
@@ -925,6 +1240,8 @@ onMounted(() => {
   left: 324px;
   top: 12px;
   width: 320px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   padding: 0 16px 12px;
   background: #ffffff;
   border: 1px solid #eeeeee;
@@ -1022,6 +1339,78 @@ onMounted(() => {
 .info__vins span {
   color: #646a73;
   font-weight: 600;
+}
+
+.info__stats {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #eef0f3;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+
+.info__progress {
+  height: 6px;
+  margin-bottom: 10px;
+  border-radius: 999px;
+  background: #e8ecf1;
+  overflow: hidden;
+}
+
+.info__progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #60a5fa, #1890ff);
+  transition: width 0.3s ease;
+}
+
+.info__kv {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.info__kv div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.info__kv span {
+  color: #8a8f99;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.info__kv b {
+  color: #2d3033;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.info__kv--sub {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #e8ecf1;
+}
+
+.info__kv--sub b {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.info__planning {
+  margin: 8px 0 0;
+  color: #1890ff;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .info__grid {
