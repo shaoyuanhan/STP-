@@ -50,6 +50,7 @@ const SNAP_MIN_KM = 0.8
 
 const PAGE_SIZES = [10, 20, 50, 100]
 const DEFAULT_SIZE = 20
+const TRACK_FIT_PADDING: [number, number, number, number] = [64, 220, 72, 660]
 
 const route = useRoute()
 const router = useRouter()
@@ -355,6 +356,10 @@ const arrival = computed(() => {
 })
 const hasRoute = computed(() => Boolean(origin.value || dest.value || trackPoints.value.length))
 const trackStats = ref<TrackStats | null>(null)
+function onTrackStats(stats: TrackStats) {
+  if (JSON.stringify(trackStats.value) === JSON.stringify(stats)) return
+  trackStats.value = stats
+}
 function coordOf(value: number | string | null | undefined): number | null {
   if (value == null || value === '') return null
   const n = Number(value)
@@ -760,9 +765,9 @@ onMounted(() => {
         :departed-at="detail?.task?.ship_time ?? selected.ship_time ?? null"
         :arrived="arrived"
         :plate="latestReport?.transport_no || ''"
-        :fit-padding="[64, 220, 72, 660]"
+        :fit-padding="TRACK_FIT_PADDING"
         height="100%"
-        @stats="trackStats = $event"
+        @stats="onTrackStats"
       />
       <ChinaMap
         v-else

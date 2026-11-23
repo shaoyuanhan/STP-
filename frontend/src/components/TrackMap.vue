@@ -86,6 +86,7 @@ let layer: L.LayerGroup | null = null
 let activeLayer: L.Layer | null = null
 let resizeObserver: ResizeObserver | null = null
 let routeRun = 0
+let lastStats = ''
 
 const BRAND = '#2563eb'
 const MUTED = '#64748b'
@@ -166,6 +167,13 @@ const model = computed(() => {
   }
   return { segments, gaps, stops, departure, remaining, stats }
 })
+
+function emitStats() {
+  const serialized = JSON.stringify(model.value.stats)
+  if (serialized === lastStats) return
+  lastStats = serialized
+  emit('stats', model.value.stats)
+}
 
 function divIcon(html: string, size: [number, number] = [0, 0], anchor?: [number, number]) {
   return L.divIcon({ className: 'tm-icon', html, iconSize: size, iconAnchor: anchor })
@@ -516,7 +524,8 @@ onMounted(() => {
   m.setView([34, 110], 4)
   fit()
   draw()
-  loadRoutes()
+  emitStats()
+  void loadRoutes().then(emitStats)
   resizeObserver = new ResizeObserver(() => m.invalidateSize())
   resizeObserver.observe(canvas.value)
 })
@@ -530,14 +539,15 @@ onUnmounted(() => {
 
 watch(
   () => [props.tracks, props.origin, props.dest, props.arrived],
-  () => {
+  async () => {
+    lastStats = ''
     fit()
-    loadRoutes()
+    await loadRoutes()
+    emitStats()
   },
   { deep: true },
 )
 watch(model, draw)
-watch(model, (m) => emit('stats', m.stats), { immediate: true })
 watch(() => props.activeIndex, drawActive)
 
 defineExpose({ fit, locate })
