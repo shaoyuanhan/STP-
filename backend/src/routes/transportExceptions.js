@@ -2,11 +2,12 @@ const { Router } = require('express');
 const { query, withTransaction } = require('../db');
 const {
   wrap, ok, errParam, errBiz, errState, errNotFound,
-  pageOf, pageData, queryOf, cutStr, PRE_ARRIVAL_TASK_STATUSES,
+  pageOf, pageData, queryOf, cutStr,
 } = require('../helpers');
 const { requireAuth } = require('../services/security');
 const { loadAccess, applyTaskScope } = require('../services/access');
 const { createExceptionReviewOutbound } = require('../services/exceptionReviewOutbound');
+const { delayMinutes } = require('../services/taskEstimate');
 
 const router = Router();
 router.use(requireAuth(['ADMIN']));
@@ -63,6 +64,14 @@ function calculateApprovedArriveTime(predictedArriveTime, delayDays) {
   date.setTime(date.getTime() + Number(delayDays || 0) * 24 * 60 * 60 * 1000);
   const pad = (value) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function calculateApprovedTaskTiming(task, delayDays) {
+  const approvedArriveTime = calculateApprovedArriveTime(task.predicted_arrive_time, delayDays);
+  return {
+    approvedArriveTime,
+    delayMinutes: delayMinutes(task.arrive_time, approvedArriveTime),
+  };
 }
 
 function reportDate(value, label, endOfDay = false) {
@@ -197,14 +206,11 @@ router.post('/:id/review', wrap(async (req, res) => {
       return { row: rows[0], idempotent: true };
     }
     if (Number(exception.version) !== Number(b.version)) throw errState('异常记录已变化，请刷新后重试');
-    if (!PRE_ARRIVAL_TASK_STATUSES.includes(task.status)) {
-      throw errState('任务已到达或已结束，异常审批已关闭');
-    }
     const reviewerId = Number(req.auth.sub) || null;
     const reviewerName = cutStr(req.auth.name || '系统管理员', 64);
 
     if (result === 'APPROVED') {
-      const approvedArriveTime = calculateApprovedArriveTime(task.predicted_arrive_time, exception.delay_days);
+      const { approvedArriveTime, delayMinutes: approvedDelayMinutes } = calculateApprovedTaskTiming(task, exception.delay_days);
       await conn.query(
         `UPDATE transport_exception
          SET status = 'APPROVED', before_predicted_arrive_time = ?, approved_arrive_time = ?,
@@ -214,9 +220,9 @@ router.post('/:id/review', wrap(async (req, res) => {
       );
       await conn.query(
         `UPDATE shipping_task
-         SET predicted_arrive_time = ?, version = version + 1, update_id = ?, update_name = ?
+         SET predicted_arrive_time = ?, delay_minutes = ?, version = version + 1, update_id = ?, update_name = ?
          WHERE id = ?`,
-        [approvedArriveTime, reviewerId, reviewerName, task.id],
+        [approvedArriveTime, approvedDelayMinutes, reviewerId, reviewerName, task.id],
       );
     } else {
       await conn.query(
@@ -241,3 +247,4 @@ router.post('/:id/review', wrap(async (req, res) => {
 }));
 
 module.exports = router;
+module.exports.calculateApprovedTaskTiming = calculateApprovedTaskTiming;

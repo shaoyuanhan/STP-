@@ -61,7 +61,7 @@ const originalArea = computed(() => (
 const originalAreaText = computed(() => normalizeArea(originalArea.value).split('|').join(' / '))
 const originalAddress = computed(() => (
   isPickup.value
-    ? detailTask.value?.pickup_address || detailTask.value?.ship_location || detailTask.value?.storage_location || ''
+    ? detailTask.value?.pickup_address || detailTask.value?.ship_location || ''
     : detailTask.value?.delivery_address || ''
 ))
 const originalContact = computed(() => (

@@ -11,7 +11,6 @@ import { listCarriers } from '@/services/carriers'
 import { ApiError } from '@/services/http'
 import { can } from '@/services/portal'
 import { datetime } from '@/utils/format'
-import { isPreArrivalTaskStatus } from '@/types/api'
 import type {
   TransportException,
   TransportExceptionQuery,
@@ -113,9 +112,7 @@ function openTask(row: TransportException) {
 }
 
 function canReview(row: TransportException) {
-  return row.status === 'PENDING'
-    && isPreArrivalTaskStatus(row.task_status)
-    && can('exceptions:review')
+  return row.status === 'PENDING' && can('exceptions:review')
 }
 
 function openReview(row: TransportException) {
@@ -300,7 +297,7 @@ async function submitReview() {
 
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
-        <span class="table-toolbar__hint">仅实际到达前可审批；通过仅更新预测到达时间，不改变运输状态；多次异常以每次核准时间为准，不自动累加延期。</span>
+        <span class="table-toolbar__hint">通过后按审批时最新预测到达时间加本次申报延期天数计算；已到达任务同步重算延期时间，实际到达时间与运输状态不变。</span>
       </div>
       <PageTable
         ref="tableRef"
@@ -368,7 +365,7 @@ async function submitReview() {
           <n-form-item v-if="reviewForm.result === 'APPROVED'" label="延期后预计到达时间" required>
             <div class="exception-form-field">
               <n-input :value="reviewForm.approvedArriveTime || '—'" readonly />
-              <div class="exception-form-hint">按审批前预计到达时间加本次申报延期天数自动试算，审批通过后写回任务预测到达时间；不合理时请驳回，由上报方修正后重新发起。</div>
+              <div class="exception-form-hint">按审批前预计到达时间加本次申报延期天数自动试算；通过后更新预测到达，已到达任务同步重算延期时间，实际到达时间不变。</div>
             </div>
           </n-form-item>
           <n-form-item :label="reviewForm.result === 'REJECTED' ? '审批意见（必填）' : '审批意见（选填）'">

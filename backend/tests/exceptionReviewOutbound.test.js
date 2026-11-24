@@ -8,6 +8,7 @@ const {
   createExceptionReviewOutbound,
 } = require('../src/services/exceptionReviewOutbound');
 const { PRE_ARRIVAL_TASK_STATUSES } = require('../src/helpers');
+const { calculateApprovedTaskTiming } = require('../src/routes/transportExceptions');
 
 const exception = {
   report_no: 'YC202611130001',
@@ -20,13 +21,35 @@ const exception = {
 };
 const task = { task_no: 'FY202611130001', carrier_id: 8, status: 'IN_TRANSIT' };
 
-test('异常审批仅开放到实际到达前', () => {
+test('异常上报仅开放到实际到达前', () => {
   assert.deepEqual(PRE_ARRIVAL_TASK_STATUSES, [
     'WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED', 'PICKED', 'OUTBOUND', 'IN_TRANSIT',
   ]);
   assert.equal(PRE_ARRIVAL_TASK_STATUSES.includes('ARRIVED'), false);
   assert.equal(PRE_ARRIVAL_TASK_STATUSES.includes('FINISHED'), false);
   assert.equal(PRE_ARRIVAL_TASK_STATUSES.includes('CANCELLED'), false);
+});
+
+test('已到达任务审批通过后按核准预测时间重算延期分钟', () => {
+  assert.deepEqual(calculateApprovedTaskTiming({
+    status: 'ARRIVED',
+    predicted_arrive_time: '2026-11-15 18:00:00',
+    arrive_time: '2026-11-16 12:30:00',
+  }, 0.5), {
+    approvedArriveTime: '2026-11-16 06:00:00',
+    delayMinutes: 390,
+  });
+});
+
+test('核准预测时间不早于实际到达时清空延期分钟', () => {
+  assert.deepEqual(calculateApprovedTaskTiming({
+    status: 'FINISHED',
+    predicted_arrive_time: '2026-11-15 18:00:00',
+    arrive_time: '2026-11-16 12:30:00',
+  }, 1), {
+    approvedArriveTime: '2026-11-16 18:00:00',
+    delayMinutes: null,
+  });
 });
 
 test('审批回传报文保留审批前后预测时间与审批信息', () => {

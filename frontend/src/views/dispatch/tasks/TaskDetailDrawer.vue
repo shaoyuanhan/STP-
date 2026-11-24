@@ -192,7 +192,6 @@ function formatDelay(value: unknown): string | null {
           <!-- 发运信息 -->
           <DetailSection title="发运信息">
             <n-descriptions-item label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="存放地点">{{ task.storage_location || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
             <n-descriptions-item label="提车地区">{{ task.pickup_area || '-' }}</n-descriptions-item>
             <n-descriptions-item label="提车联系人">{{ task.pickup_contact || '-' }}</n-descriptions-item>

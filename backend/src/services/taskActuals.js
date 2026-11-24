@@ -15,6 +15,10 @@ function isValidLatitude(value) {
   return validCoordinate(value, -90, 90);
 }
 
+function payableFreight(actualFreight, exceptionFee) {
+  return (Number(actualFreight || 0) + Number(exceptionFee || 0)).toFixed(2);
+}
+
 function validateArrivalActuals(input, requireLocation = false) {
   const { longitude, latitude, exceptionFee, exceptionDesc } = input || {};
   const hasLongitude = longitude !== undefined && longitude !== null && longitude !== '';
@@ -76,6 +80,7 @@ async function buildArrivalActuals(task, input, requireLocation = false) {
 module.exports = {
   isValidLongitude,
   isValidLatitude,
+  payableFreight,
   validateArrivalActuals,
   buildArrivalActuals,
 };
