@@ -30,10 +30,8 @@ interface TrackPoint {
 interface TrackSegment {
   path: Array<[number, number]>
   speed: number | null
-  gap: boolean
   /** 相邻两点的时间间隔（小时），用于均速与停留统计 */
   hours: number
-  gapHours?: number
 }
 
 interface StopPoint {
@@ -43,8 +41,6 @@ interface StopPoint {
   tip: string
 }
 
-/** 相邻上报间隔超过该值视为定位缺失段（设备离线/无上报） */
-const GAP_HOURS = 3
 /** 路段短于该距离不做路线规划，直接用直线，减少请求 */
 const SNAP_MIN_KM = 0.8
 
@@ -226,7 +222,7 @@ function segmentSpeed(from: TrackPoint, to: TrackPoint): number | null {
   return values.reduce((sum, value) => sum + value, 0) / values.length
 }
 
-/** 停留点：连续上报间隔 ≥ 1 小时且位移 ≤ 5 km（不含定位缺失段） */
+/** 停留点：连续上报间隔 ≥ 1 小时且位移 ≤ 5 km */
 function inferStops(points: TrackPoint[]): StopPoint[] {
   const result: StopPoint[] = []
   let index = 0
@@ -240,7 +236,7 @@ function inferStops(points: TrackPoint[]): StopPoint[] {
         [points[cursor].lng, points[cursor].lat],
         [points[cursor + 1].lng, points[cursor + 1].lat],
       )
-      if (gap >= 1 && gap < GAP_HOURS && distance <= 5) {
+      if (gap >= 1 && distance <= 5) {
         hours += gap
         end = cursor + 1
         cursor += 1
@@ -279,24 +275,21 @@ async function planRoutes() {
   for (let index = 0; index < points.length - 1; index++) {
     const from = points[index]
     const to = points[index + 1]
-    const gapHours = hoursBetween(from.time, to.time)
-    const gap = gapHours >= GAP_HOURS
+    const hours = hoursBetween(from.time, to.time)
     segments.push({
       path: [
         [from.lng, from.lat],
         [to.lng, to.lat],
       ],
       speed: segmentSpeed(from, to),
-      gap,
-      hours: gapHours,
-      gapHours: gap ? gapHours : undefined,
+      hours,
     })
   }
   trackSegments.value = segments
   remainRoute.value = null
 
   const snapTargets = segments.filter(
-    (segment) => !segment.gap && haversineKm(segment.path[0], segment.path[1]) >= SNAP_MIN_KM,
+    (segment) => haversineKm(segment.path[0], segment.path[1]) >= SNAP_MIN_KM,
   )
   routePlanning.value = snapTargets.length > 0
   if (snapTargets.length) {
@@ -390,7 +383,6 @@ const legend = computed<Array<{ color: string; text: string; kind?: 'line' | 'do
     { color: '#ef4444', text: '< 30 km/h', kind: 'line' },
     { color: '#1890ff', text: '速度未知', kind: 'line' },
     { color: '#f59e0b', text: '停留点', kind: 'dot' },
-    { color: '#94a3b8', text: '定位缺失', kind: 'line', dashed: true },
   ]
   if (!arrived.value) items.push({ color: '#64748b', text: '剩余路线', kind: 'line', dashed: true })
   return items
@@ -422,10 +414,10 @@ const stopHours = computed(() =>
 )
 
 const trackedKm = computed(() =>
-  trackSegments.value.reduce((sum, segment) => (segment.gap ? sum : sum + pathKm(segment.path)), 0),
+  trackSegments.value.reduce((sum, segment) => sum + pathKm(segment.path), 0),
 )
 const traveledHours = computed(() =>
-  trackSegments.value.reduce((sum, segment) => (segment.gap ? sum : sum + segment.hours), 0),
+  trackSegments.value.reduce((sum, segment) => sum + segment.hours, 0),
 )
 const avgSpeed = computed(() => {
   if (trackStats.value) return trackStats.value.avgMovingKmh == null ? null : Math.round(trackStats.value.avgMovingKmh)

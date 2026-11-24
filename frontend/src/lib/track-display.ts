@@ -30,6 +30,7 @@ export interface Report {
   time: number
   pos: LngLat
   desc: string
+  speed: number | null
   route: RoutedPath | null
 }
 
@@ -70,12 +71,9 @@ export const RULES = {
   minRouteM: 300,
   // 绕湖、进城的导航距离常常是直线的 2 倍多，2 倍会把正常道路退成直线
   detourRatio: 4,
-  gapHours: 1.5,
-  firstReportGapHours: 1,
   truckKmh: 62,
   fastKmh: 50,
   slowKmh: 30,
-  arrowEveryM: 120_000,
   dotMinZoom: 8,
   signalLostHours: 2,
 }
@@ -110,8 +108,10 @@ export function toReports(tracks: TrackPoint[]): Report[] {
     const lng = Number(t.longitude)
     const lat = Number(t.latitude)
     const time = parseTime(t.report_time)
+    const rawSpeed = t.speed === null || t.speed === undefined || t.speed === '' ? null : Number(t.speed)
+    const speed = rawSpeed !== null && Number.isFinite(rawSpeed) ? rawSpeed : null
     if (!Number.isFinite(lng) || !Number.isFinite(lat) || time === null) return
-    out.push({ index, time, pos: [lng, lat], desc: t.location_desc ?? '', route: storedRoute(t) })
+    out.push({ index, time, pos: [lng, lat], desc: t.location_desc ?? '', speed, route: storedRoute(t) })
   })
   return out.sort((a, b) => a.time - b.time)
 }
@@ -162,19 +162,14 @@ export function acceptRoute(a: LngLat, b: LngLat, routed: RoutedPath | null): Ro
   return routed
 }
 
-export function buildSegments(reports: Report[], routes: Map<string, RoutedPath | null>): { segments: Segment[]; gaps: Gap[] } {
+export function buildSegments(reports: Report[], routes: Map<string, RoutedPath | null>): Segment[] {
   const segments: Segment[] = []
-  const gaps: Gap[] = []
   for (let i = 1; i < reports.length; i++) {
     const from = reports[i - 1]
     const to = reports[i]
     const hours = (to.time - from.time) / HOUR
     const routed = to.route ?? routes.get(segmentKey(from.pos, to.pos)) ?? null
     const coords = routed?.coords ?? [from.pos, to.pos]
-    if (hours > RULES.gapHours) {
-      gaps.push({ from, to, coords, hours, estimated: !routed })
-      continue
-    }
     const dist = routed?.distance ?? distance(from.pos, to.pos)
     segments.push({
       from,
@@ -185,7 +180,7 @@ export function buildSegments(reports: Report[], routes: Map<string, RoutedPath 
       estimated: !routed && distance(from.pos, to.pos) >= RULES.minRouteM,
     })
   }
-  return { segments, gaps }
+  return segments
 }
 
 export function findStops(reports: Report[]): Stop[] {
@@ -196,11 +191,19 @@ export function findStops(reports: Report[]): Stop[] {
     while (j + 1 < reports.length && distance(reports[i].pos, reports[j + 1].pos) < RULES.stopRadiusM) j++
     if (j - i + 1 >= RULES.stopMinReports) {
       const run = reports.slice(i, j + 1)
+      let parked: Report | null = null
+      for (let k = run.length - 1; k >= 0; k--) {
+        if (run[k].speed === 0) {
+          parked = run[k]
+          break
+        }
+      }
       stops.push({
         from: reports[i],
         to: reports[j],
         hours: (reports[j].time - reports[i].time) / HOUR,
-        pos: [run.reduce((s, r) => s + r.pos[0], 0) / run.length, run.reduce((s, r) => s + r.pos[1], 0) / run.length],
+        // 平均坐标可能落在道路外，优先锚定最后一个实际零速上报点。
+        pos: parked?.pos ?? [run.reduce((s, r) => s + r.pos[0], 0) / run.length, run.reduce((s, r) => s + r.pos[1], 0) / run.length],
       })
       i = j + 1
     } else {

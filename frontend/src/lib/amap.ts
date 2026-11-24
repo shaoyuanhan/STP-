@@ -77,6 +77,8 @@ export interface AMapOverlay {
   setOptions: (opts: Record<string, unknown>) => void
   setPosition?: (position: [number, number]) => void
   getExtData: () => { id?: number; alert?: boolean }
+  show?: () => void
+  hide?: () => void
 }
 
 export interface AMapDistrict {

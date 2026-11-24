@@ -64,6 +64,36 @@ interface GeoPoint {
   index?: number
 }
 
+/** 优化后轨迹：上报点（带速度） */
+interface TrackPoint {
+  lng: number
+  lat: number
+  speed?: number | null
+  time?: string
+  tip?: string
+}
+
+/** 优化后轨迹：相邻上报点之间的分段 */
+interface SpeedSegment {
+  path: Array<[number, number]>
+  speed?: number | null
+}
+
+/** 停留点（连续上报间隔 ≥ 1 小时且位移很小） */
+interface TrackStop {
+  lng: number
+  lat: number
+  hours?: number
+  tip?: string
+}
+
+/** 剩余路线（最后上报点 → 交付地，按道路规划） */
+interface RemainRoute {
+  path: Array<[number, number]>
+  km?: number | null
+  eta?: string
+}
+
 interface LngLat {
   lng: number
   lat: number
@@ -100,6 +130,12 @@ const props = withDefaults(
     routeAlert?: boolean
     /** 已到达或已完结：从最后上报点到交付坐标画「到达」虚线，不并入司机轨迹 */
     arrived?: boolean
+    /** 优化后轨迹：只突出关键点、按车速着色、剩余路线 */
+    optimized?: boolean
+    tracks?: TrackPoint[]
+    segments?: SpeedSegment[]
+    stopPoints?: TrackStop[]
+    remain?: RemainRoute | null
     height?: number | string
   }>(),
   {
@@ -125,6 +161,11 @@ const props = withDefaults(
     legend: null,
     routeAlert: false,
     arrived: false,
+    optimized: false,
+    tracks: () => [],
+    segments: () => [],
+    stopPoints: () => [],
+    remain: null,
     height: 520,
   },
 )
@@ -176,6 +217,9 @@ let loca: LocaContainer | null = null
 let pulseLayer: PulseLayer | null = null
 let lines = new Map<number, AMapOverlay>()
 let detailOverlays: AMapOverlay[] = []
+/** 普通上报点：默认隐藏，地图放大到一定级别后显示 */
+let rawDots: AMapOverlay[] = []
+const RAW_DOT_MIN_ZOOM = 9
 let overlayClicked = false
 let viewKey = ''
 let viewChanged = false
@@ -650,6 +694,155 @@ function endpointTag(color: string, label: string): string {
   )
 }
 
+/** 车速配色：≥50 顺畅（绿）、30–50 缓行（黄）、<30 拥堵/慢行（红），无速度数据用蓝色 */
+function speedColor(speed?: number | null): string {
+  if (speed === null || speed === undefined || !Number.isFinite(Number(speed))) return '#1890ff'
+  const value = Number(speed)
+  if (value >= 50) return '#16a34a'
+  if (value >= 30) return '#eab308'
+  return '#ef4444'
+}
+
+function bearing(from: [number, number], to: [number, number]): number {
+  return (Math.atan2(to[0] - from[0], to[1] - from[1]) * 180) / Math.PI
+}
+
+function arrowHtml(deg: number): string {
+  return `<div style="position:relative;width:0;height:0"><div style="position:absolute;left:-7px;top:-7px;width:14px;height:14px;transform:rotate(${Math.round(deg)}deg)"><svg viewBox="0 0 14 14" width="14" height="14"><path d="M7 0.8 L12.2 12.2 L7 9.6 L1.8 12.2 Z" fill="#ffffff" stroke="rgba(15,23,42,0.5)" stroke-width="1"/></svg></div></div>`
+}
+
+function stopHtml(hours?: number): string {
+  const label = hours && hours >= 0.5 ? `停留 ${Math.round(hours)} h` : '停留'
+  return `<div style="position:relative;width:0;height:0"><div style="position:absolute;left:-13px;top:-13px;display:flex;align-items:center;filter:drop-shadow(0 1px 3px rgba(15,23,42,.28))"><span style="width:26px;height:26px;border-radius:8px;background:#f59e0b;border:2px solid #fff;color:#fff;font:700 13px/22px 'PingFang SC',sans-serif;text-align:center">P</span><span style="margin-left:-6px;padding:3px 8px 3px 11px;background:#fff;border-radius:0 6px 6px 0;color:#92400e;font:600 11px/16px 'PingFang SC',sans-serif;white-space:nowrap">${label}</span></div></div>`
+}
+
+function truckHtml(): string {
+  const svg =
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h11v9H3z"></path><path d="M14 9h4l3 3v3h-7"></path><circle cx="7" cy="17" r="1.6"></circle><circle cx="17" cy="17" r="1.6"></circle></svg>'
+  return markerBox(
+    `<div class="cmap-truck__ring"></div><div style="position:absolute;left:-17px;top:-17px;width:34px;height:34px;border-radius:50%;background:#1890ff;border:3px solid #fff;display:grid;place-items:center;box-shadow:0 2px 8px rgba(15,23,42,.3)">${svg}</div>`,
+  )
+}
+
+function remainLabelHtml(km?: number | null, eta?: string): string {
+  const parts: string[] = []
+  if (km !== null && km !== undefined && Number.isFinite(Number(km))) {
+    const value = Number(km)
+    parts.push(`剩余 ${value >= 10 ? Math.round(value) : value.toFixed(1)} km`)
+  }
+  if (eta) parts.push(`预计 ${eta}`)
+  const text = parts.join(' · ') || '剩余路线'
+  return markerBox(
+    `<div style="position:absolute;left:0;top:0;transform:translate(-50%,-50%);white-space:nowrap;font:600 12px/18px 'PingFang SC',sans-serif;padding:4px 10px;border-radius:999px;background:#334155;color:#fff;box-shadow:0 2px 8px rgba(15,23,42,.18)">${text}</div>`,
+  )
+}
+
+function addRawDot(AMap: Awaited<ReturnType<typeof loadAmap>>, position: [number, number]) {
+  if (!map) return
+  const dot = new AMap.Marker({
+    position,
+    content:
+      '<div style="width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:#1890ff;border:1px solid #fff;box-shadow:0 0 2px rgba(15,23,42,.35)"></div>',
+    anchor: 'center',
+    offset: new AMap.Pixel(0, 0),
+    zIndex: 80,
+    clickable: false,
+  })
+  map.add(dot)
+  rawDots.push(dot)
+}
+
+/** 普通上报点只在放大地图后显示，避免全国视野下点太密 */
+function toggleRawDots() {
+  if (!map) return
+  const zoom = Number(map.getZoom?.() ?? 0)
+  const visible = zoom >= RAW_DOT_MIN_ZOOM
+  for (const dot of rawDots) {
+    if (visible) dot.show?.()
+    else dot.hide?.()
+  }
+}
+
+/**
+ * 优化后轨迹：
+ * 1) 只突出起点、终点、当前车辆、停留点；普通上报点缩小、放大后才显示
+ * 2) 相邻上报点之间按驾车路线贴合道路
+ * 3) 当前位置到终点画剩余路线并标注里程与预计到达
+ * 4) 已行驶分段按车速着色，并加方向箭头
+ */
+function paintOptimizedDetail(AMap: Awaited<ReturnType<typeof loadAmap>>) {
+  const origin = resolvePoint(props.origin, props.originLabel)
+  const dest = resolvePoint(props.dest, props.destLabel)
+  const arrival = resolvePoint(props.arrival, '到达')
+  const tracks = props.tracks ?? []
+  const last = tracks[tracks.length - 1]
+
+  for (const segment of props.segments ?? []) {
+    const path = segment.path
+    if (!Array.isArray(path) || path.length < 2) continue
+    addLine(AMap, path, { color: speedColor(segment.speed), halo: 'transparent', weight: 4 })
+    const midIndex = Math.floor(path.length / 2)
+    const mid = path[midIndex]
+    if (mid) {
+      const deg = bearing(path[Math.max(0, midIndex - 1)], path[Math.min(path.length - 1, midIndex + 1)])
+      addMarker(AMap, mid, arrowHtml(deg), { zIndex: 90, clickable: false })
+    }
+  }
+
+  const remain = props.remain
+  if (remain && Array.isArray(remain.path) && remain.path.length > 1) {
+    addLine(AMap, remain.path, { color: '#64748b', halo: 'transparent', dashed: true, weight: 3 })
+    const mid = remain.path[Math.floor(remain.path.length / 2)]
+    if (mid) addMarker(AMap, mid, remainLabelHtml(remain.km, remain.eta), { zIndex: 93, clickable: false })
+  }
+
+  if (origin) {
+    addMarker(AMap, [origin.lng, origin.lat], labeledDot('#18a058', origin.label, 'top'), {
+      title: origin.tip || origin.label,
+      zIndex: 100,
+    })
+  }
+  if (dest && !(props.arrived && arrival)) {
+    addMarker(AMap, [dest.lng, dest.lat], labeledDot('#f0a020', dest.label, 'bottom'), {
+      title: dest.tip || dest.label,
+      zIndex: 100,
+    })
+  }
+  if (arrival) {
+    addMarker(AMap, [arrival.lng, arrival.lat], endpointTag('#8a8f99', '到达'), {
+      title: arrival.tip || '到达',
+      zIndex: 130,
+      clickable: false,
+    })
+  }
+  for (const stop of props.stopPoints ?? []) {
+    addMarker(AMap, [stop.lng, stop.lat], stopHtml(stop.hours), {
+      title: stop.tip || '停留点',
+      zIndex: 150,
+      clickable: false,
+    })
+  }
+  if (last) {
+    if (props.arrived) {
+      addMarker(AMap, [last.lng, last.lat], lastReportMarker(), {
+        title: last.tip || '最后上报',
+        zIndex: 160,
+        clickable: false,
+      })
+    } else {
+      addMarker(AMap, [last.lng, last.lat], truckHtml(), {
+        title: last.tip || '当前车辆',
+        zIndex: 160,
+        clickable: false,
+      })
+    }
+  }
+
+  rawDots = []
+  tracks.forEach((point) => addRawDot(AMap, [point.lng, point.lat]))
+  toggleRawDots()
+}
+
 function lastReportMarker(): string {
   return markerBox(
     `${circle('#1890ff', 20)}<div style="position:absolute;left:0;top:0;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid #1890ff;box-shadow:0 0 0 4px rgba(24,144,255,.18)"></div><div style="position:absolute;left:0;top:-38px;transform:translateX(-50%);padding:3px 8px;border-radius:4px;background:#1890ff;color:#fff;font:700 12px/18px 'PingFang SC',sans-serif;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.2)">最后上报</div>`,
@@ -666,9 +859,12 @@ function labeledDot(color: string, label: string, place: 'top' | 'bottom'): stri
 function syncView() {
   if (!map) return
   const avoid = (props.fitAvoid ?? [36, 36, 36, 48]).join(',')
-  const routeKey = [props.origin, props.dest, props.cur, props.arrival, ...(props.stops ?? [])]
-    .map((point) => (point ? `${point.lng ?? ''},${point.lat ?? ''},${point.text ?? point.label ?? ''}` : ''))
-    .join('|')
+  const routeKey = [
+    ...[props.origin, props.dest, props.cur, props.arrival, ...(props.stops ?? [])].map((point) =>
+      point ? `${point.lng ?? ''},${point.lat ?? ''},${point.text ?? point.label ?? ''}` : '',
+    ),
+    ...(props.tracks ?? []).map((point) => `${point.lng},${point.lat},${point.time ?? ''}`),
+  ].join('|')
   const key = props.fit
     ? `d:${props.detailId ?? ''}:${avoid}:${props.routeAlert}:${routeKey}`
     : `o:${props.links.map((link) => `${link.id}:${link.alert ? 1 : 0}`).join(',')}:${props.bubbles.map((item) => item.key).join(',')}`
@@ -717,12 +913,14 @@ function draw() {
   dirty = false
   lines = new Map()
   detailOverlays = []
+  rawDots = []
   const existing = (map.getAllOverlays?.() ?? []).filter((overlay) => overlay !== district)
   if (existing.length) map.remove(existing)
   paintDistrict(AMap)
   if (props.fit) {
     clearPulse()
-    paintDetail(AMap)
+    if (props.optimized) paintOptimizedDetail(AMap)
+    else paintDetail(AMap)
   } else {
     paintOverview(AMap)
   }
@@ -806,6 +1004,7 @@ async function boot() {
     if (AMap.Scale) map.addControl(new AMap.Scale({ position: 'RB' }))
     map.on('click', onMapClick)
     map.on('mousemove', onMapMove)
+    map.on('zoomend', toggleRawDots)
     ready.value = true
     draw()
     resizeObserver = new ResizeObserver(() => {
@@ -869,6 +1068,11 @@ watch(
     props.routeAlert,
     props.arrived,
     props.arrival,
+    props.optimized,
+    props.tracks,
+    props.segments,
+    props.stopPoints,
+    props.remain,
   ],
   () => {
     scheduleDraw()
@@ -953,6 +1157,31 @@ defineExpose({ render, highlight, locate: () => focusActive(true) })
   }
   100% {
     transform: scale(1.2);
+    opacity: 0;
+  }
+}
+
+/* 当前车辆：蓝色脉冲光圈 */
+.cmap-truck__ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  border-radius: 50%;
+  background: rgba(24, 144, 255, 0.22);
+  animation: cmap-truck-pulse 2s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes cmap-truck-pulse {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.7);
     opacity: 0;
   }
 }

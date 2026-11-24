@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * 运单详情轨迹地图（Leaflet + 高德标准栅格瓦片）。
- * 显示规则见《运输轨迹展示优化需求》：只突出关键点、轨迹贴合道路、标出定位缺失段、
+ * 显示规则见《运输轨迹展示优化需求》：只突出关键点、轨迹贴合道路、
  * 剩余路线和预计到达、按车速着色和方向箭头。全国总览仍用 ChinaMap。
  */
 import 'leaflet/dist/leaflet.css'
@@ -90,7 +90,96 @@ let lastStats = ''
 
 const BRAND = '#2563eb'
 const MUTED = '#64748b'
+const ROUTE_LANE_OFFSET_M = 6
 const ll = ([lng, lat]: LngLat): L.LatLngTuple => [lat, lng]
+
+// 往返路线沿各自行驶方向右偏，避免同一路段的后绘制线路盖住先绘制线路。
+function offsetPath(path: LngLat[], meters: number): LngLat[] {
+  return path.map((pos, index) => {
+    const before = path[Math.max(0, index - 1)]
+    const after = path[Math.min(path.length - 1, index + 1)]
+    const lngScale = Math.cos((pos[1] * Math.PI) / 180)
+    const dx = (after[0] - before[0]) * lngScale
+    const dy = after[1] - before[1]
+    const length = Math.hypot(dx, dy)
+    if (length === 0) return pos
+    const east = (dy / length) * meters
+    const north = (-dx / length) * meters
+    return [pos[0] + east / (111320 * lngScale), pos[1] + north / 111320]
+  })
+}
+
+function cross(a: LngLat, b: LngLat): number {
+  return a[0] * b[1] - a[1] * b[0]
+}
+
+function routeIntersections(a: LngLat[], b: LngLat[]): { a: number[]; b: number[] } {
+  const cumulative = (path: LngLat[]) => {
+    const values = [0]
+    for (let i = 1; i < path.length; i++) values.push(values[i - 1] + distance(path[i - 1], path[i]))
+    return values
+  }
+  const ac = cumulative(a)
+  const bc = cumulative(b)
+  const hits = { a: [] as number[], b: [] as number[] }
+  const add = (i: number, j: number, t: number, u: number) => {
+    hits.a.push(ac[i - 1] + distance(a[i - 1], a[i]) * t)
+    hits.b.push(bc[j - 1] + distance(b[j - 1], b[j]) * u)
+  }
+  for (let i = 1; i < a.length; i++) {
+    const r: LngLat = [a[i][0] - a[i - 1][0], a[i][1] - a[i - 1][1]]
+    const rr = r[0] * r[0] + r[1] * r[1]
+    if (rr === 0) continue
+    for (let j = 1; j < b.length; j++) {
+      const s: LngLat = [b[j][0] - b[j - 1][0], b[j][1] - b[j - 1][1]]
+      const ss = s[0] * s[0] + s[1] * s[1]
+      if (ss === 0) continue
+      const qp: LngLat = [b[j - 1][0] - a[i - 1][0], b[j - 1][1] - a[i - 1][1]]
+      const denominator = cross(r, s)
+      if (Math.abs(denominator) > 1e-12) {
+        const t = cross(qp, s) / denominator
+        const u = cross(qp, r) / denominator
+        if (t >= 0 && t <= 1 && u >= 0 && u <= 1) add(i, j, t, u)
+        continue
+      }
+      if (Math.abs(cross(qp, r)) > 1e-12) continue
+      const t0 = (qp[0] * r[0] + qp[1] * r[1]) / rr
+      const t1 = t0 + (s[0] * r[0] + s[1] * r[1]) / rr
+      const start = Math.max(0, Math.min(t0, t1))
+      const end = Math.min(1, Math.max(t0, t1))
+      if (start > end) continue
+      for (const t of start === end ? [start] : [start, end]) {
+        const lng = a[i - 1][0] + r[0] * t - b[j - 1][0]
+        const lat = a[i - 1][1] + r[1] * t - b[j - 1][1]
+        add(i, j, t, (lng * s[0] + lat * s[1]) / ss)
+      }
+    }
+  }
+  return hits
+}
+
+function junctionArrowPositions(length: number, distances: number[]): number[] {
+  const sorted = distances.filter((d) => d >= 0 && d <= length).sort((a, b) => a - b)
+  const clusters: Array<{ from: number; to: number }> = []
+  for (const d of sorted) {
+    const last = clusters[clusters.length - 1]
+    if (last && d - last.to <= 120) last.to = d
+    else clusters.push({ from: d, to: d })
+  }
+  const positions: number[] = []
+  for (const cluster of clusters) {
+    const boundaries = cluster.to - cluster.from < 1 ? [cluster.from] : [cluster.from, cluster.to]
+    for (const boundary of boundaries) {
+      const at = boundary <= 0
+        ? Math.min(80, length / 2)
+        : boundary >= length
+          ? Math.max(80, length - 80)
+          : Math.min(length - 20, boundary + 60)
+      if (at >= 0 && at <= length && !positions.some((p) => Math.abs(p - at) < 100)) positions.push(at)
+    }
+  }
+  return positions
+}
 
 const reports = computed(() => toReports(props.tracks))
 const currentTime = computed(() => props.now ?? Date.now())
@@ -114,9 +203,7 @@ const remainingPair = computed<[LngLat, LngLat] | null>(() => {
 
 const model = computed(() => {
   const rs = reports.value
-  const built = buildSegments(rs, routes.value)
-  const gaps = built.gaps
-  const segments = built.segments
+  const segments = buildSegments(rs, routes.value)
   const stops = findStops(rs)
   const o = props.origin
   const d = props.dest
@@ -144,7 +231,6 @@ const model = computed(() => {
 
   const travelled =
     segments.reduce((s, x) => s + x.distance, 0) +
-    gaps.reduce((s, g) => s + pathLength(g.coords), 0) +
     (departure ? pathLength(departure.coords) : 0)
   const stopHours = stops.reduce((s, x) => s + x.hours, 0)
   const movingHours = segments.reduce((s, x) => s + (x.to.time - x.from.time) / 3600_000, 0) - stopHours
@@ -165,7 +251,7 @@ const model = computed(() => {
     lastReportAt: last?.time ?? null,
     signalLost: signalLost.value,
   }
-  return { segments, gaps, stops, departure, remaining, stats }
+  return { segments, stops, departure, remaining, stats }
 })
 
 function emitStats() {
@@ -294,9 +380,18 @@ function layoutLabels() {
   }
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 function reportTip(r: Report, kmh: number | null) {
   const speed = kmh === null ? '' : ` · 上一段均速 ${Math.round(kmh)} km/h`
-  return `<b>${formatTime(r.time)}</b>${r.desc ? `<br/>${r.desc}` : ''}<br/>第 ${r.index + 1} 个上报点${speed}`
+  return `<b>${formatTime(r.time)}</b>${r.desc ? `<br/>${escapeHtml(r.desc)}` : ''}<br/>第 ${r.index + 1} 个上报点${speed}`
 }
 
 function draw() {
@@ -307,80 +402,88 @@ function draw() {
   truckMarker = null
   const g = L.layerGroup().addTo(m)
   layer = g
-  const { segments, gaps, stops, departure, remaining } = model.value
+  const { segments, stops, departure, remaining } = model.value
   const rs = reports.value
   const o = props.origin
   const d = props.dest
 
   if (departure) {
-    const missing = departure.hours > RULES.firstReportGapHours
     const kmh = departure.hours > 0 ? pathLength(departure.coords) / 1000 / departure.hours : 0
-    const routeText = departure.estimated ? '推测路线' : '导航推断路线'
+    const routeText = departure.estimated ? '推测路线' : ''
     casing(departure.coords, 9, g)
     L.polyline(departure.coords.map(ll), {
-      color: missing ? MUTED : speedColor(kmh),
+      color: speedColor(kmh),
       weight: 5,
-      dashArray: missing ? '1 8' : undefined,
       lineJoin: 'round',
       lineCap: 'round',
       interactive: true,
     })
-      .bindTooltip(`${departedAt.value ? formatTime(departedAt.value) : '发运起点'} – ${formatTime(departure.to.time)}<br/>均速 ${Math.round(kmh)} km/h<br/>${routeText}`, { sticky: true })
+      .bindTooltip(`${departedAt.value ? formatTime(departedAt.value) : '发运起点'} – ${formatTime(departure.to.time)}<br/>均速 ${Math.round(kmh)} km/h${routeText ? `<br/>${routeText}` : ''}`, { sticky: true })
       .addTo(g)
-    const text = missing ? `定位缺失 ${formatHours(departure.hours)} · ${routeText}` : departure.estimated ? routeText : ''
-    if (text) pathLabel(departure.coords, text, 'tm-path-label--muted', missing ? 100 + departure.hours : 20, g)
+    if (routeText) pathLabel(departure.coords, routeText, 'tm-path-label--muted', 20, g)
   }
 
-  const between = [
-    ...segments.map((s) => ({
-      coords: s.coords,
-      kmh: s.kmh,
-      hours: 0,
-      gap: false,
-      estimated: s.estimated,
-      tip: `${formatTime(s.from.time)} – ${formatTime(s.to.time)}<br/>均速 ${Math.round(s.kmh)} km/h`,
-    })),
-    ...gaps.map((gap) => {
-      const kmh = gap.hours > 0 ? pathLength(gap.coords) / 1000 / gap.hours : 0
-      const from = gap.from ? formatTime(gap.from.time) : ''
-      return {
-        coords: gap.coords,
-        kmh,
-        hours: gap.hours,
-        gap: true,
-        estimated: gap.estimated,
-        tip: `${from} – ${formatTime(gap.to.time)}<br/>均速 ${Math.round(kmh)} km/h`,
-      }
-    }),
-  ]
+  const between = segments.map((s) => ({
+    rawCoords: s.coords,
+    coords: offsetPath(s.coords, ROUTE_LANE_OFFSET_M),
+    kmh: s.kmh,
+    estimated: s.estimated,
+    tip: `${formatTime(s.from.time)} – ${formatTime(s.to.time)}<br/>均速 ${Math.round(s.kmh)} km/h`,
+  }))
   for (const s of between) {
     casing(s.coords, 9, g)
     L.polyline(s.coords.map(ll), {
-      color: s.gap ? '#94a3b8' : speedColor(s.kmh),
+      color: speedColor(s.kmh),
       weight: 5,
-      dashArray: s.gap ? '1 8' : undefined,
       lineJoin: 'round',
       lineCap: 'round',
     })
-      .bindTooltip(`${s.tip}<br/>${s.estimated ? '推测路线' : '导航推断路线'}`, { sticky: true })
+      .bindTooltip(`${s.tip}${s.estimated ? '<br/>推测路线' : ''}`, { sticky: true })
       .addTo(g)
-    const routeText = s.estimated ? '推测路线' : '导航推断路线'
-    const text = s.gap ? `定位缺失 ${formatHours(s.hours)} · ${routeText}` : s.estimated ? routeText : ''
-    if (text) pathLabel(s.coords, text, 'tm-path-label--muted', s.gap ? 100 + s.hours : 20, g)
+    if (s.estimated) pathLabel(s.coords, '推测路线', 'tm-path-label--muted', 20, g)
   }
-  const arrowPath: LngLat[] = []
-  between.forEach((s, i) => arrowPath.push(...(i === 0 ? s.coords : s.coords.slice(1))))
-  const total = pathLength(arrowPath)
-  for (let dd = RULES.arrowEveryM / 2; dd < total; dd += RULES.arrowEveryM) {
-    const a = along(arrowPath, dd)
-    if (!a) continue
-    L.marker(ll(a.pos), {
-      interactive: false,
-      keyboard: false,
-      icon: divIcon(`<div class="tm-arrow" style="transform:rotate(${a.heading}deg)"></div>`, [14, 14], [7, 7]),
-    }).addTo(g)
+  const junctions = between.map((s) => [0, pathLength(s.rawCoords)])
+  for (let i = 1; i < between.length; i++) {
+    const hits = routeIntersections(between[i - 1].rawCoords, between[i].rawCoords)
+    junctions[i - 1].push(...hits.a)
+    junctions[i].push(...hits.b)
   }
-
+  const arrowLayer = L.layerGroup().addTo(g)
+  const arrowMarkers: Array<{ marker: L.Marker; heading: number }> = []
+  for (let i = 0; i < between.length; i++) {
+    const s = between[i]
+    const length = pathLength(s.rawCoords)
+    if (length < RULES.minRouteM) continue
+    for (const at of junctionArrowPositions(length, junctions[i])) {
+      const a = along(s.coords, at)
+      if (!a) continue
+      const marker = L.marker(ll(a.pos), {
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: 650,
+        icon: divIcon(
+          `<div class="tm-arrow" style="transform:rotate(${a.heading}deg)"><svg viewBox="0 0 16 16"><path d="M8 1.5 14 14 8 11 2 14Z"/></svg></div>`,
+          [16, 16],
+          [8, 8],
+        ),
+      })
+      arrowMarkers.push({ marker, heading: a.heading })
+    }
+  }
+  function layoutArrows() {
+    arrowLayer.clearLayers()
+    const placed: Array<{ point: L.Point; heading: number }> = []
+    for (const item of arrowMarkers) {
+      const point = m!.latLngToContainerPoint(item.marker.getLatLng())
+      const duplicate = placed.some((other) => {
+        const headingDelta = Math.abs(((item.heading - other.heading + 540) % 360) - 180)
+        return other.point.distanceTo(point) < 28 && headingDelta < 60
+      })
+      if (duplicate) continue
+      arrowLayer.addLayer(item.marker)
+      placed.push({ point, heading: item.heading })
+    }
+  }
   if (remaining) {
     casing(remaining.coords, 8, g)
     L.polyline(remaining.coords.map(ll), { color: MUTED, weight: 4, dashArray: '10 8', interactive: false }).addTo(g)
@@ -398,18 +501,27 @@ function draw() {
       .on('click', () => emit('select', r.index))
       .addTo(dots)
   })
-  const syncDots = () => (m.getZoom() >= RULES.dotMinZoom ? dots.addTo(g) : dots.remove())
+  const syncDots = () => {
+    if (m.getZoom() >= RULES.dotMinZoom) dots.addTo(g)
+    else dots.remove()
+    layoutArrows()
+  }
   syncDots()
   m.off('zoomend', syncDotsHandler)
   syncDotsHandler = syncDots
   m.on('zoomend', syncDotsHandler)
 
   for (const s of stops) {
+    const stopEndIndex = rs.findIndex((r) => r.index === s.to.index)
+    const next = rs[stopEndIndex + 1]
+    const nextText = next
+      ? `<br/>后续上报：${formatTime(next.time)}${next.desc ? ` · ${escapeHtml(next.desc)}` : ''}`
+      : ''
     L.marker(ll(s.pos), {
       zIndexOffset: 500,
-      icon: divIcon(`<div class="tm-stop"><b>P</b><span>${formatHours(s.hours)}</span></div>`),
+      icon: divIcon(`<div class="tm-stop"><b>P</b><span>停留 ${formatHours(s.hours)}</span></div>`),
     })
-      .bindTooltip(`<b>停留 ${formatHours(s.hours)}</b><br/>${formatTime(s.from.time)} – ${formatTime(s.to.time)}`)
+      .bindTooltip(`<b>停留 ${formatHours(s.hours)}</b><br/>${formatTime(s.from.time)} – ${formatTime(s.to.time)}${nextText}`)
       .on('click', () => emit('select', s.from.index))
       .addTo(g)
   }
@@ -502,7 +614,6 @@ const legend = [
   { cls: 'tm-lg-line', color: '#eab308', text: `${RULES.slowKmh}–${RULES.fastKmh} km/h` },
   { cls: 'tm-lg-line', color: '#ef4444', text: `< ${RULES.slowKmh} km/h` },
   { cls: 'tm-lg-stop', color: '', text: '停留点' },
-  { cls: 'tm-lg-line tm-lg-line--dot', color: '', text: '定位缺失' },
   { cls: 'tm-lg-line tm-lg-line--dash', color: '', text: '剩余路线' },
 ]
 
@@ -657,10 +768,6 @@ defineExpose({ fit, locate })
   background: var(--c);
   box-shadow: 0 0 0 2px #fff, 0 0 0 3px #e2e8f0;
 }
-.tm-lg-line--dot {
-  background: repeating-linear-gradient(90deg, #64748b 0 3px, transparent 3px 7px);
-  box-shadow: none;
-}
 .tm-lg-line--dash {
   background: repeating-linear-gradient(90deg, #64748b 0 8px, transparent 8px 13px);
   box-shadow: none;
@@ -765,19 +872,18 @@ defineExpose({ fit, locate })
 }
 
 .tm-arrow {
-  width: 14px;
-  height: 14px;
-  display: grid;
-  place-items: center;
+  width: 16px;
+  height: 16px;
+  filter: drop-shadow(0 1px 1px rgb(15 23 42 / 0.25));
 }
-.tm-arrow::before {
-  content: '';
-  width: 0;
-  height: 0;
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
-  border-bottom: 7px solid #fff;
-  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.6));
+.tm-arrow svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: #0f172a;
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 
 .tm-path-label {
