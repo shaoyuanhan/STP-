@@ -403,6 +403,15 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
         }
       }
 
+      // PRD：同申请单号同类型已签署完成时拒收，不可再推同类型新电子签。
+      const doneSameKind = vinRows.some((row) => Number(row.deleted) === 0
+        && Number(row.task_id) === Number(taskId)
+        && isCustomerEsign(row) === customerPhase
+        && isTerminalSigned(row.sign_status));
+      if (doneSameKind) {
+        throw errState(`VIN ${vin} 的同类型电子签已签署完成，不可再推同类型新电子签`);
+      }
+
       // 重推：仅待签中的同类旧单标已废弃。已完成签署 / 深向-物流:已完成签署不再进重推回路。
       const syncedAt = nowStr();
       const sameKind = vinRows.filter((row) => Number(row.deleted) === 0
@@ -410,11 +419,11 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
         && canReplaceByResync(row.sign_status, customerPhase));
       for (const old of sameKind) {
         await conn.query(
-          "UPDATE esign_record SET sign_status = '已废弃', update_name = 'CRM 系统' WHERE id = ? AND sign_status <> '已废弃'",
+          "UPDATE esign_record SET sign_status = '已过期/已废弃', update_name = 'CRM 系统' WHERE id = ? AND sign_status <> '已过期/已废弃'",
           [old.id]
         );
         await appendEsignFlow(conn, {
-          vin, esignId: old.esign_id, recordId: old.id, status: '已废弃', eventTime: syncedAt,
+          vin, esignId: old.esign_id, recordId: old.id, status: '已过期/已废弃', eventTime: syncedAt,
         });
         stat.replaced += 1;
       }
@@ -1350,6 +1359,7 @@ function normalizeSignStatus(status, hasCustomer) {
   const raw = String(status || '').trim();
   if (raw === '深向-物流:完成签署') return '深向-物流:已完成签署';
   if (raw === '已签署') return '已完成签署';
+  if (raw === '已废弃' || raw === '已过期') return '已过期/已废弃';
   if (!raw || raw === '未签署') {
     return hasCustomer ? '深向-物流-客户:待物流签署' : '深向-物流:待物流签署';
   }
@@ -1390,7 +1400,7 @@ function statusPath(status, hasCustomer) {
   if (current === '已完成签署') {
     return ['深向-物流-客户:待物流签署', '深向-物流-客户:待客户签署', '已完成签署'];
   }
-  if (current === '已废弃') return ['已废弃'];
+  if (current === '已过期/已废弃') return ['已过期/已废弃'];
   return [current];
 }
 
@@ -1412,8 +1422,8 @@ async function appendReachedStatus(conn, row) {
   const syncedAt = row.eventTime || row.startedAt || nowStr();
   const allowed = new Set(
     row.hasCustomer
-      ? ['深向-物流-客户:待物流签署', '深向-物流-客户:待客户签署', '已完成签署', '已废弃']
-      : ['深向-物流:待物流签署', '深向-物流:已完成签署', '已废弃'],
+      ? ['深向-物流-客户:待物流签署', '深向-物流-客户:待客户签署', '已完成签署', '已过期/已废弃']
+      : ['深向-物流:待物流签署', '深向-物流:已完成签署', '已过期/已废弃'],
   );
   for (const step of statusPath(row.status, row.hasCustomer)) {
     if (have.has(step) || !allowed.has(step)) continue;
@@ -1461,13 +1471,13 @@ router.post(['/esign/sign-status', '/crm/esign/sign-status'], wrap(async (req, r
   if (!esignId) throw errParam('电子签 ID esignId 必填');
   if (!rawStatus) throw errParam('签署状态 signStatus 必填（CRM 原文状态）');
   if (rawStatus.startsWith('深向-客户')) throw errParam('不支持深向-客户签署状态');
-  if (rawStatus === '已废弃') throw errParam('已废弃只在重推新电子签时标记，不能直接改状态');
   const ALLOWED_SIGN_STATUS = new Set([
     '深向-物流:待物流签署',
     '深向-物流:已完成签署',
     '深向-物流-客户:待客户签署',
     '深向-物流-客户:待物流签署',
     '已完成签署',
+    '已过期/已废弃',
   ]);
   const explicit = {
     logistics: b.logisticsSignTime || b.logistics_sign_time
@@ -1483,9 +1493,9 @@ router.post(['/esign/sign-status', '/crm/esign/sign-status'], wrap(async (req, r
     const [rows] = await conn.query('SELECT * FROM esign_record WHERE esign_id = ? AND deleted = 0 ORDER BY id FOR UPDATE', [esignId]);
     if (!rows.length) throw errNotFound(`电子签 ${esignId} 不存在`);
 
-    const live = rows.filter((r) => r.sign_status !== '已废弃');
+    const live = rows.filter((r) => r.sign_status !== '已过期/已废弃');
     if (!live.length) {
-      return { esignId, signStatus: '已废弃', logisticsSignTime: null, customerSignTime: null, idempotent: true };
+      return { esignId, signStatus: '已过期/已废弃', logisticsSignTime: null, customerSignTime: null, idempotent: true };
     }
 
     const signStatus = normalizeSignStatus(rawStatus, isCustomerEsign(live[0]));

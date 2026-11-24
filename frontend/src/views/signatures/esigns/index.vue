@@ -44,6 +44,7 @@ const signStatusOptions = computed<SelectOption[]>(() => [
   { label: '深向-物流-客户:待客户签署', value: '深向-物流-客户:待客户签署' },
   { label: '深向-物流-客户:待物流签署', value: '深向-物流-客户:待物流签署' },
   { label: '已完成签署', value: '已完成签署' },
+  { label: '已过期/已废弃', value: '已过期/已废弃' },
 ])
 
 const waybillStatusOptions = computed<SelectOption[]>(() =>
@@ -67,7 +68,7 @@ function signerRoles(row: EsignRow) {
   return {
     consignor: row.party_consignor || '-',
     carrier: row.party_carrier || '-',
-    customer: row.party_customer || '-',
+    customer: row.party_customer || '—',
   }
 }
 
@@ -296,7 +297,7 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
     render: (row) =>
       row.sign_status
         ? h(StatusTag, { type: 'esign', value: row.sign_status })
-        : h('span', { class: 'esign-muted' }, '-'),
+        : h('span', { class: 'esign-muted' }, '—'),
   },
   {
     title: '任务状态',

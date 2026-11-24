@@ -82,7 +82,7 @@ const ESIGN_STATUS_MAP: Record<string, StatusDisplay> = {
   '深向-物流-客户:待客户签署': { label: '深向-物流-客户:待客户签署', color: 'blue', textColor: '#1677FF' },
   '深向-物流-客户:待物流签署': { label: '深向-物流-客户:待物流签署', color: 'blue', textColor: '#1677FF' },
   已完成签署: { label: '已完成签署', color: 'green', textColor: '#52C41A' },
-  已废弃: { label: '已废弃', color: 'orange', textColor: '#FA8C16' },
+  '已过期/已废弃': { label: '已过期/已废弃', color: 'gray', textColor: '#8c8c8c' },
 }
 
 /** 承运商/司机/账号/角色 tinyint 状态映射 */

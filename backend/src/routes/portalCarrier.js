@@ -149,7 +149,7 @@ router.get('/esigns', wrap(async (req, res) => {
   where.push(`e.sign_status NOT LIKE '深向-客户:%'`);
   where.push(`e.sign_status NOT LIKE '深向-客户-%'`);
   where.push(`(
-    e.sign_status = '已废弃'
+    e.sign_status = '已过期/已废弃'
     OR (e.sign_status IN ('深向-物流:待物流签署','深向-物流:已完成签署')
       AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
     OR (e.sign_status IN ('深向-物流-客户:待客户签署','深向-物流-客户:待物流签署')
@@ -191,7 +191,7 @@ router.get('/esigns', wrap(async (req, res) => {
   visWhere.push(`e.sign_status NOT LIKE '深向-客户:%'`);
   visWhere.push(`e.sign_status NOT LIKE '深向-客户-%'`);
   visWhere.push(`(
-    e.sign_status = '已废弃'
+    e.sign_status = '已过期/已废弃'
     OR (e.sign_status IN ('深向-物流:待物流签署','深向-物流:已完成签署')
       AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
     OR (e.sign_status IN ('深向-物流-客户:待客户签署','深向-物流-客户:待物流签署')

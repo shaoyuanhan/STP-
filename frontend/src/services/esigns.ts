@@ -54,12 +54,12 @@ export type EsignKindHint = {
   customer_sign_time?: string | null
 }
 
-const LOGISTICS_FLOW_STATUSES = new Set(['深向-物流:待物流签署', '深向-物流:已完成签署', '已废弃'])
+const LOGISTICS_FLOW_STATUSES = new Set(['深向-物流:待物流签署', '深向-物流:已完成签署', '已过期/已废弃'])
 const CUSTOMER_FLOW_STATUSES = new Set([
   '深向-物流-客户:待物流签署',
   '深向-物流-客户:待客户签署',
   '已完成签署',
-  '已废弃',
+  '已过期/已废弃',
 ])
 
 /** 客户交接单：状态以深向-物流-客户开头，或记录上有客户名 / 签署方含客户 / 类型为客户电子签。 */
@@ -132,7 +132,7 @@ export function pickKindHeader<T extends EsignKindHint>(
 ): T | null {
   const unique = uniqueByEsignId(records)
   const ofKind = unique.filter((row) => row.esign_id && kindOfEsignId(row.esign_id, unique, flows) === kind)
-  const live = ofKind.filter((row) => row.sign_status !== '已废弃')
+  const live = ofKind.filter((row) => !['已过期/已废弃', '已更换'].includes(String(row.sign_status || '')))
   const pool = live.length ? live : ofKind
   return pool.length ? pool[pool.length - 1] : null
 }

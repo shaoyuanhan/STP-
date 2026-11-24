@@ -9,6 +9,7 @@ USE tms_vehicle;
 SET FOREIGN_KEY_CHECKS = 0;
 TRUNCATE TABLE sys_sequences;
 TRUNCATE TABLE esign_record;
+TRUNCATE TABLE esign_flow;
 TRUNCATE TABLE freight_adjust_log;
 TRUNCATE TABLE freight_bill;
 TRUNCATE TABLE transport_track;
@@ -92,7 +93,7 @@ INSERT INTO shipping_task
 -- 11 已取消（在途取消：取消前任务已在途，物流交接单时机成立，演示取消联动）
 ('FY202610120001','APPLY-20261012-001','SO-2610-0112','广州华南方舟汽车有限公司','华南','王鹏','+8613700000004','广东省广州市','广州市黄埔区开发大道东1号','+8613612340016',
  '深向科技合肥工厂','合肥整车库','送车','合肥市包河区上海路88号','2026-10-12','2026-10-12 10:00:00','2026-10-12 10:30:00',NULL,NULL,
- 1,1,13500.00,1250.00,NULL,'CANCELLED','在途取消，客户改自提','2026-10-12 11:00:00','在途取消演示：电子签联动置已取消',1,'CRM 系统','2026-10-12 08:00:00'),
+ 1,1,13500.00,1250.00,NULL,'CANCELLED','在途取消，客户改自提','2026-10-12 11:00:00','在途取消演示：电子签联动置已过期/已废弃',1,'CRM 系统','2026-10-12 08:00:00'),
 -- 12 在途（一签多 VIN：与任务 13 同属发运申请 APPLY-20261020-001，一份电子签覆盖两台车）
 ('FY202610200001','APPLY-20261020-001','SO-2610-0113','郑州中昊汽车贸易有限公司','华中','张倩','+8613700000002','河南省郑州市','郑州市管城回族区经开第十七大街66号','+8613612340017',
  '深向科技合肥工厂','合肥整车库','送车','合肥市包河区上海路88号','2026-10-20','2026-10-20 14:40:00','2026-10-20 15:05:00',NULL,NULL,
@@ -301,7 +302,7 @@ INSERT INTO task_status_log (task_id, task_no, from_status, to_status, source, o
 (11,'FY202610120001','CARRIER_ACCEPTED','PICKED','SQ','狮桥物流','司机陈建国确认提车发运，提车照片已同步','["/static/uploads/demo/pickup-loading.jpg","/static/uploads/20261022/afcadc04-7aaf-481f-81b3-76671ed8fac2.jpg","/static/uploads/20261023/74a4cb1b-7a8e-44dc-8622-5d577942144d.jpg","/static/uploads/20261021/b914d192-191e-43e5-97bc-c4685de98a76.jpg"]','狮桥物流','2026-10-12 10:10:00'),
 (11,'FY202610120001','PICKED','OUTBOUND','WMS','WMS 系统','WMS出库回传，车辆已出库',NULL,'WMS 系统','2026-10-12 10:15:00'),
 (11,'FY202610120001','OUTBOUND','IN_TRANSIT','SQ','狮桥物流','司机陈建国确认提车发运，首次位置回传：合肥市 G3京台高速，时速 60km/h',NULL,'狮桥物流','2026-10-12 10:30:00'),
-(11,'FY202610120001','IN_TRANSIT','CANCELLED','CRM','CRM 系统','CRM同步取消：在途取消，客户改自提，关联电子签已置为已取消',NULL,'CRM 系统','2026-10-12 11:00:00'),
+(11,'FY202610120001','IN_TRANSIT','CANCELLED','CRM','CRM 系统','CRM同步取消：在途取消，客户改自提，关联电子签已置为已过期/已废弃',NULL,'CRM 系统','2026-10-12 11:00:00'),
 -- 任务12 在途（一签多 VIN）
 (12,'FY202610200001',NULL,'WAIT_DISPATCH','CRM','CRM 系统','接收CRM发运申请，生成待派单任务',NULL,'CRM 系统','2026-10-20 09:10:00'),
 (12,'FY202610200001','WAIT_DISPATCH','DISPATCHED','STP','系统管理员','派单至承运商：安捷整车运输有限公司',NULL,'系统管理员','2026-10-20 10:00:00'),
@@ -375,25 +376,141 @@ INSERT INTO freight_adjust_log (freight_bill_id, freight_no, before_freight, aft
 -- ---------------------------------------------------------------------
 -- 9. 电子签台账（签署状态为 CRM 原文全量透传）
 --    存在时机口径：物流交接单于承运商提车（在途）后由 CRM 同步；客户交接单于司机到达后由 CRM 同步；
---    任务取消时活跃明细联动置已取消；更换电子签时旧活跃明细置已更换。
+--    任务取消时活跃明细联动置已过期/已废弃；更换电子签时旧活跃明细置已过期/已废弃。
 --    ES202610200001 一签双 VIN 按 VIN 拆两行明细；任务 8 演示更换（ES202610190001 已被 ES202610150001 更换）。
 -- ---------------------------------------------------------------------
 INSERT INTO esign_record
 (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party, initiate_time, sign_status, sign_time, create_name, create_time) VALUES
 -- 任务 12/13 在途：一签双 VIN，物流交接单待物流签署
-('ES202610200001',12,'FY202610200001','LZXBCGH48P1D20013','APPLY-20261020-001','物流电子签','承运商提车后在途','安捷整车运输有限公司','2026-10-20 15:10:00','深向-物流-待物流签署',NULL,'CRM 系统','2026-10-20 15:10:00'),
-('ES202610200001',13,'FY202610200002','LZXBCGH48P1D20014','APPLY-20261020-001','物流电子签','承运商提车后在途','安捷整车运输有限公司','2026-10-20 15:10:00','深向-物流-待物流签署',NULL,'CRM 系统','2026-10-20 15:10:00'),
+('ES202610200001',12,'FY202610200001','LZXBCGH48P1D20013','APPLY-20261020-001','物流电子签','承运商提车后在途','安捷整车运输有限公司','2026-10-20 15:10:00','深向-物流:已完成签署','2026-10-20 16:00:00','CRM 系统','2026-10-20 15:10:00'),
+('ES202610200001',13,'FY202610200002','LZXBCGH48P1D20014','APPLY-20261020-001','物流电子签','承运商提车后在途','安捷整车运输有限公司','2026-10-20 15:10:00','深向-物流:已完成签署','2026-11-09 17:32:08','CRM 系统','2026-10-20 15:10:00'),
 -- 任务 8 在途：物流交接单更换演示（旧签已更换，当前签待物流签署）
-('ES202610190001',8,'FY202610150001','LZXBCGH48P1D20009','APPLY-20261015-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-15 15:40:00','已更换',NULL,'CRM 系统','2026-10-15 15:40:00'),
-('ES202610150001',8,'FY202610150001','LZXBCGH48P1D20009','APPLY-20261015-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-15 16:00:00','深向-物流-待物流签署',NULL,'CRM 系统','2026-10-15 16:00:00'),
+('ES202610190001',8,'FY202610150001','LZXBCGH48P1D20009','APPLY-20261015-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-15 15:40:00','已过期/已废弃',NULL,'CRM 系统','2026-10-15 15:40:00'),
+('ES202610150001',8,'FY202610150001','LZXBCGH48P1D20009','APPLY-20261015-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-15 16:00:00','深向-物流:待物流签署',NULL,'CRM 系统','2026-10-15 16:00:00'),
 -- 任务 9 已到达：物流交接单提车后已完成签署；客户交接单到达后待客户签署
 ('ES202610140001',9,'FY202610140001','LZXBCGH48P1D20010','APPLY-20261014-001','物流电子签','承运商提车后在途','安捷整车运输有限公司','2026-10-14 14:10:00','深向-物流:已完成签署','2026-10-14 20:00:00','CRM 系统','2026-10-14 14:10:00'),
-('ES202610140002',9,'FY202610140001','LZXBCGH48P1D20010','APPLY-20261014-001','客户电子签','司机到达交付地','安捷整车、客户','2026-10-18 10:35:00','深向-物流-客户-待客户签署',NULL,'CRM 系统','2026-10-18 10:35:00'),
+('ES202610140002',9,'FY202610140001','LZXBCGH48P1D20010','APPLY-20261014-001','客户电子签','司机到达交付地','安捷整车、客户','2026-10-18 10:35:00','已完成签署','2026-11-10 09:30:00','CRM 系统','2026-10-18 10:35:00'),
 -- 任务 10 已完结：物流交接单与客户交接单均已完成签署
 ('ES202610130001',10,'FY202610130001','LZXBCGH48P1D20011','APPLY-20261013-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-13 14:25:00','深向-物流:已完成签署','2026-10-13 20:00:00','CRM 系统','2026-10-13 14:25:00'),
 ('ES202610130002',10,'FY202610130001','LZXBCGH48P1D20011','APPLY-20261013-001','客户电子签','司机到达交付地','狮桥物流、客户','2026-10-14 09:40:00','已完成签署','2026-10-14 16:20:00','CRM 系统','2026-10-14 09:40:00'),
--- 任务 11 在途取消：物流交接单随任务取消联动置已取消
-('ES202610120001',11,'FY202610120001','LZXBCGH48P1D20012','APPLY-20261012-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-12 10:35:00','已取消',NULL,'CRM 系统','2026-10-12 10:35:00');
+-- 任务 11 在途取消：物流交接单随任务取消联动置已过期/已废弃
+('ES202610120001',11,'FY202610120001','LZXBCGH48P1D20012','APPLY-20261012-001','物流电子签','承运商提车后在途','狮桥物流股份有限公司','2026-10-12 10:35:00','已过期/已废弃',NULL,'CRM 系统','2026-10-12 10:35:00');
+
+-- 目标签主记录与分步时间、签署方信息对齐。
+UPDATE esign_record
+SET logistics_sign_time = '2026-11-09 17:32:08',
+    customer_sign_time = '2026-11-10 09:30:00',
+    party_consignor = '深向',
+    party_carrier = '安捷整车运输有限公司',
+    party_customer = '济南明湖汽车贸易有限公司',
+    update_name = '数据修复'
+WHERE esign_id = 'ES202610140002' AND vin = 'LZXBCGH48P1D20010';
+
+UPDATE esign_record
+SET logistics_sign_time = '2026-10-20 16:00:00',
+    party_consignor = '深向', party_carrier = '安捷整车运输有限公司', update_name = '数据修复'
+WHERE esign_id = 'ES202610200001' AND vin = 'LZXBCGH48P1D20013';
+UPDATE esign_record
+SET logistics_sign_time = '2026-11-09 17:32:08',
+    party_consignor = '深向', party_carrier = '安捷整车运输有限公司', update_name = '数据修复'
+WHERE esign_id = 'ES202610200001' AND vin = 'LZXBCGH48P1D20014';
+
+-- 四条异常演示明细：物流签 ID 过期、物流签拒签、客户签 ID 过期、客户签拒签。
+INSERT INTO esign_record
+  (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
+   party_consignor, party_carrier, party_customer, initiate_time, sign_status,
+   sign_time, logistics_sign_time, customer_sign_time, create_name, create_time, update_name)
+SELECT 'ES202611230101', 14, 'FY20261123101', 'LDEMO202611230001', 'DEMO-TRACK-APPLY-20261123-101',
+       '物流电子签', '电子签 ID 过期', '狮桥物流股份有限公司', '深向', '狮桥物流股份有限公司', NULL,
+       '2026-11-23 10:00:00', '已过期/已废弃', NULL, NULL, NULL, 'CRM 系统', '2026-11-23 10:00:00', 'CRM 系统'
+WHERE NOT EXISTS (SELECT 1 FROM esign_record WHERE esign_id = 'ES202611230101' AND vin = 'LDEMO202611230001');
+INSERT INTO esign_record
+  (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
+   party_consignor, party_carrier, party_customer, initiate_time, sign_status,
+   sign_time, logistics_sign_time, customer_sign_time, create_name, create_time, update_name)
+SELECT 'ES202611230102', 15, 'FY20261123102', 'LDEMO202611230002', 'DEMO-TRACK-APPLY-20261123-102',
+       '物流电子签', '物流拒签', '狮桥物流股份有限公司', '深向', '狮桥物流股份有限公司', NULL,
+       '2026-11-23 11:00:00', '已过期/已废弃', NULL, NULL, NULL, 'CRM 系统', '2026-11-23 11:00:00', 'CRM 系统'
+WHERE NOT EXISTS (SELECT 1 FROM esign_record WHERE esign_id = 'ES202611230102' AND vin = 'LDEMO202611230002');
+INSERT INTO esign_record
+  (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
+   party_consignor, party_carrier, party_customer, initiate_time, sign_status,
+   sign_time, logistics_sign_time, customer_sign_time, create_name, create_time, update_name)
+SELECT 'ES202610200002', 12, 'FY202610200001', 'LZXBCGH48P1D20013', 'APPLY-20261020-001',
+       '客户电子签', '电子签 ID 过期', '安捷整车、客户', '深向', '安捷整车运输有限公司', '郑州中昊汽车贸易有限公司',
+       '2026-10-20 16:10:00', '已过期/已废弃', NULL, '2026-10-20 17:00:00', NULL, 'CRM 系统', '2026-10-20 16:10:00', 'CRM 系统'
+WHERE NOT EXISTS (SELECT 1 FROM esign_record WHERE esign_id = 'ES202610200002' AND vin = 'LZXBCGH48P1D20013');
+INSERT INTO esign_record
+  (esign_id, task_id, task_no, vin, apply_no, sign_type, trigger_node, sign_party,
+   party_consignor, party_carrier, party_customer, initiate_time, sign_status,
+   sign_time, logistics_sign_time, customer_sign_time, create_name, create_time, update_name)
+SELECT 'ES202611090001', 13, 'FY202610200002', 'LZXBCGH48P1D20014', 'APPLY-20261020-001',
+       '客户电子签', '客户拒签', '安捷整车、客户', '深向', '安捷整车运输有限公司', '郑州中昊汽车贸易有限公司',
+       '2026-11-09 18:00:00', '已过期/已废弃', NULL, '2026-11-09 19:00:00', NULL, 'CRM 系统', '2026-11-09 18:00:00', 'CRM 系统'
+WHERE NOT EXISTS (SELECT 1 FROM esign_record WHERE esign_id = 'ES202611090001' AND vin = 'LZXBCGH48P1D20014');
+
+-- 目标签与物流前置签的完整流转。
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流-客户:待物流签署' AS sign_status, '2026-10-15 18:45:00' AS event_time
+  UNION ALL SELECT '深向-物流-客户:待客户签署', '2026-11-09 17:32:08'
+  UNION ALL SELECT '已完成签署', '2026-11-10 09:30:00'
+) steps
+WHERE e.esign_id = 'ES202610140002' AND e.vin = 'LZXBCGH48P1D20010'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流:待物流签署' AS sign_status, '2026-10-20 15:10:00' AS event_time
+  UNION ALL SELECT '深向-物流:已完成签署', '2026-10-20 16:00:00'
+) steps
+WHERE e.esign_id = 'ES202610200001' AND e.vin = 'LZXBCGH48P1D20013'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流:待物流签署' AS sign_status, '2026-10-20 15:10:00' AS event_time
+  UNION ALL SELECT '深向-物流:已完成签署', '2026-11-09 17:32:08'
+) steps
+WHERE e.esign_id = 'ES202610200001' AND e.vin = 'LZXBCGH48P1D20014'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
+
+-- 异常签的完整流转：待签署步骤不省略，最后统一为已过期/已废弃（PRD 状态集无已取消）。
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流:待物流签署' AS sign_status, '2026-11-23 10:00:00' AS event_time
+  UNION ALL SELECT '已过期/已废弃', '2026-11-23 18:00:00'
+) steps
+WHERE e.esign_id = 'ES202611230101' AND e.vin = 'LDEMO202611230001'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流:待物流签署' AS sign_status, '2026-11-23 11:00:00' AS event_time
+  UNION ALL SELECT '已过期/已废弃', '2026-11-23 12:00:00'
+) steps
+WHERE e.esign_id = 'ES202611230102' AND e.vin = 'LDEMO202611230002'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流-客户:待物流签署' AS sign_status, '2026-10-20 16:10:00' AS event_time
+  UNION ALL SELECT '深向-物流-客户:待客户签署', '2026-10-20 17:00:00'
+  UNION ALL SELECT '已过期/已废弃', '2026-10-21 09:00:00'
+) steps
+WHERE e.esign_id = 'ES202610200002' AND e.vin = 'LZXBCGH48P1D20013'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
+INSERT INTO esign_flow (vin, esign_id, esign_record_id, sign_status, event_time)
+SELECT e.vin, e.esign_id, e.id, steps.sign_status, steps.event_time
+FROM esign_record e JOIN (
+  SELECT '深向-物流-客户:待物流签署' AS sign_status, '2026-11-09 18:00:00' AS event_time
+  UNION ALL SELECT '深向-物流-客户:待客户签署', '2026-11-09 19:00:00'
+  UNION ALL SELECT '已过期/已废弃', '2026-11-10 09:00:00'
+) steps
+WHERE e.esign_id = 'ES202611090001' AND e.vin = 'LZXBCGH48P1D20014'
+  AND NOT EXISTS (SELECT 1 FROM esign_flow f WHERE f.esign_record_id = e.id AND f.esign_id = e.esign_id AND f.vin = e.vin AND f.sign_status = steps.sign_status);
 
 -- ---------------------------------------------------------------------
 -- 10. 单据序列号（对齐已占用号段；FY/YF/PD 按日重置，CAR 全局）

@@ -98,7 +98,7 @@ export type EsignStatus =
   | '深向-物流-客户:待客户签署'
   | '深向-物流-客户:待物流签署'
   | '已完成签署'
-  | '已废弃'
+  | '已过期/已废弃'
 
 /** 任务当前允许的操作（后端按状态计算，契约 3.1） */
 export type TaskAllowedAction = 'DISPATCH' | 'BATCH_DISPATCH' | 'EDIT_ROUTE' | 'CANCEL_DISPATCH' | 'REASSIGN'

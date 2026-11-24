@@ -21,7 +21,7 @@ router.get('/', wrap(async (req, res) => {
     query("SELECT COUNT(*) AS n, COALESCE(SUM(actual_freight), 0) AS amount FROM freight_bill WHERE deleted = 0 AND reconcile_status = 0"),
     query(`SELECT COUNT(DISTINCT e.esign_id) AS n FROM esign_record e
              LEFT JOIN shipping_task t ON t.id = e.task_id
-            WHERE e.deleted = 0 AND e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已废弃')
+            WHERE e.deleted = 0 AND e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已过期/已废弃')
               AND (t.id IS NULL OR t.status <> 'CANCELLED')`),
     query('SELECT COUNT(*) AS n FROM carrier WHERE deleted = 0 AND status = 1'),
     query('SELECT COUNT(*) AS n FROM driver WHERE deleted = 0 AND status = 1'),

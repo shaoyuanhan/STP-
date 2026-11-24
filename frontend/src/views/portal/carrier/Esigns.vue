@@ -34,6 +34,7 @@ const statusOptions: SelectOption[] = [
   { label: '深向-物流-客户:待客户签署', value: '深向-物流-客户:待客户签署' },
   { label: '深向-物流-客户:待物流签署', value: '深向-物流-客户:待物流签署' },
   { label: '已完成签署', value: '已完成签署' },
+  { label: '已过期/已废弃', value: '已过期/已废弃' },
 ]
 
 function kindOf(row: CarrierEsignRow) {

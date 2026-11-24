@@ -61,7 +61,7 @@ function esignWhere(q) {
   where.push(`e.sign_status NOT LIKE '深向-客户:%'`);
   where.push(`e.sign_status NOT LIKE '深向-客户-%'`);
   where.push(`(
-    e.sign_status = '已废弃'
+    e.sign_status = '已过期/已废弃'
     OR (e.sign_status IN ('深向-物流:待物流签署','深向-物流:已完成签署')
       AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED'))
     OR (e.sign_status IN ('深向-物流-客户:待客户签署','深向-物流-客户:待物流签署')
@@ -182,7 +182,7 @@ router.get('/party-carriers', wrap(async (_req, res) => {
   ok(res, rows.map((row) => String(row.name).trim()).filter(Boolean));
 }));
 
-/** 一台车的全部电子签流转，按时间从早到晚 */
+/** 一台车的全部电子签流转，按写入顺序（PRD 口径） */
 router.get('/flow', wrap(async (req, res) => {
   const vin = String(req.query.vin ?? '').trim();
   if (!vin) throw errParam('VIN 必填');
