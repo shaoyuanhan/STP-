@@ -23,6 +23,7 @@ const emit = defineEmits<{
 interface VehicleRow {
   key: number
   vin: string
+  orderNo: string
   vehicleModel: string
   engineConfig: string
   cabinType: string
@@ -52,6 +53,7 @@ let rowKey = 1
 
 const business = reactive({
   customerName: '',
+  applyNo: '',
   region: '',
   salesPerson: '',
   salesPhone: '',
@@ -103,6 +105,7 @@ function blankVehicle(): VehicleRow {
   return {
     key: rowKey,
     vin: '',
+    orderNo: '',
     vehicleModel: '',
     engineConfig: '',
     cabinType: '',
@@ -121,8 +124,9 @@ function blankVehicle(): VehicleRow {
   }
 }
 
-function reset() {
+function resetForm() {
   business.customerName = ''
+  business.applyNo = ''
   business.region = ''
   business.salesPerson = ''
   business.salesPhone = ''
@@ -212,6 +216,7 @@ function prefillEdit(detail: ShippingTaskDetail) {
   const task = detail.task
   const vehicle = detail.vehicles[0]
   business.customerName = task.customer_name || ''
+  business.applyNo = task.apply_no || ''
   business.region = task.region || ''
   business.salesPerson = task.sales_person || ''
   business.salesPhone = formatPhone(task.sales_phone, '')
@@ -230,6 +235,7 @@ function prefillEdit(detail: ShippingTaskDetail) {
   vehicles.value = [{
     ...blankVehicle(),
     vin: vehicle?.vin || '',
+    orderNo: vehicle?.order_no || '',
     vehicleModel: vehicle?.vehicle_model || '',
     engineConfig: vehicle?.engine_config || '',
     cabinType: vehicle?.cabin_type || '',
@@ -453,6 +459,7 @@ async function submit() {
         const result = await updateManualTask(props.editTaskId as number, {
           version: editDetail.value.task.version,
           customerName: business.customerName.trim(),
+          applyNo: business.applyNo.trim(),
           region: business.region.trim() || undefined,
           salesPerson: business.salesPerson.trim() || undefined,
           salesPhone: business.salesPhone.trim() || undefined,
@@ -472,6 +479,7 @@ async function submit() {
             phone: delivery.phone.trim(),
           },
           vehicle: {
+            orderNo: row.orderNo.trim(),
             vehicleModel: row.vehicleModel.trim() || undefined,
             engineConfig: row.engineConfig.trim() || undefined,
             cabinType: row.cabinType.trim() || undefined,
@@ -561,7 +569,7 @@ function close() {
 
 watch(() => props.show, (visible) => {
   if (!visible) return
-  reset()
+  resetForm()
   void loadRegions()
   if (isEdit.value) void loadEditDetail()
 })
@@ -651,6 +659,22 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         : null,
     ]),
   },
+  ...(isEdit.value ? [{
+    title: '订单号',
+    key: 'orderNo',
+    width: 168,
+    render: (row: VehicleRow) => (isCrmEdit.value
+      ? h('div', {
+        class: 'task-create__cell-ellipsis',
+        title: row.orderNo || undefined,
+      }, row.orderNo || '—')
+      : h(NInput, {
+        value: row.orderNo,
+        maxlength: 64,
+        placeholder: '可选',
+        onUpdateValue: (value: string) => { row.orderNo = value },
+      })),
+  }] : []),
   {
     title: '车型',
     key: 'vehicleModel',
@@ -778,6 +802,9 @@ onBeforeUnmount(() => {
           <div class="task-create__pairs">
             <n-form-item label="客户名称" path="customerName">
               <n-input v-model:value="business.customerName" maxlength="128" :disabled="isCrmEdit" placeholder="请输入客户名称" />
+            </n-form-item>
+            <n-form-item v-if="isEdit" label="发运申请号">
+              <n-input v-model:value="business.applyNo" maxlength="64" :disabled="isCrmEdit" placeholder="可选" />
             </n-form-item>
             <n-form-item label="大区">
               <n-input v-model:value="business.region" maxlength="64" :disabled="isCrmEdit" placeholder="可选" />
@@ -1043,6 +1070,11 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.task-create__table :deep(.task-create__cell-ellipsis) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .task-create__table :deep(.task-create__hint),
 .task-create__table :deep(.task-create__stock) {

@@ -587,6 +587,17 @@ router.put('/:id', wrap(async (req, res) => {
     }
 
     const customerName = routeText(b.customerName ?? b.customer_name, '客户名称', 128, true);
+    const applyNo = b.applyNo === undefined ? (task.apply_no ?? null) : routeText(b.applyNo, '发运申请号', 64);
+    const orderNo = v.orderNo === undefined && v.order_no === undefined
+      ? (vehicle.order_no ?? null)
+      : routeText(v.orderNo ?? v.order_no, '订单号', 64);
+    if (orderNo) {
+      const [dupOrder] = await conn.query(
+        'SELECT task_no FROM shipping_task WHERE order_no = ? AND deleted = 0 AND id <> ? LIMIT 1',
+        [orderNo, task.id],
+      );
+      if (dupOrder.length) throw errDup(`订单号 ${orderNo} 已存在任务 ${dupOrder[0].task_no}`);
+    }
     const region = routeText(b.region, '大区', 64);
     const salesPerson = routeText(b.salesPerson ?? b.sales_person, '销售人员姓名', 64);
     const salesPhone = assertPhone(b.salesPhone ?? b.sales_phone, { label: '销售人员联系方式', required: false });
@@ -619,7 +630,8 @@ router.put('/:id', wrap(async (req, res) => {
     const shipLocation = pickupAddress || task.ship_location;
 
     const before = {
-      customerName: task.customer_name, region: task.region, salesPerson: task.sales_person,
+      customerName: task.customer_name, applyNo: task.apply_no, orderNo: vehicle.order_no,
+      region: task.region, salesPerson: task.sales_person,
       salesPhone: task.sales_phone, expectedPickup: task.customer_expected_pickup_time, remark: task.remark,
       factory: task.factory, pickupArea: task.pickup_area, pickupAddress: task.pickup_address,
       pickupContact: task.pickup_contact, pickupPhone: task.pickup_phone,
@@ -629,7 +641,8 @@ router.put('/:id', wrap(async (req, res) => {
       cabinType: vehicle.cabin_type, planFreight: vehicle.plan_freight,
     };
     const after = {
-      customerName, region, salesPerson, salesPhone, expectedPickup: expected, remark,
+      customerName, applyNo, orderNo,
+      region, salesPerson, salesPhone, expectedPickup: expected, remark,
       factory, pickupArea, pickupAddress, pickupContact, pickupPhone,
       deliveryArea, deliveryAddress, receiverName, receiverPhone,
       vehicleModel, engineConfig, cabinType, planFreight,
@@ -637,7 +650,7 @@ router.put('/:id', wrap(async (req, res) => {
 
     await conn.query(
       `UPDATE shipping_task
-          SET customer_name = ?, region = ?, sales_person = ?, sales_phone = ?,
+          SET customer_name = ?, apply_no = ?, order_no = ?, region = ?, sales_person = ?, sales_phone = ?,
               customer_expected_pickup_time = ?, remark = ?, factory = ?,
               pickup_area = ?, pickup_address = ?, pickup_contact = ?, pickup_phone = ?, ship_location = ?,
               delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
@@ -646,7 +659,7 @@ router.put('/:id', wrap(async (req, res) => {
               version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
-        customerName, region, salesPerson, salesPhone,
+        customerName, applyNo, orderNo, region, salesPerson, salesPhone,
         expected, remark, factory,
         pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
@@ -657,9 +670,9 @@ router.put('/:id', wrap(async (req, res) => {
     );
     await conn.query(
       `UPDATE shipping_task_vehicle
-          SET vehicle_model = ?, engine_config = ?, cabin_type = ?, plan_freight = ?, ship_location = ?, update_name = ?
+          SET order_no = ?, vehicle_model = ?, engine_config = ?, cabin_type = ?, plan_freight = ?, ship_location = ?, update_name = ?
         WHERE task_id = ? AND deleted = 0`,
-      [vehicleModel, engineConfig, cabinType, planFreight, shipLocation, operator, task.id],
+      [orderNo, vehicleModel, engineConfig, cabinType, planFreight, shipLocation, operator, task.id],
     );
     await writeStatusLog(conn, {
       taskId: task.id,

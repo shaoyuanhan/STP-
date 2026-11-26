@@ -46,6 +46,7 @@ async function createManualTasks(body, operatorName) {
   const b = body || {};
   const customerName = text(field(b, 'customerName', 'customer_name'), 128);
   if (!customerName) throw errParam('客户名称必填');
+  const applyNo = text(field(b, 'applyNo', 'apply_no'), 64);
   const remark = text(field(b, 'remark', 'remark'), 500);
   if (field(b, 'remark', 'remark') && String(field(b, 'remark', 'remark')).trim().length > 500) {
     throw errParam('备注不能超过 500 字');
@@ -199,14 +200,14 @@ async function createManualTasks(body, operatorName) {
            start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
            plan_freight, mileage, route_mileage, predicted_arrive_time, status, wms_stock_status,
            wms_stock_checked_at, need_esign, remark, create_name, update_name)
-         VALUES (?, 'MANUAL', NULL, ?, ?, ?, ?, ?,
+         VALUES (?, 'MANUAL', ?, ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, ?, ?,
                  '送车', ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, 'WAIT_DISPATCH', ?,
                  ?, ?, ?, ?, ?)`,
         [
-          taskNo, vehicle.orderNo, customerName, region, salesPerson, salesPhone,
+          taskNo, applyNo, vehicle.orderNo, customerName, region, salesPerson, salesPhone,
           deliveryArea, deliveryAddress, receiverName, receiverPhone, taskFactory, storageLocation,
           vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
           start ? start[0] : null, start ? start[1] : null, end ? end[0] : null, end ? end[1] : null, expected,

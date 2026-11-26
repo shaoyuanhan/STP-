@@ -103,6 +103,7 @@ export function cancelManualTask(
 export interface ManualTaskEditPayload {
   version: number
   customerName: string
+  applyNo?: string
   region?: string
   salesPerson?: string
   salesPhone?: string
@@ -110,7 +111,7 @@ export interface ManualTaskEditPayload {
   remark?: string
   pickup: { factory?: string; area: string; address: string; contact: string; phone: string }
   delivery: { area: string; address: string; contact: string; phone: string }
-  vehicle: { vehicleModel?: string; engineConfig?: string; cabinType?: string; planFreight?: number }
+  vehicle: { orderNo?: string; vehicleModel?: string; engineConfig?: string; cabinType?: string; planFreight?: number }
 }
 
 export function updateManualTask(
