@@ -314,27 +314,6 @@ function destinationAddress(): string {
 
 let mileageTimer: number | undefined
 
-async function fillMileage(row: VehicleRow) {
-  const origin = originAddress(row)
-  const destination = destinationAddress()
-  const token = row.mileageToken + 1
-  row.mileageToken = token
-  if (!origin || !destination) {
-    row.mileage = ''
-    row.mileageStatus = ''
-    return
-  }
-  row.mileageStatus = 'loading'
-  const km = await previewRouteKm(origin, destination)
-  if (row.mileageToken !== token) return
-  if (km == null) {
-    row.mileageStatus = 'failed'
-    return
-  }
-  row.mileage = String(km)
-  row.mileageStatus = 'ready'
-}
-
 async function fillAllMileages() {
   const destination = destinationAddress()
   const groups = new Map<string, { origin: string; items: Array<{ row: VehicleRow; token: number }> }>()
@@ -376,14 +355,9 @@ function scheduleMileage(delay = 600) {
   }, delay)
 }
 
-function recalculateMileage(row: VehicleRow) {
-  row.mileage = ''
-  void fillMileage(row)
-}
-
 function mileageHint(row: VehicleRow): string {
   if (row.mileageStatus === 'loading') return '正在按导航测算…'
-  if (row.mileageStatus === 'failed') return '预览测算失败，可点重算'
+  if (row.mileageStatus === 'failed') return '预览测算失败，修改地址后自动重试'
   if (row.mileageStatus === 'ready') return '系统按起终点导航自动测算'
   return '填写起终点后自动测算'
 }
@@ -745,14 +719,8 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
   ...(edit ? [] : [{
     title: '操作',
     key: 'actions',
-    width: 220,
+    width: 140,
     render: (row: VehicleRow) => h('div', { class: 'action-buttons' }, [
-      h(NButton, {
-        text: true,
-        type: 'primary',
-        loading: row.mileageStatus === 'loading',
-        onClick: () => recalculateMileage(row),
-      }, { default: () => '重算' }),
       h(NCheckbox, {
         checked: row.ownOrigin,
         'onUpdate:checked': (value: boolean) => { row.ownOrigin = value },
@@ -920,7 +888,7 @@ onBeforeUnmount(() => {
           :data="vehicles"
           :row-key="vehicleRowKey"
           :expanded-row-keys="expandedKeys"
-          :scroll-x="isEdit ? 820 : 1040"
+          :scroll-x="isEdit ? 820 : 960"
           :bordered="false"
           :single-line="false"
         />
