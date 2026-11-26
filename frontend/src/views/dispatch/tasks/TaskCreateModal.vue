@@ -742,23 +742,21 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
       }),
     ]),
   },
-  {
+  ...(edit ? [] : [{
     title: '操作',
     key: 'actions',
-    width: edit ? 80 : 220,
-    render: (row) => h('div', { class: 'action-buttons' }, [
+    width: 220,
+    render: (row: VehicleRow) => h('div', { class: 'action-buttons' }, [
       h(NButton, {
         text: true,
         type: 'primary',
         loading: row.mileageStatus === 'loading',
         onClick: () => recalculateMileage(row),
       }, { default: () => '重算' }),
-      !edit
-        ? h(NCheckbox, {
-          checked: row.ownOrigin,
-          'onUpdate:checked': (value: boolean) => { row.ownOrigin = value },
-        }, { default: () => '单独起点' })
-        : null,
+      h(NCheckbox, {
+        checked: row.ownOrigin,
+        'onUpdate:checked': (value: boolean) => { row.ownOrigin = value },
+      }, { default: () => '单独起点' }),
       vehicles.value.length > 1
         ? h(NButton, {
           text: true,
@@ -767,7 +765,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         }, { default: () => '删除' })
         : null,
     ]),
-  },
+  }]),
   ]
 })
 
@@ -922,7 +920,7 @@ onBeforeUnmount(() => {
           :data="vehicles"
           :row-key="vehicleRowKey"
           :expanded-row-keys="expandedKeys"
-          :scroll-x="1040"
+          :scroll-x="isEdit ? 820 : 1040"
           :bordered="false"
           :single-line="false"
         />
