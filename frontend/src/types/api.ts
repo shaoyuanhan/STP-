@@ -101,7 +101,13 @@ export type EsignStatus =
   | '已过期/已废弃'
 
 /** 任务当前允许的操作（后端按状态计算，契约 3.1） */
-export type TaskAllowedAction = 'DISPATCH' | 'BATCH_DISPATCH' | 'EDIT_ROUTE' | 'CANCEL_DISPATCH' | 'REASSIGN'
+export type TaskAllowedAction =
+  | 'DISPATCH'
+  | 'BATCH_DISPATCH'
+  | 'EDIT_ROUTE'
+  | 'CANCEL_DISPATCH'
+  | 'REASSIGN'
+  | 'CANCEL_TASK'
 
 /** 派单记录动作（dispatch_record.action） */
 export type DispatchRecordAction = 'DISPATCH' | 'REASSIGN' | 'CANCEL_DISPATCH'
@@ -115,7 +121,7 @@ export type ExternalTaskRef = {
 }
 
 /** 状态日志来源（task_status_log.source） */
-export type StatusLogSource = 'STP' | 'CRM' | 'SQ' | 'CARRIER' | 'WMS'
+export type StatusLogSource = 'STP' | 'CRM' | 'SQ' | 'CARRIER' | 'WMS' | 'DRIVER'
 
 /** 取消派单原因（契约 3.1 / 字典 cancelReasons） */
 export const CANCEL_DISPATCH_REASONS: string[] = ['承运商无法履约', '调度调整', '其他']
@@ -447,7 +453,7 @@ export interface DriverOption {
 export interface ShippingTaskListItem extends AuditFields {
   id: number
   task_no: string
-  apply_no: string
+  apply_no?: string | null
   /** 订单号：一车一单唯一标识（CRM 下发，全局唯一） */
   order_no?: string | null
   /** 承运商接单返回的第三方运输单号 */
@@ -485,6 +491,12 @@ export interface ShippingTaskListItem extends AuditFields {
   delay_minutes?: number | null
   /** 准点情况，查询时计算，不落库 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
+  /** 任务来源：CRM 下发 / 手工创建 */
+  task_source?: 'CRM' | 'MANUAL' | null
+  /** 建单时 WMS 库存 */
+  wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | null
+  /** 1 提车后通知 CRM 建签，0 免创建 */
+  need_esign?: number | null
   status: TaskStatus
   /** 乐观锁版本，派单/取消派单/改派必传 */
   version: number
@@ -628,6 +640,8 @@ export interface ShippingTaskQuery extends PageQuery {
   plan_pickup_end?: string
   /** 对照预测到达：准点 / 晚点 / 超时 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | '' | null
+  task_source?: 'CRM' | 'MANUAL' | '' | null
+  wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | '' | null
 }
 
 export interface AddressSuggestion {
@@ -758,8 +772,10 @@ export interface TrackingTask {
   ship_location?: string | null
   delivery_address?: string | null
   plan_freight?: MoneyValue
-  /** 里程 km（CRM 发运申请下发） */
+  /** 里程 km（CRM 发运申请下发；手工单为空） */
   mileage?: number | string | null
+  /** 路线预算里程 km（起终点导航） */
+  route_mileage?: number | string | null
   status: TaskStatus
   /** 准点情况，查询时计算，不落库 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null

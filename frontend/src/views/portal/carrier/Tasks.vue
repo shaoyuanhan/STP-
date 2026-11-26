@@ -233,7 +233,10 @@ const baseColumns: DataTableColumns<PortalTask> = [
     key: 'mileage',
     width: 96,
     resizable: true,
-    render: (row) => (row.mileage === null || row.mileage === undefined || row.mileage === '' ? '-' : `${row.mileage} km`),
+    render: (row) => {
+      const km = row.mileage ?? row.route_mileage
+      return km === null || km === undefined || km === '' ? '-' : `${km} km`
+    },
   },
   {
     title: '计划运费',

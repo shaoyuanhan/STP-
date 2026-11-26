@@ -12,6 +12,8 @@ const cache = new Map<string, { km: number; expireAt: number }>()
 
 interface AmapEnvelope {
   status?: string
+  infocode?: string
+  info?: string
 }
 
 interface GeocodeData extends AmapEnvelope {
@@ -39,6 +41,25 @@ export interface DrivingPathResult {
   minutes: number
 }
 
+const MIN_REQUEST_INTERVAL_MS = 360
+const QPS_RETRY_DELAYS = [450, 900]
+let requestQueue: Promise<void> = Promise.resolve()
+let lastRequestAt = 0
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function scheduleAmapSlot(): Promise<void> {
+  const next = requestQueue.then(async () => {
+    const waitMs = lastRequestAt + MIN_REQUEST_INTERVAL_MS - Date.now()
+    if (waitMs > 0) await sleep(waitMs)
+    lastRequestAt = Date.now()
+  })
+  requestQueue = next.catch(() => {})
+  return next
+}
+
 async function amapGet<T extends AmapEnvelope>(
   path: string,
   params: Record<string, string>,
@@ -47,20 +68,29 @@ async function amapGet<T extends AmapEnvelope>(
   const url = new URL(`${BASE}${path}`)
   for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
   url.searchParams.set('key', KEY)
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000) })
-    if (!response.ok) return null
-    const data = (await response.json()) as T
-    return data?.status === '1' ? data : null
-  } catch {
-    return null
+  for (let attempt = 0; attempt <= QPS_RETRY_DELAYS.length; attempt += 1) {
+    if (attempt > 0) await sleep(QPS_RETRY_DELAYS[attempt - 1])
+    await scheduleAmapSlot()
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(8000) })
+      if (!response.ok) return null
+      const data = (await response.json()) as T
+      if (data?.status === '1') return data
+      if (data?.infocode === '10021' && attempt < QPS_RETRY_DELAYS.length) continue
+      return null
+    } catch {
+      return null
+    }
   }
+  return null
 }
 
 export interface RemainingRouteInput {
   status?: string | null
-  /** 出库时间：未出库不计算剩余时间 */
+  task_source?: string | null
+  /** 出库时间：未出库不计算剩余时间；手工单用提车时间表示已经发运 */
   outbound_date?: string | null
+  ship_time?: string | null
   start_longitude?: number | string | null
   start_latitude?: number | string | null
   /** 出库点位（提车/发运地点），无轨迹点时作为初始上报点 */
@@ -97,35 +127,88 @@ async function resolveDestination(input: RemainingRouteInput): Promise<string | 
   return data?.geocodes?.[0]?.location || null
 }
 
+const geocodeCache = new Map<string, { location: string; expireAt: number }>()
+const geocodeInflight = new Map<string, Promise<string | null>>()
+const drivingInflight = new Map<string, Promise<number | null>>()
+
+async function geocodeLocation(address: string): Promise<string | null> {
+  const text = address.trim()
+  if (!text) return null
+  const cached = geocodeCache.get(text)
+  if (cached && cached.expireAt > Date.now()) return cached.location
+  const pending = geocodeInflight.get(text)
+  if (pending) return pending
+
+  const promise = (async () => {
+    try {
+      const data = await amapGet<GeocodeData>('/v3/geocode/geo', { address: text })
+      const location = data?.geocodes?.[0]?.location || null
+      if (location) {
+        if (geocodeCache.size > 500) geocodeCache.clear()
+        geocodeCache.set(text, { location, expireAt: Date.now() + CACHE_TTL })
+      }
+      return location
+    } finally {
+      geocodeInflight.delete(text)
+    }
+  })()
+  geocodeInflight.set(text, promise)
+  return promise
+}
+
+/** 用详细地址预览驾车里程（km）。创建发运任务时展示，同一段路 10 分钟内不重复请求。 */
+export async function previewRouteKm(originAddress: string, destinationAddress: string): Promise<number | null> {
+  const [origin, destination] = await Promise.all([
+    geocodeLocation(originAddress),
+    geocodeLocation(destinationAddress),
+  ])
+  if (!origin || !destination) return null
+  return drivingDistanceKm(origin, destination)
+}
+
 /** 驾车导航距离（米 → km，保留 1 位小数）；相同起终点 10 分钟内复用结果 */
 async function drivingDistanceKm(origin: string, destination: string): Promise<number | null> {
   const cacheKey = `${origin}|${destination}`
   const cached = cache.get(cacheKey)
   if (cached && cached.expireAt > Date.now()) return cached.km
+  const pending = drivingInflight.get(cacheKey)
+  if (pending) return pending
 
-  const data = await amapGet<DrivingData>('/v3/direction/driving', {
-    origin,
-    destination,
-    extensions: 'base',
-    strategy: '0',
-  })
-  const meters = Number(data?.route?.paths?.[0]?.distance)
-  if (!Number.isFinite(meters)) return null
+  const promise = (async () => {
+    try {
+      const data = await amapGet<DrivingData>('/v3/direction/driving', {
+        origin,
+        destination,
+        extensions: 'base',
+        strategy: '0',
+      })
+      const meters = Number(data?.route?.paths?.[0]?.distance)
+      if (!Number.isFinite(meters)) return null
 
-  const km = Math.round(meters / 100) / 10
-  if (cache.size > 500) cache.clear()
-  cache.set(cacheKey, { km, expireAt: Date.now() + CACHE_TTL })
-  return km
+      const km = Math.round(meters / 100) / 10
+      if (cache.size > 500) cache.clear()
+      cache.set(cacheKey, { km, expireAt: Date.now() + CACHE_TTL })
+      return km
+    } finally {
+      drivingInflight.delete(cacheKey)
+    }
+  })()
+  drivingInflight.set(cacheKey, promise)
+  return promise
 }
 
 /**
- * 起点：最近一次上报点位；尚无上报点位时用 WMS 出库点（出库即视为首个上报点）
+ * 起点：最近一次上报点位；尚无上报点位时用发运起点。
+ * 手工单没有出库时间，提车后的 ship_time 视为已经发运。
  */
 async function resolveOrigin(input: RemainingRouteInput): Promise<string | null> {
   const track = toCoordinate(input.lastTrack?.longitude, input.lastTrack?.latitude)
   if (track) return track.join(',')
 
-  if (!input.outbound_date) return null
+  const manualDeparted = input.task_source === 'MANUAL'
+    && Boolean(input.ship_time)
+    && ['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(input.status || '')
+  if (!input.outbound_date && !manualDeparted) return null
 
   const start = toCoordinate(input.start_longitude, input.start_latitude)
   if (start) return start.join(',')

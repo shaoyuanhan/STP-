@@ -141,7 +141,7 @@ function money(value: string | number | null | undefined, fallback: string) {
               {{ detail.task.arrive_time ? datetime(detail.task.arrive_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="里程">
-              {{ detail.task.mileage != null ? `${detail.task.mileage} km` : '-' }}
+              {{ (detail.task.mileage ?? detail.task.route_mileage) != null ? `${detail.task.mileage ?? detail.task.route_mileage} km` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="计划运费">{{ money(detail.task.plan_freight, '-') }}</n-descriptions-item>
             <n-descriptions-item label="实际运费">{{ money(detail.task.actual_freight, '-') }}</n-descriptions-item>

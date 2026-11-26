@@ -8,20 +8,17 @@
 const { Router } = require('express');
 const { query, withTransaction, nextSeq } = require('../db');
 const {
-  wrap, ok, errParam, errBiz, errDup, errState, errNotFound,
+  wrap, ok, errParam, errBiz, errDup, errState, errNotFound, errAuth,
   pageOf, pageData, queryOf, cutStr, assertPhone,
 } = require('../helpers');
 const { geocodeAddress, suggestAddresses, drivingDistanceKm, fullAddress } = require('../services/amapRoute');
 const { buildSQDispatchPayload } = require('../services/sqDispatch');
 const { sendXlsx, text, dateOnly, dateTime } = require('../exporter');
 const { withStatusLogNames } = require('../services/taskFlow');
-const {
-  refreshRemainingMinutes,
-  predictedArriveTime,
-  shanghaiNowText,
-  timelinessSql,
-  TIMELINESS_LABELS,
-} = require('../services/taskEstimate');
+const { refreshRemainingMinutes, predictedArriveTime, shanghaiNowText, timelinessSql, TIMELINESS_LABELS } = require('../services/taskEstimate');
+const { createManualTasks } = require('../services/manualTaskCreate');
+const { checkWmsStock } = require('../services/wmsStock');
+const { batchDispatchSkipReason, shouldSyncDestination, chooseRouteMileage } = require('../services/taskOrigin');
 
 const router = Router();
 
@@ -35,10 +32,14 @@ const TASK_WRITE_ALIASES = {
 };
 
 /** 按状态计算前端可用操作（契约 3.1 版本控制节） */
-function allowedActions(status) {
-  if (status === 'WAIT_DISPATCH') return ['DISPATCH', 'BATCH_DISPATCH', 'EDIT_ROUTE'];
-  if (status === 'DISPATCHED') return ['CANCEL_DISPATCH', 'REASSIGN'];
-  return [];
+function allowedActions(taskOrStatus) {
+  const status = typeof taskOrStatus === 'string' ? taskOrStatus : taskOrStatus?.status;
+  const source = typeof taskOrStatus === 'string' ? '' : taskOrStatus?.task_source;
+  const actions = [];
+  if (status === 'WAIT_DISPATCH') actions.push('DISPATCH', 'BATCH_DISPATCH', 'EDIT_ROUTE');
+  if (status === 'WAIT_DISPATCH' && source === 'MANUAL') actions.push('CANCEL_TASK');
+  if (status === 'DISPATCHED') actions.push('CANCEL_DISPATCH', 'REASSIGN');
+  return actions;
 }
 
 /** 写任务状态流转日志（from_status 初始为 NULL；source: STP/CRM/SQ/WMS） */
@@ -96,12 +97,29 @@ async function resolveCarrierDispatchable(conn, { carrierId, externalCarrierId }
 const { verifyToken } = require('../services/security');
 const { loadAccess, applyTaskScope } = require('../services/access');
 
-async function accessOf(req) {
+function authPayloadOf(req) {
   const header = String(req.headers.authorization || '');
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const payload = verifyToken(token);
+  return verifyToken(token);
+}
+
+async function accessOf(req) {
+  const payload = authPayloadOf(req);
   if (!payload?.sub || payload.type === 'DRIVER') return null;
   return loadAccess(payload.sub);
+}
+
+function operatorNameOf(req) {
+  return cutStr(String(authPayloadOf(req)?.name || '').trim(), 64) || '系统管理员';
+}
+
+async function requirePerm(req, code) {
+  const access = await accessOf(req);
+  if (!access) throw errAuth('请先登录');
+  if (access.roleKind !== 'SUPER' && !(access.permissions || []).includes(code)) {
+    throw errBiz('没有该操作权限');
+  }
+  return access;
 }
 
 const TASK_QUERY_ALIASES = {
@@ -115,6 +133,8 @@ const TASK_QUERY_ALIASES = {
   startTime: 'start_date',
   endTime: 'end_date',
   timeliness: 'timeliness',
+  taskSource: 'task_source',
+  wmsStockStatus: 'wms_stock_status',
 };
 const TASK_STATUS_BY_CODE = {
   1: 'WAIT_DISPATCH',
@@ -137,7 +157,7 @@ function taskQuery(req) {
 }
 
 function taskWhere(q, access, nowText) {
-  const { task_no = '', apply_no = '', order_no = '', vin = '', customer_name = '', status = '', carrier_id = '', start_date = '', end_date = '', plan_pickup_start = '', plan_pickup_end = '', timeliness = '' } = q;
+  const { task_no = '', apply_no = '', order_no = '', vin = '', customer_name = '', status = '', carrier_id = '', start_date = '', end_date = '', plan_pickup_start = '', plan_pickup_end = '', timeliness = '', task_source = '', wms_stock_status = '' } = q;
   const where = ['t.deleted = 0'];
   const params = [];
   applyTaskScope(where, params, access);
@@ -150,6 +170,14 @@ function taskWhere(q, access, nowText) {
   }
   if (customer_name) where.push('t.customer_name LIKE ?'), params.push(`%${customer_name}%`);
   if (status) where.push('t.status = ?'), params.push(status);
+  if (task_source) {
+    if (!['CRM', 'MANUAL'].includes(task_source)) throw errParam('任务来源筛选值不正确');
+    where.push('t.task_source = ?'), params.push(task_source);
+  }
+  if (wms_stock_status) {
+    if (!['IN_STOCK', 'NO_STOCK'].includes(wms_stock_status)) throw errParam('库存状态筛选值不正确');
+    where.push('t.wms_stock_status = ?'), params.push(wms_stock_status);
+  }
   if (carrier_id) where.push('t.carrier_id = ?'), params.push(Number(carrier_id));
   if (start_date) where.push('t.create_time >= ?'), params.push(`${start_date} 00:00:00`);
   if (end_date) where.push('t.create_time <= ?'), params.push(`${end_date} 23:59:59`);
@@ -172,7 +200,7 @@ function taskSelect(nowText) {
          t.delivery_address, t.plan_freight, t.mileage, t.route_mileage, t.actual_mileage, c.carrier_name, d.driver_name,
          t.plan_pickup_date, t.estimated_arrive_time, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time, t.cancel_time,
          t.predicted_arrive_time, t.remaining_minutes, t.delay_minutes,
-         t.status, t.create_time, t.version,
+         t.status, t.task_source, t.wms_stock_status, t.need_esign, t.create_time, t.version,
          ${timelinessSql(nowText)} AS timeliness
   FROM shipping_task t
   LEFT JOIN carrier c ON c.id = t.carrier_id
@@ -194,13 +222,16 @@ const TASK_STATUS_LABELS = {
 /** 导出列（与列表展示一致） */
 const TASK_EXPORT_COLUMNS = [
   { header: '任务单号', value: (r) => r.task_no, width: 20 },
-  { header: '发运申请号', value: (r) => text(r.apply_no), width: 20 },
+  { header: '任务来源', value: (r) => (r.task_source === 'MANUAL' ? '手工' : 'CRM'), width: 12 },
+  { header: '发运申请号', value: (r) => text(r.apply_no, '—'), width: 20 },
   { header: '客户名称', value: (r) => text(r.customer_name), width: 20 },
   { header: '发运地点', value: (r) => text(r.ship_location), width: 20 },
   { header: '交付地区', value: (r) => text(r.delivery_address), width: 34 },
   { header: '承运商', value: (r) => text(r.carrier_name), width: 24 },
   { header: '司机', value: (r) => text(r.driver_name), width: 12 },
   { header: '任务状态', value: (r) => TASK_STATUS_LABELS[r.status] || r.status, width: 14 },
+  { header: 'WMS库存', value: (r) => (r.wms_stock_status === 'IN_STOCK' ? '在库' : r.wms_stock_status === 'NO_STOCK' ? '无库存' : '-'), width: 12 },
+  { header: '电子签', value: (r) => (Number(r.need_esign) === 0 ? '免创建' : '需要'), width: 12 },
   { header: '计划运费（元）', value: (r) => r.plan_freight, type: 'number', width: 14 },
   { header: '创建时间', value: (r) => dateTime(r.create_time), width: 18 },
   { header: '计划提车日期', value: (r) => dateOnly(r.plan_pickup_date), width: 14 },
@@ -315,7 +346,7 @@ router.get('/:id', wrap(async (req, res) => {
     statusLogs: withStatusLogNames(statusLogs),
     tracks,
     esigns,
-    allowedActions: allowedActions(task.status),
+    allowedActions: allowedActions(task),
   });
 }));
 
@@ -331,6 +362,62 @@ function routeArea(value, label) {
   const normalized = textValue.split(/[|｜/／>＞、]+/).map((part) => part.trim()).filter(Boolean).join('|');
   if (!normalized) throw errParam(`${label}必填`);
   return normalized;
+}
+
+function coordinatePair(lng, lat) {
+  if (lng == null || lng === '' || lat == null || lat === '') return null;
+  const a = Number(lng);
+  const b = Number(lat);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return [a, b];
+}
+
+/** 同一申请号里，待派单任务的终点跟着本次编辑一起改。已派单及之后不动。 */
+async function syncSiblingDestinations(conn, source, destination) {
+  if (!source.apply_no) return 0;
+  const [siblings] = await conn.query(
+    `SELECT * FROM shipping_task
+      WHERE apply_no = ? AND id <> ? AND deleted = 0 AND status = 'WAIT_DISPATCH'
+      FOR UPDATE`,
+    [source.apply_no, source.id],
+  );
+  let count = 0;
+  for (const sibling of siblings) {
+    if (!shouldSyncDestination(source, sibling)) continue;
+    let start = coordinatePair(sibling.start_longitude, sibling.start_latitude);
+    if (!start) {
+      start = await geocodeAddress(fullAddress(sibling.pickup_area, sibling.pickup_address, sibling.ship_location));
+    }
+    if (!start) throw errBiz(`同申请任务 ${sibling.task_no} 的提车地址无法解析，终点未保存`);
+    if (!destination.end) throw errBiz('交付地址无法解析，请检查省市区与详细地址后重试');
+    const driven = await drivingDistanceKm(start.join(','), destination.end.join(','));
+    const routeMileage = chooseRouteMileage(driven, sibling.mileage);
+    if (routeMileage == null) throw errBiz(`暂时无法计算同申请任务 ${sibling.task_no} 的路线里程，终点未保存`);
+    const predicted = predictedArriveTime(sibling.create_time, routeMileage, sibling.pickup_area, destination.deliveryArea);
+    await conn.query(
+      `UPDATE shipping_task
+          SET delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
+              end_longitude = ?, end_latitude = ?, route_mileage = ?, predicted_arrive_time = ?,
+              version = version + 1, update_name = '系统管理员'
+        WHERE id = ? AND version = ?`,
+      [
+        destination.deliveryArea, destination.deliveryAddress, destination.receiverName, destination.receiverPhone,
+        destination.end[0], destination.end[1], routeMileage, predicted,
+        sibling.id, sibling.version,
+      ],
+    );
+    await writeStatusLog(conn, {
+      taskId: sibling.id,
+      taskNo: sibling.task_no,
+      fromStatus: 'WAIT_DISPATCH',
+      toStatus: 'WAIT_DISPATCH',
+      source: 'STP',
+      operator: '系统管理员',
+      remark: `同申请 ${source.task_no} 修改终点，待派单任务同步为 ${destination.deliveryAddress}`,
+    });
+    count += 1;
+  }
+  return count;
 }
 
 router.put('/:id/route', wrap(async (req, res) => {
@@ -410,20 +497,33 @@ router.put('/:id/route', wrap(async (req, res) => {
       receiverPhone: task.receiver_phone,
     };
 
+    const shipLocation = editPickup ? (pickupAddress || task.ship_location) : task.ship_location;
     await conn.query(
       `UPDATE shipping_task
           SET pickup_area = ?, pickup_address = ?, pickup_contact = ?, pickup_phone = ?,
+              ship_location = ?,
               delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               start_longitude = ?, start_latitude = ?, end_longitude = ?, end_latitude = ?,
               route_mileage = ?, predicted_arrive_time = ?, version = version + 1, update_name = '系统管理员'
         WHERE id = ? AND version = ?`,
       [
-        pickupArea, pickupAddress, pickupContact, pickupPhone,
+        pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
         start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
         routeMileage, predicted, task.id, task.version,
       ]
     );
+    if (editPickup) {
+      await conn.query(
+        'UPDATE shipping_task_vehicle SET ship_location = ? WHERE task_id = ? AND deleted = 0',
+        [shipLocation, task.id],
+      );
+    }
+    if (deliveryChanged) {
+      await syncSiblingDestinations(conn, task, {
+        deliveryArea, deliveryAddress, receiverName, receiverPhone, end,
+      });
+    }
     await writeStatusLog(conn, {
       taskId: task.id,
       taskNo: task.task_no,
@@ -450,6 +550,50 @@ router.put('/:id/route', wrap(async (req, res) => {
     route_mileage: result.routeMileage,
     predicted_arrive_time: result.predicted,
   }, `${sectionLabel}保存成功`);
+}));
+
+// ============ 手工建单：库存预检 / 创建 / 取消 ============
+router.post('/wms-stock-check', wrap(async (req, res) => {
+  await requirePerm(req, 'tasks:create');
+  const vins = req.body?.vins ?? req.body?.vin;
+  const list = await checkWmsStock(Array.isArray(vins) ? vins : [vins]);
+  ok(res, { list });
+}));
+
+router.post('/', wrap(async (req, res) => {
+  await requirePerm(req, 'tasks:create');
+  const result = await createManualTasks(req.body, operatorNameOf(req));
+  ok(res, result, `已创建 ${result.tasks.length} 个发运任务`);
+}));
+
+router.post('/:id/cancel', wrap(async (req, res) => {
+  await requirePerm(req, 'tasks:manual-cancel');
+  const operator = operatorNameOf(req);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
+  const result = await withTransaction(async (conn) => {
+    const task = await lockTask(conn, id);
+    assertVersion(task, req.body?.version);
+    if (task.task_source !== 'MANUAL') throw errBiz('CRM 下发的任务不能在 STP 里直接取消');
+    if (task.status === 'CANCELLED') {
+      return { task_id: task.id, task_no: task.task_no, status: 'CANCELLED', version: Number(task.version), idempotent: true };
+    }
+    if (task.status === 'DISPATCHED') throw errState('请先取消派单，回到待派单后再取消任务');
+    if (task.status !== 'WAIT_DISPATCH') throw errState('仅待派单的手工任务可以取消');
+    const reason = cutStr(String(req.body?.reason ?? req.body?.cancelReason ?? '手工取消').trim(), 255) || '手工取消';
+    await conn.query(
+      `UPDATE shipping_task
+         SET status = 'CANCELLED', cancel_reason = ?, cancel_time = NOW(), version = version + 1, update_name = ?
+       WHERE id = ? AND version = ?`,
+      [reason, operator, task.id, task.version],
+    );
+    await writeStatusLog(conn, {
+      taskId: task.id, taskNo: task.task_no, fromStatus: 'WAIT_DISPATCH', toStatus: 'CANCELLED',
+      source: 'STP', operator, remark: `取消手工发运任务：${reason}`,
+    });
+    return { task_id: task.id, task_no: task.task_no, status: 'CANCELLED', version: Number(task.version) + 1, idempotent: false };
+  });
+  ok(res, result, result.idempotent ? '该任务已取消' : '手工任务已取消');
 }));
 
 // ============ 派单（契约 5.4：线路参考价只读，触发狮桥同步模拟） ============
@@ -492,7 +636,9 @@ router.post('/dispatch', wrap(async (req, res) => {
     external_carrier_id: result.carrier.external_carrier_id ?? null,
     plan_freight: result.task.plan_freight,
     dispatch_payload: result.dispatchPayload,
-  }, `派单成功，任务已同步狮桥发运系统并下发 WMS（${result.carrier.carrier_name}）`);
+  }, result.task.task_source === 'MANUAL'
+    ? `派单成功，已同步狮桥发运系统（手工单不下发 WMS）（${result.carrier.carrier_name}）`
+    : `派单成功，任务已同步狮桥发运系统并下发 WMS（${result.carrier.carrier_name}）`);
 }));
 
 // ============ 批量派单（契约 5.4：batch_no 同批相同，返回 dispatched/total_freight/skipped） ============
@@ -504,6 +650,7 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
 
   const skipped = [];
   let dispatched = 0;
+  let manualCount = 0;
   let totalFreight = 0;
   let resolvedCarrier = null;
   const dispatchPayloads = [];
@@ -528,8 +675,9 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
         if (e.code === 'D0002') { skipped.push({ task_id: idNum, task_no: '', reason: '任务不存在' }); continue; }
         throw e;
       }
-      if (task.status !== 'WAIT_DISPATCH') {
-        skipped.push({ task_id: idNum, task_no: task.task_no, reason: `当前状态不允许派单（${task.status}），仅「待派单」可派单` });
+      const skipReason = batchDispatchSkipReason(task);
+      if (skipReason) {
+        skipped.push({ task_id: idNum, task_no: task.task_no, reason: skipReason });
         continue;
       }
       if (!batchNo) batchNo = await nextSeq('PD', conn); // 批量派单批次号：PD+yyyyMMdd+4 位（同批相同）
@@ -548,6 +696,7 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
         source: 'STP', operator: '系统管理员', remark: `批量派单（批次 ${batchNo}）至承运商：${carrier.carrier_name}`,
       });
       dispatched += 1;
+      if (task.task_source === 'MANUAL') manualCount += 1;
       totalFreight += Number(task.plan_freight) || 0;
     }
   });
@@ -559,7 +708,7 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
     external_carrier_id: resolvedCarrier?.external_carrier_id ?? null,
     dispatch_payloads: dispatchPayloads,
     skipped,
-  }, `批量派单完成：成功 ${dispatched} 单` + (skipped.length ? `，跳过 ${skipped.length} 单` : ''));
+  }, `批量派单完成：成功 ${dispatched} 单` + (skipped.length ? `，跳过 ${skipped.length} 单` : '') + (manualCount ? `，其中 ${manualCount} 单为手工单，已同步狮桥、不下发 WMS` : ''));
 }));
 
 // ============ 取消派单（仅已派单即司机未接单 -> 待派单，契约 3.1/5.4） ============

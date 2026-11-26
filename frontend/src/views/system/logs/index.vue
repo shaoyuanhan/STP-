@@ -27,6 +27,7 @@ const OUTBOUND_BIZ_TYPES: Record<string, string> = {
   EXCEPTION_REVIEW_PUSH_SQ: '异常审批结果推送狮桥',
   RECEIPT_PUSH_CRM: '回单推送CRM',
   OUTBOUND_PUSH_WMS: '出库推送WMS',
+  ESIGN_CREATE_PUSH_CRM: '提车通知CRM创建电子签',
 }
 const OUTBOUND_API_NAMES: Record<string, string> = {
   TASK_PUSH_SQ: '/open-api/task/push',
@@ -34,6 +35,7 @@ const OUTBOUND_API_NAMES: Record<string, string> = {
   EXCEPTION_REVIEW_PUSH_SQ: '/open-api/transport-exception/review-result',
   RECEIPT_PUSH_CRM: '/open-api/receipt/push',
   OUTBOUND_PUSH_WMS: '/open-api/outbound/notify',
+  ESIGN_CREATE_PUSH_CRM: '/open-api/esign/create',
 }
 const INBOUND_BIZ_TYPES: Record<string, string> = {
   TASK_RECEIVE: '发运任务下发',

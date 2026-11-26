@@ -62,15 +62,14 @@ function clean(value: string | null | undefined): string {
   return (value ?? '').trim()
 }
 
-/** 纯入站触发（CRM 下发发运申请 / 生成待派单）不进入日志轴 */
+/** 纯入站触发（CRM 下发发运申请 / 生成待派单）不进入日志轴；手工建单 source=STP 保留展示 */
 export function isInboundTriggerLog(log: TransportLogInput): boolean {
   if (clean(log.to_status_name) === 'CRM 下发发运申请') return true
   const from = clean(log.from_status)
+  if (from) return false
+  if (clean(log.source).toUpperCase() === 'CRM') return true
   const remark = log.remark ?? ''
-  const inboundRemark = /下发发运申请|接收\s*CRM\s*发运申请/.test(remark)
-  if (inboundRemark && !from) return true
-  if (!from && (log.to_status === 'WAIT_DISPATCH' || log.to_status === 'PENDING')) return true
-  return false
+  return /下发发运申请|接收\s*CRM\s*发运申请/.test(remark)
 }
 
 /** 提车照片：优先结构化 photos，历史数据再从 remark 提取图片链接 */

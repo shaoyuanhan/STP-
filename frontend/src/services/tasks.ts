@@ -75,6 +75,30 @@ export function exportShippingTasks(query: ShippingTaskQuery = {}): Promise<stri
   return download('/shipping-tasks/export', params)
 }
 
+export interface WmsStockRow {
+  vin: string
+  inStock: boolean
+  stockStatus: 'IN_STOCK' | 'NO_STOCK'
+  warehouseName?: string | null
+  storageLocation?: string | null
+  checkedAt?: string
+}
+
+export function checkWmsStock(vins: string[]): Promise<ApiEnvelope<{ list: WmsStockRow[] }>> {
+  return postEnvelope<{ list: WmsStockRow[] }>('/shipping-tasks/wms-stock-check', { vins })
+}
+
+export function createShippingTasks(payload: Record<string, unknown>): Promise<ApiEnvelope<{ tasks: Array<Record<string, unknown>> }>> {
+  return postEnvelope('/shipping-tasks', payload)
+}
+
+export function cancelManualTask(
+  id: number,
+  payload: { version: number; reason?: string },
+): Promise<ApiEnvelope<{ task_id: number; task_no: string; status: string; version: number }>> {
+  return postEnvelope(`/shipping-tasks/${id}/cancel`, payload)
+}
+
 /** 派单（WAIT_DISPATCH→DISPATCHED；信封 message 为狮桥同步说明文案） */
 export function dispatchTask(payload: DispatchTaskPayload): Promise<ApiEnvelope<DispatchResult>> {
   return postEnvelope<DispatchResult>('/shipping-tasks/dispatch', payload)

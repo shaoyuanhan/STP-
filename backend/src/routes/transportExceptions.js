@@ -209,7 +209,20 @@ router.post('/:id/review', wrap(async (req, res) => {
     const reviewerId = Number(req.auth.sub) || null;
     const reviewerName = cutStr(req.auth.name || '系统管理员', 64);
 
-    if (result === 'APPROVED') {
+    const originFeedback = String(exception.report_no || '').startsWith('ORIGIN-');
+    if (result === 'APPROVED' && originFeedback) {
+      await conn.query(
+        `UPDATE transport_exception
+         SET status = 'APPROVED', before_predicted_arrive_time = ?, approved_arrive_time = ?,
+             review_comment = ?, reviewer_id = ?, reviewer_name = ?, review_time = NOW(), version = version + 1
+         WHERE id = ?`,
+        [
+          task.predicted_arrive_time, task.predicted_arrive_time,
+          reviewComment || '起点不一致仅作反馈，不调整预测到达',
+          reviewerId, reviewerName, id,
+        ],
+      );
+    } else if (result === 'APPROVED') {
       const { approvedArriveTime, delayMinutes: approvedDelayMinutes } = calculateApprovedTaskTiming(task, exception.delay_days);
       await conn.query(
         `UPDATE transport_exception
@@ -234,11 +247,13 @@ router.post('/:id/review', wrap(async (req, res) => {
       );
     }
     const [rows] = await conn.query(`${selectSql()} WHERE e.id = ?`, [id]);
-    await createExceptionReviewOutbound(conn, {
-      exception: rows[0],
-      task,
-      operator: { id: reviewerId, name: reviewerName },
-    });
+    if (!originFeedback) {
+      await createExceptionReviewOutbound(conn, {
+        exception: rows[0],
+        task,
+        operator: { id: reviewerId, name: reviewerName },
+      });
+    }
     return { row: rows[0], idempotent: false };
   });
 

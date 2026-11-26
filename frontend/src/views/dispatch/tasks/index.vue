@@ -3,14 +3,14 @@
  * 运输调度 - 发运任务（契约 5.4 / 既有需求 2/3/5/6）
  *
  * - 筛选：任务单号/订单号/发运申请号/VIN/客户名称/任务状态（9 态）/准晚点状态/承运商/计划提车日期/创建日期区间
- * - 列表（以列表1为准，恢复列表2补充字段）：任务单号/发运申请号/客户名称/发运地点/交付地区/承运商/司机/任务状态/计划运费（元）/创建时间/计划提车日期/司机提车时间/出库日期/到达时间/完结时间/取消时间/订单号/VIN/预计里程/实际里程/准点情况/延期时间，操作单行
+ * - 列表（以列表1为准，恢复列表2补充字段）：任务单号/任务来源/发运申请号/客户名称/发运地点/交付地区/承运商/司机/任务状态/计划运费（元）/创建时间/计划提车日期/司机提车时间/出库日期/到达时间/完结时间/取消时间/订单号/VIN/预计里程/实际里程/准点情况/延期时间，操作单行
  * - 里程口径：预计里程取起终点坐标计算距离（route_mileage），实际里程取任务起点到实际终点的计算距离（actual_mileage），空值显示「-」
  * - 行多选：仅「待派单」可勾选，选中后顶部「批量派单（N）」
  * - 派单/改派/取消派单携带列表行 version，D0001 冲突时提示并刷新列表
  */
 import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
 import type { DataTableColumns, DropdownOption, SelectOption } from 'naive-ui'
-import { NButton, NCheckbox, NDropdown } from 'naive-ui'
+import { NButton, NCheckbox, NDropdown, NTag, useDialog } from 'naive-ui'
 import { useMessage } from 'naive-ui'
 import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
@@ -22,10 +22,11 @@ import BatchDispatchModal from './BatchDispatchModal.vue'
 import CancelDispatchModal from './CancelDispatchModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
 import RouteEditModal from './RouteEditModal.vue'
+import TaskCreateModal from './TaskCreateModal.vue'
 import { splitVins } from './shared'
 import { can } from '@/services/portal'
 import { listCarriers } from '@/services/carriers'
-import { exportShippingTasks, listShippingTasks } from '@/services/tasks'
+import { exportShippingTasks, listShippingTasks, cancelManualTask } from '@/services/tasks'
 import { useDictionaryStore } from '@/stores/dictionary'
 import { dateOnly, datetime } from '@/utils/format'
 import type { ShippingTaskListItem, ShippingTaskQuery, TaskRouteSection, TaskStatus } from '@/types/api'
@@ -37,6 +38,7 @@ interface PageTableHandle {
 }
 
 const message = useMessage()
+const dialog = useDialog()
 const dictStore = useDictionaryStore()
 
 onMounted(() => {
@@ -74,6 +76,7 @@ const filter = reactive({
   carrier_id: null as number | null,
   range: null as [string, string] | null, // 创建日期区间
   planPickupRange: null as [string, string] | null,
+  task_source: null as 'CRM' | 'MANUAL' | null,
 })
 
 // 筛选区收起/展开：收起时仅显示首行高频字段，已填值不丢失
@@ -103,6 +106,7 @@ type AppliedQuery = {
   end_date?: string
   plan_pickup_start?: string
   plan_pickup_end?: string
+  task_source?: 'CRM' | 'MANUAL'
   _t: number
 }
 const applied = ref<AppliedQuery>({ _t: 0 })
@@ -121,6 +125,7 @@ function buildAppliedQuery(): AppliedQuery {
     end_date: filter.range?.[1],
     plan_pickup_start: filter.planPickupRange?.[0],
     plan_pickup_end: filter.planPickupRange?.[1],
+    task_source: filter.task_source ?? undefined,
     _t: Date.now(),
   }
 }
@@ -140,6 +145,7 @@ function handleReset() {
   filter.carrier_id = null
   filter.range = null
   filter.planPickupRange = null
+  filter.task_source = null
   applied.value = buildAppliedQuery()
 }
 
@@ -183,6 +189,7 @@ async function fetchTasks({ page, pageSize }: { page: number; pageSize: number }
     end_date: q.end_date,
     plan_pickup_start: q.plan_pickup_start,
     plan_pickup_end: q.plan_pickup_end,
+    task_source: q.task_source,
   })
   currentRows.value = result.list ?? []
   // 翻页/筛选后清空勾选（批量派单只作用于当前页快照）
@@ -260,6 +267,25 @@ function handleMoreAction(key: string | number, row: ShippingTaskListItem) {
   if (key === 'edit-pickup') openRouteEdit(row, 'pickup')
   if (key === 'edit-delivery') openRouteEdit(row, 'delivery')
   if (key === 'cancel-dispatch') openCancel(row)
+  if (key === 'cancel-task') confirmCancelTask(row)
+}
+
+function confirmCancelTask(row: ShippingTaskListItem) {
+  dialog.warning({
+    title: '取消任务',
+    content: `确认取消手工任务 ${row.task_no}？仅待派单可以取消。`,
+    positiveText: '取消任务',
+    negativeText: '返回',
+    onPositiveClick: async () => {
+      try {
+        const result = await cancelManualTask(row.id, { version: row.version })
+        message.success(result.message || '手工任务已取消')
+        refreshList()
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '取消失败')
+      }
+    },
+  })
 }
 
 function renderActions(row: ShippingTaskListItem) {
@@ -298,6 +324,9 @@ function renderActions(row: ShippingTaskListItem) {
   }
   if (row.status === 'DISPATCHED' && can('tasks:cancel')) {
     moreOptions.push({ label: '取消派单', key: 'cancel-dispatch' })
+  }
+  if (row.task_source === 'MANUAL' && row.status === 'WAIT_DISPATCH' && can('tasks:manual-cancel')) {
+    moreOptions.push({ label: '取消任务', key: 'cancel-task' })
   }
   if (moreOptions.length) {
     buttons.push(
@@ -352,7 +381,7 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
   {
     title: '任务单号',
     key: 'task_no',
-    width: 150,
+    width: 156,
     fixed: 'left',
     render: (row) =>
       h(
@@ -361,7 +390,28 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         { default: () => row.task_no },
       ),
   },
-  { title: '发运申请号', key: 'apply_no', width: 150 },
+  {
+    title: '任务来源',
+    key: 'task_source',
+    width: 88,
+    render: (row) =>
+      h(
+        NTag,
+        {
+          size: 'small',
+          bordered: false,
+          type: row.task_source === 'MANUAL' ? 'info' : 'default',
+        },
+        { default: () => (row.task_source === 'MANUAL' ? '手工' : 'CRM') },
+      ),
+  },
+  {
+    title: '发运申请号',
+    key: 'apply_no',
+    width: 150,
+    ellipsis: { tooltip: true },
+    render: (row) => row.apply_no || '—',
+  },
   {
     title: '客户名称',
     key: 'customer_name',
@@ -504,6 +554,7 @@ const tableScrollX = computed(() =>
 
 // ---------------- 派单 / 改派 / 取消派单 / 详情 ----------------
 const showRouteEditModal = ref(false)
+const showCreate = ref(false)
 const routeEditTask = ref<ShippingTaskListItem | null>(null)
 const routeEditSection = ref<TaskRouteSection>('pickup')
 
@@ -564,6 +615,8 @@ function refreshList() {
 
 <template>
   <div class="stp-page">
+    <TaskCreateModal v-show="showCreate" v-model:show="showCreate" @success="refreshList" />
+    <div v-show="!showCreate">
     <!-- 筛选栏 -->
     <n-card class="query-card" :bordered="false">
       <QueryBar>
@@ -585,6 +638,17 @@ function refreshList() {
             clearable
             :options="statusOptions"
             placeholder="请选择任务状态"
+          />
+        </QueryField>
+        <QueryField label="任务来源">
+          <n-select
+            v-model:value="filter.task_source"
+            clearable
+            :options="[
+              { label: 'CRM 下发', value: 'CRM' },
+              { label: '手工创建', value: 'MANUAL' },
+            ]"
+            placeholder="全部"
           />
         </QueryField>
         <QueryField label="准晚点状态">
@@ -653,6 +717,7 @@ function refreshList() {
     <!-- 列表 -->
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
+        <n-button v-if="can('tasks:create')" type="primary" @click="showCreate = true">新建发运任务</n-button>
         <n-button
           v-if="can('tasks:dispatch')"
           type="primary"
@@ -678,6 +743,7 @@ function refreshList() {
       @success="refreshList"
       @conflict="refreshList"
     />
+    </div>
 
     <!-- 派单 / 改派弹窗 -->
     <TaskDispatchModal

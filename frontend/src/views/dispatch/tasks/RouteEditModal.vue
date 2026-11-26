@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import type { AutoCompleteOption, CascaderOption, FormInst, FormRules } from 'naive-ui'
+import { computed, reactive, ref, watch } from 'vue'
+import type { FormInst, FormRules } from 'naive-ui'
 import { useMessage } from 'naive-ui'
-import { getShippingTask, listAddressSuggestions, updateTaskRoute } from '@/services/tasks'
+import { getShippingTask, updateTaskRoute } from '@/services/tasks'
 import { listPickupPointRegions } from '@/services/pickupPoints'
 import DetailSection from '@/components/DetailSection.vue'
+import RouteAddressFields from './RouteAddressFields.vue'
 import { formatPhone } from '@/utils/format'
 import type {
-  AddressSuggestion,
   RegionOption,
   ShippingTask,
   ShippingTaskListItem,
@@ -39,13 +39,6 @@ const regionLoading = ref(false)
 const regionLoadError = ref('')
 const regionAreaByCode = ref(new Map<string, string>())
 const regionCodeByArea = ref(new Map<string, string>())
-const addressSuggestions = ref<AddressSuggestion[]>([])
-const addressLoading = ref(false)
-const addressSearched = ref(false)
-const addressError = ref('')
-let addressTimer: ReturnType<typeof setTimeout> | undefined
-let addressRequestId = 0
-let suppressAddressSearch = false
 const form = reactive({
   region: null as string | null,
   address: '',
@@ -71,12 +64,6 @@ const originalPhone = computed(() => {
   const value = isPickup.value ? detailTask.value?.pickup_phone : detailTask.value?.receiver_phone
   return value ? formatPhone(value, '') : ''
 })
-const cascaderOptions = computed<CascaderOption[]>(() => regionOptions.value as CascaderOption[])
-const addressOptions = computed<AutoCompleteOption[]>(() => addressSuggestions.value.map((suggestion) => ({
-  label: suggestion.detail_address,
-  value: suggestion.formatted_address,
-  suggestion,
-})))
 
 const rules = computed<FormRules>(() => ({
   region: [{
@@ -124,90 +111,6 @@ function normalizeArea(value: string): string {
   return value.split(/[|｜/／>＞、]+/).map((part) => part.trim()).filter(Boolean).join('|')
 }
 
-function renderAddressOption(option: AutoCompleteOption) {
-  const suggestion = option.suggestion as AddressSuggestion
-  return h('div', {
-    class: 'route-edit__address-option',
-    title: suggestion.formatted_address,
-  }, [
-    h('div', { class: 'route-edit__address-name' }, suggestion.name),
-    h('div', { class: 'route-edit__address-detail' }, suggestion.formatted_address),
-  ])
-}
-
-function resetAddressSuggestions() {
-  addressRequestId += 1
-  if (addressTimer) clearTimeout(addressTimer)
-  addressTimer = undefined
-  addressSuggestions.value = []
-  addressLoading.value = false
-  addressSearched.value = false
-  addressError.value = ''
-  suppressAddressSearch = false
-}
-
-async function searchAddressSuggestions(keyword: string, requestId: number) {
-  if (requestId !== addressRequestId) return
-  addressLoading.value = true
-  try {
-    const list = await listAddressSuggestions(keyword)
-    if (requestId !== addressRequestId) return
-    addressSuggestions.value = list
-    addressSearched.value = true
-  } catch {
-    if (requestId !== addressRequestId) return
-    addressSuggestions.value = []
-    addressError.value = '地址联想暂不可用，请手动选择省市区'
-    addressSearched.value = true
-  } finally {
-    if (requestId === addressRequestId) addressLoading.value = false
-  }
-}
-
-function handleAddressInput(value: string | null) {
-  if (suppressAddressSearch) return
-  const keyword = String(value ?? '').trim()
-  addressRequestId += 1
-  const requestId = addressRequestId
-  if (addressTimer) clearTimeout(addressTimer)
-  addressSuggestions.value = []
-  addressSearched.value = false
-  addressError.value = ''
-  if (keyword.length < 2) {
-    addressLoading.value = false
-    return
-  }
-  addressTimer = setTimeout(() => {
-    void searchAddressSuggestions(keyword, requestId)
-  }, 300)
-}
-
-function handleAddressSelect(value: string) {
-  const suggestion = addressSuggestions.value.find((item) => item.formatted_address === value)
-  if (!suggestion) return
-  suppressAddressSearch = true
-  addressRequestId += 1
-  if (addressTimer) clearTimeout(addressTimer)
-  addressLoading.value = false
-  addressSearched.value = false
-  addressError.value = ''
-  form.address = suggestion.detail_address
-  form.region = suggestion.adcode
-  addressSuggestions.value = []
-  setTimeout(() => {
-    suppressAddressSearch = false
-  }, 0)
-}
-
-function getAddressDropdownShow(value: string): boolean {
-  return value.trim().length >= 2 && (
-    addressLoading.value
-    || addressSuggestions.value.length > 0
-    || addressSearched.value
-    || Boolean(addressError.value)
-  )
-}
-
 function syncForm() {
   const task = detailTask.value
   if (!task) return
@@ -251,7 +154,6 @@ async function loadDetail() {
 }
 
 watch(() => [props.show, props.section], ([visible]) => {
-  resetAddressSuggestions()
   if (!visible) return
   detailTask.value = null
   form.region = null
@@ -262,8 +164,6 @@ watch(() => [props.show, props.section], ([visible]) => {
   loadRegions()
   loadDetail()
 })
-
-onBeforeUnmount(resetAddressSuggestions)
 
 function close() {
   if (!submitting.value) emit('update:show', false)
@@ -375,62 +275,13 @@ async function submit() {
           label-width="112"
           require-mark-placement="left"
         >
-          <n-form-item :label="isPickup ? '提车省市区' : '交付省市区'" path="region">
-            <n-cascader
-              v-model:value="form.region"
-              :options="cascaderOptions"
-              :loading="regionLoading"
-              :disabled="submitting"
-              clearable
-              filterable
-              expand-trigger="hover"
-              placeholder="请选择省 / 市 / 区…"
-            />
-          </n-form-item>
-          <n-form-item label="详细地址" path="address">
-            <n-auto-complete
-              v-model:value="form.address"
-              :options="addressOptions"
-              :loading="addressLoading"
-              :disabled="submitting"
-              :render-label="renderAddressOption"
-              :get-show="getAddressDropdownShow"
-              :input-props="{
-                name: 'route-address',
-                autocomplete: 'off',
-                maxlength: 255,
-                'aria-label': '详细地址',
-              }"
-              placeholder="输入详细地址并选择匹配结果…"
-              show-empty
-              @update:value="handleAddressInput"
-              @select="handleAddressSelect"
-            >
-              <template #empty>
-                <span aria-live="polite">
-                  {{ addressLoading ? '正在匹配地址…' : addressError || '未匹配到地址，请手动选择省市区' }}
-                </span>
-              </template>
-            </n-auto-complete>
-          </n-form-item>
-          <n-form-item :label="isPickup ? '提车联系人' : '接车联系人'" path="contact">
-            <n-input
-              v-model:value="form.contact"
-              maxlength="64"
-              :placeholder="isPickup ? '请输入提车联系人，如：张三…' : '请输入接车联系人，如：张三…'"
-              :input-props="{ name: 'route-contact', autocomplete: 'off' }"
-              :disabled="submitting"
-            />
-          </n-form-item>
-          <n-form-item :label="isPickup ? '提车联系电话' : '接车人联系电话'" path="phone">
-            <n-input
-              v-model:value="form.phone"
-              maxlength="25"
-              :placeholder="isPickup ? '请输入提车联系电话，如：13800138000…' : '请输入接车人联系电话，如：13800138000…'"
-              :input-props="{ name: 'route-phone', type: 'tel', inputmode: 'tel', autocomplete: 'off' }"
-              :disabled="submitting"
-            />
-          </n-form-item>
+          <RouteAddressFields
+            :model="form"
+            :kind="isPickup ? 'pickup' : 'delivery'"
+            :disabled="submitting"
+            :region-options="regionOptions"
+            :region-loading="regionLoading"
+          />
         </n-form>
       </template>
     </n-spin>

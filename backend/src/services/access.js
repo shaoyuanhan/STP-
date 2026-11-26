@@ -49,6 +49,8 @@ const MODULES = [
       { code: 'tasks:edit-route', name: '编辑起终点' },
       { code: 'tasks:reassign', name: '改派' },
       { code: 'tasks:cancel', name: '取消派单' },
+      { code: 'tasks:create', name: '手工创建' },
+      { code: 'tasks:manual-cancel', name: '取消手工任务' },
       { code: 'tasks:export', name: '导出' },
     ],
   },
@@ -266,6 +268,15 @@ async function ensureAccess() {
   }
 
   await query("UPDATE sys_role_perm SET perm_code = 'portal.outboundRecords:view' WHERE perm_code = 'portal.operationLogs:view'");
+
+  const platformRoles = await query(
+    "SELECT id FROM sys_role WHERE deleted = 0 AND role_kind IN ('SUPER', 'PLATFORM')",
+  );
+  for (const role of platformRoles) {
+    for (const code of ['tasks:create', 'tasks:manual-cancel']) {
+      await query('INSERT IGNORE INTO sys_role_perm (role_id, perm_code) VALUES (?, ?)', [role.id, code]);
+    }
+  }
 
   const typeToCode = {
     ADMIN: 'PLATFORM001',

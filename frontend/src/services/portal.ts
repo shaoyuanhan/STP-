@@ -43,6 +43,7 @@ export interface PortalTask {
   plan_freight?: string | number | null
   actual_freight?: string | number | null
   mileage?: string | number | null
+  route_mileage?: string | number | null
   actual_mileage?: string | number | null
   actual_start_address?: string | null
   actual_end_address?: string | null

@@ -5,10 +5,11 @@ const {
   predictedArriveTime,
 } = require('../src/services/taskEstimate');
 
-test('合肥至临沂发车准备时长为 1 天，其他路线为 2 天', () => {
+test('提车地区含合肥或临沂时准备 1 天，其他地区准备 2 天', () => {
   assert.equal(resolvePreparationDays('安徽省合肥市', '山东省临沂市'), 1);
-  assert.equal(resolvePreparationDays('安徽省合肥市', '江苏省南京市'), 2);
-  assert.equal(resolvePreparationDays('山东省临沂市', '安徽省合肥市'), 2);
+  assert.equal(resolvePreparationDays('安徽省合肥市', '江苏省南京市'), 1);
+  assert.equal(resolvePreparationDays('山东省临沂市', '安徽省合肥市'), 1);
+  assert.equal(resolvePreparationDays('上海市上海市', '浙江省杭州市'), 2);
 });
 
 test('合肥至临沂 500km 在准备 1 天与发运 1 天后到达', () => {

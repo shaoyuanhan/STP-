@@ -158,12 +158,12 @@ async function submit() {
           return
         }
       }
-      await driverPickup(taskId.value, {
+      const picked = await driverPickup(taskId.value, {
         version,
         photos: pickupForm.photos,
         pickup_date: pickupForm.pickup_date || undefined,
       })
-      message.success('提车确认成功，等待仓库出库')
+      message.success(picked.status === 'IN_TRANSIT' ? '提车确认成功，任务已进入在途' : '提车确认成功，等待仓库出库')
     } else if (sheet.type === 'ARRIVE') {
       if (!arriveForm.actual_freight || arriveForm.actual_freight <= 0) {
         message.warning('请填写实际运费')

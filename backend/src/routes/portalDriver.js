@@ -251,7 +251,7 @@ router.post('/tasks/:id/pickup', wrap(async (req, res) => {
     pickupDate: req.body.pickup_date,
     operator: req.auth.name,
   });
-  ok(res, result, '提车确认成功，等待仓库出库');
+  ok(res, result, result.status === 'IN_TRANSIT' ? '提车确认成功，任务已进入在途' : '提车确认成功，等待仓库出库');
 }));
 
 /** 确认到达（必须已在途；实际运费必填） */

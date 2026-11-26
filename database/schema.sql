@@ -102,8 +102,9 @@ CREATE TABLE `driver` (
 CREATE TABLE `shipping_task` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
   `task_no` VARCHAR(32) NOT NULL COMMENT '任务单号,规则FY+yyyyMMdd+4位序列,唯一',
-  `apply_no` VARCHAR(64) NOT NULL COMMENT 'CRM发运申请号,一个申请可包含多个订单',
-  `order_no` VARCHAR(64) NOT NULL COMMENT '订单号,全局唯一,每个订单一个任务一台车',
+  `task_source` VARCHAR(16) NOT NULL DEFAULT 'CRM' COMMENT '任务来源:CRM-CRM下发,MANUAL-手工创建',
+  `apply_no` VARCHAR(64) DEFAULT NULL COMMENT 'CRM发运申请号,一个申请可包含多个订单;手工单可空',
+  `order_no` VARCHAR(64) DEFAULT NULL COMMENT '订单号,CRM单全局唯一;手工单可空,空值存NULL,唯一索引允许多个NULL',
   `transport_no` VARCHAR(64) DEFAULT NULL COMMENT '承运商接单返回的第三方承运单号',
   `customer_name` VARCHAR(128) NOT NULL COMMENT '客户名称',
   `region` VARCHAR(64) DEFAULT NULL COMMENT '大区',
@@ -151,6 +152,9 @@ CREATE TABLE `shipping_task` (
   `exception_desc` VARCHAR(500) DEFAULT NULL COMMENT '异常费用描述',
   `actual_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '实际运费,司机到达后回写,不包含异常费用',
   `status` VARCHAR(16) NOT NULL DEFAULT 'WAIT_DISPATCH' COMMENT '状态:WAIT_DISPATCH-待派单,DISPATCHED-已派单,CARRIER_ACCEPTED-承运商已接单,PICKED-已提车,OUTBOUND-已出库,IN_TRANSIT-在途,ARRIVED-已到达,FINISHED-已完结,CANCELLED-已取消',
+  `wms_stock_status` VARCHAR(16) DEFAULT NULL COMMENT '建单时WMS库存:IN_STOCK-在库,NO_STOCK-无库存',
+  `wms_stock_checked_at` DATETIME DEFAULT NULL COMMENT '建单时WMS库存查询时间',
+  `need_esign` TINYINT NOT NULL DEFAULT 1 COMMENT '是否需要电子签:1-提车后通知CRM创建,0-无库存免创建',
   `cancel_reason` VARCHAR(255) DEFAULT NULL COMMENT '取消原因',
   `cancel_time` DATETIME DEFAULT NULL COMMENT '取消时间',
   `remark` VARCHAR(500) DEFAULT NULL COMMENT '备注,CRM同步,≤500字',
@@ -168,7 +172,8 @@ CREATE TABLE `shipping_task` (
   KEY `idx_apply_order` (`apply_no`,`order_no`),
   KEY `idx_status_created` (`status`,`create_time`),
   KEY `idx_carrier_id` (`carrier_id`),
-  KEY `idx_create_time` (`create_time`)
+  KEY `idx_create_time` (`create_time`),
+  KEY `idx_task_source` (`task_source`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发运任务主表';
 
 -- ---------------------------------------------------------------------

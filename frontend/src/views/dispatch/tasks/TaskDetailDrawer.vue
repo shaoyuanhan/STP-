@@ -151,6 +151,15 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="任务状态">
               <StatusTag type="task" :value="task.status" />
             </n-descriptions-item>
+            <n-descriptions-item label="任务来源">
+              {{ task.task_source === 'MANUAL' ? '手工创建' : 'CRM 下发' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="WMS 库存">
+              {{ task.wms_stock_status === 'IN_STOCK' ? '在库' : task.wms_stock_status === 'NO_STOCK' ? '无库存' : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="电子签策略">
+              {{ Number(task.need_esign) === 0 ? '无库存免建签' : '提车触发 CRM 建签' }}
+            </n-descriptions-item>
             <n-descriptions-item label="发运申请单号">{{ task.apply_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="客户名称（合同主体）">{{ task.customer_name || '-' }}</n-descriptions-item>
             <n-descriptions-item label="大区">{{ task.region || '-' }}</n-descriptions-item>
@@ -231,7 +240,7 @@ function formatDelay(value: unknown): string | null {
               {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="CRM 计划里程">
-              {{ hasValue(task.mileage) ? `${task.mileage} km` : '-' }}
+              {{ task.task_source === 'MANUAL' || !hasValue(task.mileage) ? '-' : `${task.mileage} km` }}
             </n-descriptions-item>
             <n-descriptions-item label="路线预算里程">
               {{ hasValue(task.route_mileage) ? `${task.route_mileage} km` : '-' }}

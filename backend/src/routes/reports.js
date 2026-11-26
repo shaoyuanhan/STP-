@@ -50,10 +50,13 @@ function rateText(onTime, arrived) {
   return `${((onTime / arrived) * 100).toFixed(1)}%`;
 }
 
-/** 已出库任务 + 查询时准点情况 + VIN 条数 */
+/** 已发运月份口径：CRM 单看 outbound_date；手工单不经 WMS 出库，进入在途及之后看 ship_time */
+const SHIPPED_AT_SQL = "COALESCE(t.outbound_date, CASE WHEN t.task_source = 'MANUAL' AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED') THEN t.ship_time END)";
+
+/** 已发运任务 + 查询时准点情况 + VIN 条数 */
 function factsSql(nowText, whereSql) {
   return `
-    SELECT t.id, t.carrier_id, t.status, DATE_FORMAT(t.outbound_date, '%Y-%m') AS ym,
+    SELECT t.id, t.carrier_id, t.status, DATE_FORMAT(${SHIPPED_AT_SQL}, '%Y-%m') AS ym,
            ${timelinessSql(nowText)} AS timeliness,
            (SELECT COUNT(*) FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins
       FROM shipping_task t
@@ -73,7 +76,7 @@ router.get('/overview', wrap(async (req, res) => {
   const month = String(req.query.month || shanghaiNowText().slice(0, 7));
   const [start, end] = monthRange(month);
   const nowText = shanghaiNowText();
-  const where = ['t.deleted = 0', 't.outbound_date IS NOT NULL', 't.outbound_date >= ?', 't.outbound_date < ?'];
+  const where = ['t.deleted = 0', `${SHIPPED_AT_SQL} IS NOT NULL`, `${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`];
   const params = [start, end];
   applyTaskScope(where, params, await accessOf(req));
   const rows = await query(
@@ -115,7 +118,7 @@ router.get('/shipping', wrap(async (req, res) => {
   const year = String(req.query.year || shanghaiNowText().slice(0, 4));
   const [start, end] = yearRange(year);
   const nowText = shanghaiNowText();
-  const where = ['t.deleted = 0', 't.outbound_date IS NOT NULL', 't.outbound_date >= ?', 't.outbound_date < ?'];
+  const where = ['t.deleted = 0', `${SHIPPED_AT_SQL} IS NOT NULL`, `${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`];
   const params = [start, end];
   applyTaskScope(where, params, await accessOf(req));
   const rows = await query(
@@ -152,7 +155,7 @@ router.get('/status', wrap(async (req, res) => {
   const month = String(req.query.month || shanghaiNowText().slice(0, 7));
   const [start, end] = monthRange(month);
   const nowText = shanghaiNowText();
-  const where = ['t.deleted = 0', 't.outbound_date IS NOT NULL', 't.outbound_date >= ?', 't.outbound_date < ?'];
+  const where = ['t.deleted = 0', `${SHIPPED_AT_SQL} IS NOT NULL`, `${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`];
   const params = [start, end];
   applyTaskScope(where, params, await accessOf(req));
   const rows = await query(
@@ -251,18 +254,18 @@ async function waybillRows(req) {
   const params = [];
   applyTaskScope(where, params, await accessOf(req));
   const scope = where.join(' AND ');
-  const outboundWhere = [`${scope}`, 't.outbound_date IS NOT NULL'];
+  const outboundWhere = [`${scope}`, `${SHIPPED_AT_SQL} IS NOT NULL`];
   const outboundParams = [...params];
   const arriveWhere = [`${scope}`, 't.arrive_time IS NOT NULL'];
   const arriveParams = [...params];
   if (range) {
-    outboundWhere.push('t.outbound_date >= ?', 't.outbound_date < ?');
+    outboundWhere.push(`${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`);
     outboundParams.push(...range);
     arriveWhere.push('t.arrive_time >= ?', 't.arrive_time < ?');
     arriveParams.push(...range);
   }
   const shippedRows = await query(
-    `SELECT DATE_FORMAT(t.outbound_date, '%Y-%m') AS ym,
+    `SELECT DATE_FORMAT(${SHIPPED_AT_SQL}, '%Y-%m') AS ym,
             COUNT(*) AS shipped,
             SUM(t.status = 'WAIT_DISPATCH') AS wait_dispatch,
             SUM(t.status = 'DISPATCHED') AS dispatched,

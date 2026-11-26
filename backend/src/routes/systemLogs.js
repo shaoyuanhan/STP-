@@ -33,6 +33,7 @@ const OUTBOUND_BIZ_TYPES = {
   EXCEPTION_REVIEW_PUSH_SQ: '异常审批结果推送狮桥',
   RECEIPT_PUSH_CRM: '回单推送CRM',
   OUTBOUND_PUSH_WMS: '出库推送WMS',
+  ESIGN_CREATE_PUSH_CRM: '提车通知CRM创建电子签',
 };
 const INBOUND_BIZ_TYPES = {
   TASK_RECEIVE: '发运任务下发', TASK_CANCEL: '发运任务取消', TASK_CANCEL_CHECK: '取消校验',

@@ -2,7 +2,8 @@
  * 发运任务时间：预测到达、预计剩余、延期。全部在后端计算并落库，供详情展示和报表使用。
  *
  * 预测到达 = 运单同步时间（create_time）+ 发车准备时长 + 里程 / 500 × 24 小时，秒归零。
- *   合肥至临沂准备 1 天，其他路线准备 2 天；初始预测使用 CRM 计划里程，起终点编辑后使用路线预算里程。
+ *   准备天数看这台车自己的提车地区：地区里有合肥或临沂为 1 天，其他地区 2 天。
+ *   初始预测优先用导航里程，没有导航里程时用 CRM 计划里程。
  *
  * 预计剩余分钟 = 四舍五入(剩余导航公里 / 500 × 24 × 60)。
  *   剩余公里取最近上报点到终点的高德驾车距离；没有轨迹时，已出库则用出库点。
@@ -41,8 +42,9 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function resolvePreparationDays(pickupArea, deliveryArea) {
-  return String(pickupArea || '').includes('合肥') && String(deliveryArea || '').includes('临沂')
+function resolvePreparationDays(pickupArea) {
+  const area = String(pickupArea || '');
+  return area.includes('合肥') || area.includes('临沂')
     ? HEFEI_LINYI_PREPARATION_DAYS
     : DEFAULT_PREPARATION_DAYS;
 }
@@ -123,7 +125,7 @@ async function refreshRemainingMinutes(task, lastTrack) {
 
 async function refreshRemainingById(taskId) {
   const rows = await query(
-    `SELECT id, status, remaining_minutes, outbound_date, ship_location,
+    `SELECT id, status, task_source, remaining_minutes, outbound_date, ship_time, ship_location,
             start_longitude, start_latitude, end_longitude, end_latitude,
             delivery_area, delivery_address
        FROM shipping_task WHERE id = ? AND deleted = 0`,

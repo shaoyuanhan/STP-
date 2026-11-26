@@ -12,6 +12,8 @@ const {
 const { notify } = require('./notify');
 const { delayMinutes, scheduleRemainingRefresh } = require('./taskEstimate');
 const { buildArrivalActuals } = require('./taskActuals');
+const { applyManualPickup } = require('./manualTaskPickup');
+const { pushEsignCreate } = require('./esignCreate');
 
 const PICKUP_PHOTO_MIN = Number(process.env.PICKUP_PHOTO_MIN) || 4;
 
@@ -176,6 +178,16 @@ async function pickupTask({ taskId, driverId, version, photos, pickupDate, opera
       throw errState(`当前状态（${task.status}）不允许确认提车`);
     }
 
+    const manual = await applyManualPickup(conn, {
+      task, shipTime, operator, source: 'DRIVER', photos: list,
+    });
+    if (manual) {
+      await saveFiles(conn, {
+        task, bizType: 'PICKUP', photos: list, uploaderType: 'DRIVER', uploaderId: driverId, uploaderName: operator,
+      });
+      return { task, version: manual.version, status: 'IN_TRANSIT', esignOutboundId: manual.esignOutboundId, manual: true };
+    }
+
     await conn.query(
       `UPDATE shipping_task
          SET status = 'PICKED', ship_time = COALESCE(?, NOW()), version = version + 1, update_name = ?
@@ -192,17 +204,33 @@ async function pickupTask({ taskId, driverId, version, photos, pickupDate, opera
       remark: `司机确认提车，上传 ${list.length} 张照片${shipTime ? `，实际提车时间 ${shipTime}` : ''}`,
       photos: list,
     });
-    return { task, version: Number(task.version) + 1 };
+    return { task, version: Number(task.version) + 1, status: 'PICKED', manual: false };
   });
+
+  if (result.esignOutboundId) {
+    try {
+      await pushEsignCreate(result.esignOutboundId);
+    } catch (error) {
+      console.error(`[电子签外呼] ${result.task.task_no} 失败：${error.message}`);
+    }
+  }
+  if (result.manual) scheduleRemainingRefresh(result.task.id);
 
   await notify({
     receiverType: 'CARRIER', receiverId: result.task.carrier_id,
-    title: '司机已提车',
-    content: `任务 ${result.task.task_no} 司机 ${operator} 已确认提车，等待仓库出库。`,
+    title: result.manual ? '司机已提车，任务在途' : '司机已提车',
+    content: result.manual
+      ? `任务 ${result.task.task_no} 司机 ${operator} 已确认提车，任务已进入在途。`
+      : `任务 ${result.task.task_no} 司机 ${operator} 已确认提车，等待仓库出库。`,
     bizType: 'PICKUP', bizId: result.task.id, channels: ['INBOX'],
   });
 
-  return { task_id: result.task.id, task_no: result.task.task_no, status: 'PICKED', version: result.version };
+  return {
+    task_id: result.task.id,
+    task_no: result.task.task_no,
+    status: result.status,
+    version: result.version,
+  };
 }
 
 /** 司机确认到达（必须已出库进入在途；实际运费必填） */
@@ -382,11 +410,11 @@ async function devWmsOutbound({ taskId }) {
   return result;
 }
 
-/** CRM 下发发运申请这类入站生成待派单，不进入运输日志轴 */
+/** CRM 下发发运申请这类入站生成待派单，不进入运输日志轴；手工建单 source=STP 应正常展示 */
 function isInboundTrigger(log) {
   const from = log.from_status == null ? '' : String(log.from_status).trim();
   if (from) return false;
-  if (log.to_status === 'WAIT_DISPATCH' || log.to_status === 'PENDING') return true;
+  if (String(log.source || '').toUpperCase() === 'CRM') return true;
   return /下发发运申请|接收\s*CRM\s*发运申请/.test(String(log.remark || ''));
 }
 

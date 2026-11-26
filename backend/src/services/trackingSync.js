@@ -125,7 +125,12 @@ async function loadTaskIndex(points) {
        WHERE t.deleted = 0 AND v.vin IN (${vins.map(() => '?').join(',')})`,
       vins
     );
-    rows.forEach((row) => mark('vin', String(row.vin).toUpperCase(), row));
+    rows.forEach((row) => {
+      const key = `vin:${String(row.vin).toUpperCase()}`;
+      const existing = index.get(key);
+      const closed = (status) => status === 'CANCELLED' || status === 'FINISHED';
+      if (!existing || (closed(existing.status) && !closed(row.status))) index.set(key, row);
+    });
   }
 
   return index;

@@ -13,6 +13,10 @@ const KEY = () => String(process.env.AMAP_KEY || '').trim();
 const BASE = 'https://restapi.amap.com';
 const CACHE_TTL = 10 * 60 * 1000;
 const cache = new Map();
+const geocodeCache = new Map();
+const QPS_RETRY_DELAYS = [450, 900];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function amapGet(path, params, detailed = false) {
   const key = KEY();
@@ -20,19 +24,22 @@ async function amapGet(path, params, detailed = false) {
   const url = new URL(`${BASE}${path}`);
   for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
   url.searchParams.set('key', key);
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) return detailed ? { data: null, error: `高德接口返回 HTTP ${response.status}` } : null;
-    const data = await response.json();
-    if (data?.status !== '1') {
+  for (let attempt = 0; attempt <= QPS_RETRY_DELAYS.length; attempt += 1) {
+    if (attempt > 0) await sleep(QPS_RETRY_DELAYS[attempt - 1]);
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!response.ok) return detailed ? { data: null, error: `高德接口返回 HTTP ${response.status}` } : null;
+      const data = await response.json();
+      if (data?.status === '1') return detailed ? { data, error: null } : data;
+      if (data?.infocode === '10021' && attempt < QPS_RETRY_DELAYS.length) continue;
       const error = `高德接口 ${data?.infocode || '未知错误'}：${data?.info || '请求失败'}`;
       return detailed ? { data: null, error } : null;
+    } catch (error) {
+      console.error('[高德] 请求失败：', error.message);
+      return detailed ? { data: null, error: error.message } : null;
     }
-    return detailed ? { data, error: null } : data;
-  } catch (error) {
-    console.error('[高德] 请求失败：', error.message);
-    return detailed ? { data: null, error: error.message } : null;
   }
+  return detailed ? { data: null, error: '高德接口并发超限，请稍后重试' } : null;
 }
 
 /** 经纬度判空：数据库 NULL 经 Number() 会变成 0，必须先排除空值 */
@@ -100,12 +107,20 @@ async function fetchDrivingPath(origin, destination) {
   return { path: points, distance, duration };
 }
 
-/** 起点：最近一次上报点位；尚无上报点位时用出库点（出库即视为首个上报点） */
+/** 已发运：有出库时间，或手工单已提车（无 WMS 出库时间，用 ship_time）。 */
+function departedForRoute(input) {
+  if (input.outbound_date) return true;
+  return input.task_source === 'MANUAL'
+    && input.ship_time
+    && ['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(input.status);
+}
+
+/** 起点：最近一次上报点位；尚无上报点位时用发运起点（出库或手工提车即视为首个上报点） */
 async function resolveOrigin(input) {
   const track = toCoordinate(input.lastTrack?.longitude, input.lastTrack?.latitude);
   if (track) return track.join(',');
 
-  if (!input.outbound_date) return null;
+  if (!departedForRoute(input)) return null;
 
   const start = toCoordinate(input.start_longitude, input.start_latitude);
   if (start) return start.join(',');
@@ -139,11 +154,18 @@ async function fetchRemainingKm(input) {
 async function geocodeAddress(address) {
   const value = String(address || '').trim();
   if (!value) return null;
+  const cached = geocodeCache.get(value);
+  if (cached && cached.expireAt > Date.now()) return cached.coordinate;
   const data = await amapGet('/v3/geocode/geo', { address: value });
   const location = data?.geocodes?.[0]?.location;
   if (!location) return null;
   const [lng, lat] = String(location).split(',');
-  return toCoordinate(lng, lat);
+  const coordinate = toCoordinate(lng, lat);
+  if (coordinate) {
+    if (geocodeCache.size > 500) geocodeCache.clear();
+    geocodeCache.set(value, { coordinate, expireAt: Date.now() + CACHE_TTL });
+  }
+  return coordinate;
 }
 
 function amapText(value) {
@@ -282,4 +304,5 @@ module.exports = {
   fullAddress,
   calculateActualMileage,
   reverseGeocode,
+  resolveOrigin,
 };

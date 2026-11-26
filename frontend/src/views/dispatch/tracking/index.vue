@@ -397,7 +397,38 @@ const driverText = computed(() => {
   const row = arrivalTask.value ?? selected.value
   if (!row?.driver_name) return '暂无司机信息'
   const phone = 'driver_phone' in row ? row.driver_phone : undefined
-  return phone ? `${row.driver_name} · ${formatPhone(phone)}` : row.driver_name
+  return phone ? `${row.driver_name} / ${formatPhone(phone)}` : row.driver_name
+})
+/** 在途卡副标题：客户名称。截图里的「胡行-测试」是客户名，不是托运人。 */
+const customerText = computed(() => {
+  const name = detail.value?.task?.customer_name || selected.value?.customer_name
+  return name?.trim() || '—'
+})
+const modelText = computed(() => {
+  const model = detail.value?.task?.vehicle_models || selected.value?.vehicle_models
+  return model?.trim() || '—'
+})
+const currentSpeed = computed(() => {
+  const raw = latestReport.value?.speed
+  if (raw === null || raw === undefined || raw === '') return null
+  const speed = Number(raw)
+  return Number.isFinite(speed) && speed >= 0 ? speed : null
+})
+const speedLabel = computed(() => (
+  currentSpeed.value == null ? '—' : `${Math.round(currentSpeed.value)} km/h`
+))
+const speedPct = computed(() => (
+  currentSpeed.value == null ? '0%' : `${Math.min(100, Math.round((currentSpeed.value / 120) * 100))}%`
+))
+const lastReportText = computed(() => dateShort(latestReport.value?.report_time, '—'))
+const arriveTimeText = computed(() => datetime(
+  arrivalTask.value?.arrive_time || selected.value?.arrive_time,
+  '—',
+))
+const statusLabel = computed(() => {
+  if (selected.value?.status === 'FINISHED') return '已完结'
+  if (selected.value?.status === 'ARRIVED') return '已到达'
+  return '在途'
 })
 const arrivalPlace = computed(() => {
   return arrivalReport.value?.location_desc
@@ -427,7 +458,9 @@ const avgSpeed = computed(() => {
 
 const plannedTotalKm = computed(() => {
   const mileage = Number(selected.value?.mileage)
-  return Number.isFinite(mileage) && mileage > 0 ? mileage : null
+  if (Number.isFinite(mileage) && mileage > 0) return mileage
+  const route = Number(selected.value?.route_mileage)
+  return Number.isFinite(route) && route > 0 ? route : null
 })
 const remainKm = computed(() => {
   if (trackStats.value) return trackStats.value.remainingKm
@@ -546,6 +579,22 @@ async function loadDetail(id: number) {
   } catch {
     if (token !== detailToken) return
     detail.value = null
+  }
+}
+
+const refreshing = ref(false)
+async function refreshSelected() {
+  const id = selectedId.value
+  if (id == null || refreshing.value) return
+  refreshing.value = true
+  try {
+    await loadDetail(id)
+    const task = detail.value?.task
+    if (!task || task.id !== id) return
+    const index = rows.value.findIndex((row) => row.id === id)
+    if (index >= 0) rows.value[index] = { ...rows.value[index], ...task }
+  } finally {
+    refreshing.value = false
   }
 }
 
@@ -771,55 +820,82 @@ onMounted(() => {
 
       <aside v-if="selected" class="info">
         <div class="info__bar">
-          <div class="info__caption"><i />{{ trackStats?.signalLost ? '信号异常' : arrived ? '司机到达' : '在途详情' }}</div>
+          <div class="info__caption"><i />{{ arrived ? '司机到达' : '运输动态' }}</div>
           <div class="info__actions">
+            <button
+              type="button"
+              class="info__icon"
+              :class="{ 'is-spin': refreshing }"
+              title="刷新"
+              aria-label="刷新"
+              :disabled="refreshing"
+              @click="refreshSelected"
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                <path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.45" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                <path d="M13.4 2.6V5.6H10.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
             <button type="button" class="info__icon" title="关闭" aria-label="关闭" @click="clearSelection">×</button>
           </div>
         </div>
-        <div class="info__head">
-          <b><span class="info__task-label">任务单号：</span>{{ selected.task_no }}</b>
-          <StatusTag type="task" :value="selected.status" />
-        </div>
-        <p class="info__vins" :title="vinText"><span>VIN：</span>{{ vinText }}</p>
-
-        <div class="info__stats">
-          <div class="info__progress" role="progressbar" :aria-valuenow="Math.round(progressPct)" aria-valuemin="0" aria-valuemax="100">
-            <span :style="{ width: `${progressPct}%` }"></span>
+        <template v-if="arrived">
+          <dl class="info__grid">
+            <div>
+              <dt>任务单号</dt>
+              <dd class="info__taskline">
+                <b>{{ selected.task_no }}</b>
+                <span class="info__pill"><i />{{ statusLabel }}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>VIN</dt>
+              <dd :title="vinText">{{ vinText }}</dd>
+            </div>
+            <div>
+              <dt>司机 / 电话</dt>
+              <dd :title="driverText">{{ driverText }}</dd>
+            </div>
+            <div>
+              <dt>到达时间</dt>
+              <dd>{{ arriveTimeText }}</dd>
+            </div>
+          </dl>
+        </template>
+        <template v-else>
+          <div class="info__head">
+            <b>{{ selected.task_no }}</b>
+            <span class="info__pill"><i />在途</span>
           </div>
-          <div class="info__kv">
-            <div><span>已行驶</span><b>{{ kmText(traveledKm) }}</b></div>
-            <div><span>剩余</span><b>{{ arrived ? '0 km' : kmText(remainKm) }}</b></div>
-            <div><span>{{ arrived ? '到达时间' : '预计到达' }}</span><b>{{ etaText }}</b></div>
-          </div>
-          <div class="info__kv info__kv--sub">
-            <div><span>行驶均速</span><b>{{ avgSpeed === null ? '—' : `${avgSpeed} km/h` }}</b></div>
-            <div><span>停留</span><b>{{ stopCount }} 次 · {{ stopHours }} h</b></div>
-            <div><span>最后上报</span><b>{{ lastReportAgo }}</b></div>
-          </div>
-          <p v-if="routePlanning" class="info__planning">正在按道路规划轨迹…</p>
-        </div>
-
-        <dl class="info__grid">
-          <div>
-            <dt>司机</dt>
-            <dd :title="driverText">{{ driverText }}</dd>
-          </div>
-          <div v-if="arrived">
-            <dt>到达时间</dt>
-            <dd>{{ datetime(arrivalTask?.arrive_time || selected.arrive_time) }}</dd>
-          </div>
-          <div v-else>
-            <dt>上报时间</dt>
-            <dd>{{ datetime(latestReport?.report_time) }}</dd>
-          </div>
-        </dl>
+          <p class="info__sub">{{ customerText }}</p>
+          <dl class="info__grid">
+            <div>
+              <dt>司机 / 电话</dt>
+              <dd :title="driverText">{{ driverText }}</dd>
+            </div>
+            <div>
+              <dt>车型</dt>
+              <dd :title="modelText">{{ modelText }}</dd>
+            </div>
+            <div>
+              <dt>VIN</dt>
+              <dd :title="vinText">{{ vinText }}</dd>
+            </div>
+          </dl>
+        </template>
         <div class="info__route">
           <p><i class="tag tag--start">起</i><span>{{ selected.ship_location || '—' }}</span></p>
-          <p><i class="tag tag--end">终</i><span>{{ arrived ? arrivalPlace : (selected.delivery_address || '—') }}</span></p>
+          <p><i class="tag tag--end">终</i><span>{{ arrived ? (selected.delivery_address || arrivalPlace) : (selected.delivery_address || '—') }}</span></p>
         </div>
         <div class="info__loc">
-          <span>{{ arrived ? '到达位置' : '最新位置' }}</span>
+          <span>{{ arrived ? '到达位置' : '当前位置' }}</span>
           <b>{{ arrived ? arrivalPlace : latestPlace }}</b>
+        </div>
+        <div v-if="!arrived" class="info__speed">
+          <span>当前时速</span>
+          <span class="info__speed-track"><i :style="{ width: speedPct }" /></span>
+          <b>{{ speedLabel }}</b>
+          <span class="info__speed-report">最新上报<em>{{ lastReportText }}</em></span>
         </div>
       </aside>
 
@@ -1239,10 +1315,10 @@ onMounted(() => {
   width: 320px;
   max-height: calc(100% - 24px);
   overflow-y: auto;
-  padding: 0 16px 12px;
+  padding: 0 16px 14px;
   background: #ffffff;
   border: 1px solid #eeeeee;
-  border-radius: 4px;
+  border-radius: 8px;
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
 }
 
@@ -1250,25 +1326,25 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 40px;
+  height: 44px;
   margin: 0 -16px;
-  padding: 0 12px 0 16px;
-  border-bottom: 1px solid #f0f0f0;
+  padding: 0 10px 0 16px;
 }
 
 .info__caption {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #2d3033;
-  font-size: 13px;
+  color: #1f2329;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .info__caption i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #1890ff;
+  background: #22c55e;
 }
 
 .info__actions {
@@ -1277,144 +1353,87 @@ onMounted(() => {
 }
 
 .info__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 24px;
   height: 24px;
   padding: 0;
   border: none;
   border-radius: 3px;
   background: none;
-  color: #999999;
-  font-size: 15px;
-  line-height: 24px;
+  color: #8a9099;
+  font-size: 16px;
+  line-height: 1;
   cursor: pointer;
 }
 
 .info__icon:hover {
-  color: #1890ff;
+  color: #1f2329;
   background: #f5f6fb;
+}
+
+.info__icon:disabled {
+  cursor: default;
+}
+
+.info__icon.is-spin svg {
+  animation: info-spin 0.8s linear infinite;
+}
+
+@keyframes info-spin {
+  to { transform: rotate(360deg); }
 }
 
 .info__head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 2px;
 }
 
 .info__head b {
   color: #1f2329;
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 26px;
 }
 
-.info__task-label {
-  color: #8a8f99;
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.info__head :deep(.status-text) {
-  padding: 0 6px;
-  border-radius: 3px;
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  font-size: 12px;
+.info__sub {
+  margin: 2px 0 0;
+  color: #8a9099;
+  font-size: 13px;
   line-height: 20px;
 }
 
-.info__vins {
-  margin: 6px 0 0;
-  color: #8a8f99;
+.info__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: #e8f8ef;
+  color: #16a34a;
   font-size: 12px;
-  line-height: 1.4;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  word-break: break-all;
-}
-
-.info__vins span {
-  color: #646a73;
   font-weight: 600;
+  line-height: 22px;
 }
 
-.info__stats {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid #eef0f3;
-  border-radius: 8px;
-  background: #fbfcfd;
-}
-
-.info__progress {
+.info__pill i {
+  width: 6px;
   height: 6px;
-  margin-bottom: 10px;
-  border-radius: 999px;
-  background: #e8ecf1;
-  overflow: hidden;
-}
-
-.info__progress span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #60a5fa, #1890ff);
-  transition: width 0.3s ease;
-}
-
-.info__kv {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.info__kv div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.info__kv span {
-  color: #8a8f99;
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.info__kv b {
-  color: #2d3033;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.info__kv--sub {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed #e8ecf1;
-}
-
-.info__kv--sub b {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.info__planning {
-  margin: 8px 0 0;
-  color: #1890ff;
-  font-size: 12px;
-  line-height: 16px;
+  border-radius: 50%;
+  background: #16a34a;
 }
 
 .info__grid {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 12px 0 0;
+  gap: 10px;
+  margin: 14px 0 0;
 }
 
 .info__grid div {
@@ -1426,33 +1445,39 @@ onMounted(() => {
 
 .info__grid dt {
   flex: none;
-  width: 72px;
-  color: #8a8f99;
-  font-size: 12px;
+  width: 78px;
+  color: #8a9099;
+  font-size: 13px;
 }
 
 .info__grid dd {
   flex: 1;
   min-width: 0;
   margin: 0;
-  color: #2d3033;
+  color: #1f2329;
   font-size: 13px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.info__grid dd :deep(.status-text) {
-  font-size: 14px;
-  line-height: 22px;
-  background: none;
-  padding: 0;
+.info__taskline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: visible;
+}
+
+.info__taskline b {
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .info__route {
-  margin-top: 12px;
-  padding: 8px 10px;
-  border-radius: 4px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
   background: #f7f8fa;
 }
 
@@ -1461,13 +1486,14 @@ onMounted(() => {
   align-items: flex-start;
   gap: 8px;
   margin: 0;
-  color: #2d3033;
+  color: #1f2329;
   font-size: 13px;
-  line-height: 1.5;
+  font-weight: 600;
+  line-height: 18px;
 }
 
 .info__route p + p {
-  margin-top: 8px;
+  margin-top: 10px;
 }
 
 .tag {
@@ -1475,42 +1501,100 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  margin-top: 1px;
-  border-radius: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
   font-style: normal;
   font-size: 10px;
+  font-weight: 600;
   line-height: 1;
 }
 
 .tag--start {
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.12);
+  color: #22c55e;
+  border: 1px solid #22c55e;
 }
 
 .tag--end {
-  color: #1890ff;
-  background: rgba(24, 144, 255, 0.12);
+  color: #3b82f6;
+  border: 1px solid #3b82f6;
 }
 
 .info__loc {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .info__loc span {
-  color: #8a8f99;
+  color: #8a9099;
   font-size: 12px;
 }
 
 .info__loc b {
-  color: #2d3033;
-  font-size: 13px;
-  font-weight: 400;
+  color: #1f2329;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 20px;
   word-break: break-all;
+}
+
+.info__speed {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #f0f0f0;
+  color: #8a9099;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.info__speed > span,
+.info__speed b {
+  flex: none;
+  white-space: nowrap;
+}
+
+.info__speed-track {
+  flex: none;
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: #e6eeec;
+  overflow: hidden;
+}
+
+.info__speed-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #14b8a6;
+}
+
+.info__speed b {
+  color: #1f2329;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.info__speed-report {
+  flex: none;
+  margin-left: auto;
+  color: #8a9099;
+  white-space: nowrap;
+}
+
+.info__speed-report em {
+  margin-left: 4px;
+  color: #1f2329;
+  font-style: normal;
+  font-weight: 600;
 }
 
 .info__foot {
