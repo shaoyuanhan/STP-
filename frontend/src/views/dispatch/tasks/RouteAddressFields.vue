@@ -32,6 +32,8 @@ const props = withDefaults(defineProps<{
   addressFirst?: boolean
   /** 只渲染列出的字段；不传则按原来的整组渲染 */
   fields?: Array<'point' | 'factory' | 'region' | 'address' | 'contact' | 'phone'>
+  /** 单独锁定的字段（如 CRM 下发的主数据），其余字段仍可编辑 */
+  disabledFields?: Array<'point' | 'factory' | 'region' | 'address' | 'contact' | 'phone'>
 }>(), {
   disabled: false,
   regionLoading: false,
@@ -56,6 +58,9 @@ const extrasFirst = computed(() => isPickup.value && props.showPickupPoints && !
 const extrasLast = computed(() => isPickup.value && props.showPickupPoints && props.addressFirst)
 function showField(name: 'point' | 'factory' | 'region' | 'address' | 'contact' | 'phone') {
   return !props.fields || props.fields.includes(name)
+}
+function fieldDisabled(name: 'point' | 'factory' | 'region' | 'address' | 'contact' | 'phone') {
+  return props.disabled || Boolean(props.disabledFields?.includes(name))
 }
 function onRegionShow(open: boolean) {
   if (open && !props.regionOptions.length) emit('request-regions')
@@ -227,7 +232,7 @@ onBeforeUnmount(() => {
       :value="pickupPointId"
       :options="pointOptions"
       :loading="pickupLoading"
-      :disabled="disabled"
+      :disabled="fieldDisabled('point')"
       clearable
       filterable
       placeholder="从发运地点快速带入（可选）"
@@ -238,7 +243,7 @@ onBeforeUnmount(() => {
     <n-input
       v-model:value="model.factory"
       maxlength="128"
-      :disabled="disabled"
+      :disabled="fieldDisabled('factory')"
       placeholder="可选，发运地点会自动带入"
     />
   </n-form-item>
@@ -247,7 +252,7 @@ onBeforeUnmount(() => {
       v-model:value="model.region"
       :options="cascaderOptions"
       :loading="regionLoading"
-      :disabled="disabled"
+      :disabled="fieldDisabled('region')"
       clearable
       filterable
       expand-trigger="hover"
@@ -260,7 +265,7 @@ onBeforeUnmount(() => {
       v-model:value="model.address"
       :options="addressOptions"
       :loading="addressLoading"
-      :disabled="disabled"
+      :disabled="fieldDisabled('address')"
       :render-label="renderAddressOption"
       :get-show="getAddressDropdownShow"
       :input-props="{
@@ -287,14 +292,14 @@ onBeforeUnmount(() => {
       maxlength="64"
       :placeholder="isPickup ? '请输入提车联系人，如：张三…' : '请输入接车联系人，如：张三…'"
       :input-props="{ name: 'route-contact', autocomplete: 'off' }"
-      :disabled="disabled"
+      :disabled="fieldDisabled('contact')"
     />
   </n-form-item>
   <n-form-item v-if="showField('phone')" :label="isPickup ? '提车联系电话' : '接车人联系电话'" path="phone">
     <PhoneInput
       v-if="phoneMode === 'intl'"
       v-model="model.phone"
-      :disabled="disabled"
+      :disabled="fieldDisabled('phone')"
       :placeholder="isPickup ? '请输入提车联系电话' : '请输入接车人联系电话'"
     />
     <n-input
@@ -303,7 +308,7 @@ onBeforeUnmount(() => {
       maxlength="25"
       :placeholder="isPickup ? '请输入提车联系电话，如：13800138000…' : '请输入接车人联系电话，如：13800138000…'"
       :input-props="{ name: 'route-phone', type: 'tel', inputmode: 'tel', autocomplete: 'off' }"
-      :disabled="disabled"
+      :disabled="fieldDisabled('phone')"
     />
   </n-form-item>
   <n-form-item v-if="showField('point') && extrasLast" label="发运地点">
@@ -311,7 +316,7 @@ onBeforeUnmount(() => {
       :value="pickupPointId"
       :options="pointOptions"
       :loading="pickupLoading"
-      :disabled="disabled"
+      :disabled="fieldDisabled('point')"
       clearable
       filterable
       placeholder="从发运地点快速带入（可选）"
@@ -322,7 +327,7 @@ onBeforeUnmount(() => {
     <n-input
       v-model:value="model.factory"
       maxlength="128"
-      :disabled="disabled"
+      :disabled="fieldDisabled('factory')"
       placeholder="可选，发运地点会自动带入"
     />
   </n-form-item>
@@ -330,7 +335,7 @@ onBeforeUnmount(() => {
     <n-input
       v-model:value="model.factory"
       maxlength="128"
-      :disabled="disabled"
+      :disabled="fieldDisabled('factory')"
       placeholder="可选，发运地点会自动带入"
     />
   </n-form-item>

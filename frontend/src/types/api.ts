@@ -659,7 +659,7 @@ export interface AddressSuggestion {
   latitude: number
 }
 
-export type TaskRouteSection = 'pickup' | 'delivery'
+export type TaskRouteSection = 'pickup' | 'delivery' | 'all'
 
 export interface TaskRoutePayload {
   version: number

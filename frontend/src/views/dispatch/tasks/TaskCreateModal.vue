@@ -5,7 +5,7 @@
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { NButton, NCheckbox, NForm, NInput, NTooltip, useMessage } from 'naive-ui'
-import { checkWmsStock, createShippingTasks, getShippingTask, updateManualTask } from '@/services/tasks'
+import { checkWmsStock, createShippingTasks, getShippingTask, updateManualTask, updateTaskRoute } from '@/services/tasks'
 import { listPickupPointRegions } from '@/services/pickupPoints'
 import { previewRouteKm } from '@/lib/amapRoute'
 import { formatPhone } from '@/utils/format'
@@ -75,6 +75,8 @@ const vehicles = ref<VehicleRow[]>([blankVehicle()])
 
 const isEdit = computed(() => props.editTaskId != null)
 const editDetail = ref<ShippingTaskDetail | null>(null)
+// CRM 下发任务：主数据（客户/销售/车辆/工厂等）以 CRM 为准只读，仅放开起终点物流信息
+const isCrmEdit = computed(() => isEdit.value && editDetail.value?.task.task_source === 'CRM')
 const editLoading = ref(false)
 const editError = ref('')
 const regionCodeByArea = ref<Map<string, string>>(new Map())
@@ -184,17 +186,26 @@ function indexRegionCodes() {
     for (const city of province.children ?? []) {
       for (const district of city.children ?? []) {
         byArea.set(`${province.label}|${city.label}|${district.label}`, district.value)
+        // CRM 下发的省市区为无分隔符拼接格式，两种键都索引
+        byArea.set(`${province.label}${city.label}${district.label}`, district.value)
       }
     }
   }
   regionCodeByArea.value = byArea
 }
 
+function regionCodeOf(area: string): string | null {
+  const normalized = normalizeArea(area)
+  return regionCodeByArea.value.get(normalized)
+    ?? regionCodeByArea.value.get(normalized.split('|').join(''))
+    ?? null
+}
+
 function applyEditRegions() {
   const task = editDetail.value?.task
   if (!task || !regionCodeByArea.value.size) return
-  pickup.region = regionCodeByArea.value.get(normalizeArea(task.pickup_area || '')) ?? null
-  delivery.region = regionCodeByArea.value.get(normalizeArea(task.delivery_area || '')) ?? null
+  pickup.region = regionCodeOf(task.pickup_area || '')
+  delivery.region = regionCodeOf(task.delivery_area || '')
 }
 
 function prefillEdit(detail: ShippingTaskDetail) {
@@ -424,35 +435,51 @@ async function submit() {
     }
     submitting.value = true
     try {
-      const result = await updateManualTask(props.editTaskId as number, {
-        version: editDetail.value.task.version,
-        customerName: business.customerName.trim(),
-        region: business.region.trim() || undefined,
-        salesPerson: business.salesPerson.trim() || undefined,
-        salesPhone: business.salesPhone.trim() || undefined,
-        customerExpectedPickupTime: business.expectedPickup || undefined,
-        remark: business.remark.trim() || undefined,
-        pickup: {
-          factory: pickup.factory.trim() || undefined,
-          area: areaText(pickup.region),
-          address: pickup.address.trim(),
-          contact: pickup.contact.trim(),
-          phone: pickup.phone.trim(),
-        },
-        delivery: {
-          area: areaText(delivery.region),
-          address: delivery.address.trim(),
-          contact: delivery.contact.trim(),
-          phone: delivery.phone.trim(),
-        },
-        vehicle: {
-          vehicleModel: row.vehicleModel.trim() || undefined,
-          engineConfig: row.engineConfig.trim() || undefined,
-          cabinType: row.cabinType.trim() || undefined,
-          planFreight: row.planFreight === '' ? undefined : Number(row.planFreight),
-        },
-      })
-      message.success(result.message || '手工任务编辑成功')
+      if (isCrmEdit.value) {
+        await updateTaskRoute(props.editTaskId as number, {
+          version: editDetail.value.task.version,
+          section: 'all',
+          pickupArea: areaText(pickup.region),
+          pickupAddress: pickup.address.trim(),
+          pickupContact: pickup.contact.trim(),
+          pickupPhone: pickup.phone.trim(),
+          deliveryArea: areaText(delivery.region),
+          deliveryAddress: delivery.address.trim(),
+          receiverName: delivery.contact.trim(),
+          receiverPhone: delivery.phone.trim(),
+        })
+        message.success('起终点保存成功')
+      } else {
+        const result = await updateManualTask(props.editTaskId as number, {
+          version: editDetail.value.task.version,
+          customerName: business.customerName.trim(),
+          region: business.region.trim() || undefined,
+          salesPerson: business.salesPerson.trim() || undefined,
+          salesPhone: business.salesPhone.trim() || undefined,
+          customerExpectedPickupTime: business.expectedPickup || undefined,
+          remark: business.remark.trim() || undefined,
+          pickup: {
+            factory: pickup.factory.trim() || undefined,
+            area: areaText(pickup.region),
+            address: pickup.address.trim(),
+            contact: pickup.contact.trim(),
+            phone: pickup.phone.trim(),
+          },
+          delivery: {
+            area: areaText(delivery.region),
+            address: delivery.address.trim(),
+            contact: delivery.contact.trim(),
+            phone: delivery.phone.trim(),
+          },
+          vehicle: {
+            vehicleModel: row.vehicleModel.trim() || undefined,
+            engineConfig: row.engineConfig.trim() || undefined,
+            cabinType: row.cabinType.trim() || undefined,
+            planFreight: row.planFreight === '' ? undefined : Number(row.planFreight),
+          },
+        })
+        message.success(result.message || '手工任务编辑成功')
+      }
       emit('success')
       emit('update:show', false)
     } catch (error) {
@@ -632,6 +659,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
       value: row.vehicleModel,
       maxlength: 64,
       placeholder: '车型',
+      disabled: isCrmEdit.value,
       onUpdateValue: (value: string) => { row.vehicleModel = value },
     }),
   },
@@ -643,6 +671,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
       value: row.engineConfig,
       maxlength: 64,
       placeholder: '发动机配置',
+      disabled: isCrmEdit.value,
       onUpdateValue: (value: string) => { row.engineConfig = value },
     }),
   },
@@ -654,6 +683,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
       value: row.cabinType,
       maxlength: 32,
       placeholder: '驾驶室',
+      disabled: isCrmEdit.value,
       onUpdateValue: (value: string) => { row.cabinType = value },
     }),
   },
@@ -664,6 +694,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
     render: (row) => h(NInput, {
       value: row.planFreight,
       placeholder: '元',
+      disabled: isCrmEdit.value,
       onUpdateValue: (value: string) => { row.planFreight = value },
     }),
   },
@@ -721,7 +752,7 @@ onBeforeUnmount(() => {
   <div v-show="show" class="task-create">
     <header class="task-create__header">
       <h2 class="stp-page__title">{{ isEdit ? `编辑发运任务 · ${editDetail?.task.task_no ?? ''}` : '新建发运任务' }}</h2>
-      <p class="task-create__sub">{{ isEdit ? '仅待派单的手工任务可编辑；VIN 不可修改，换车请取消后重新建单。预计里程按起终点自动重算。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，预计里程由系统按起终点导航距离自动测算。' }}</p>
+      <p class="task-create__sub">{{ isCrmEdit ? '客户与车辆主数据以 CRM 下发为准，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，预计里程由系统按起终点导航距离自动测算。' }}</p>
       <div v-if="isEdit && editError" class="task-create__edit-error">
         <span>{{ editError }}</span>
         <n-button size="small" type="primary" @click="loadEditDetail">重试</n-button>
@@ -746,22 +777,23 @@ onBeforeUnmount(() => {
         >
           <div class="task-create__pairs">
             <n-form-item label="客户名称" path="customerName">
-              <n-input v-model:value="business.customerName" maxlength="128" placeholder="请输入客户名称" />
+              <n-input v-model:value="business.customerName" maxlength="128" :disabled="isCrmEdit" placeholder="请输入客户名称" />
             </n-form-item>
             <n-form-item label="大区">
-              <n-input v-model:value="business.region" maxlength="64" placeholder="可选" />
+              <n-input v-model:value="business.region" maxlength="64" :disabled="isCrmEdit" placeholder="可选" />
             </n-form-item>
             <n-form-item label="销售人员">
-              <n-input v-model:value="business.salesPerson" maxlength="64" placeholder="可选" />
+              <n-input v-model:value="business.salesPerson" maxlength="64" :disabled="isCrmEdit" placeholder="可选" />
             </n-form-item>
             <n-form-item label="销售电话">
-              <PhoneInput v-model="business.salesPhone" :disabled="submitting" placeholder="可选" />
+              <PhoneInput v-model="business.salesPhone" :disabled="submitting || isCrmEdit" placeholder="可选" />
             </n-form-item>
             <n-form-item label="预计提车时间">
               <n-date-picker
                 v-model:formatted-value="business.expectedPickup"
                 type="date"
                 value-format="yyyy-MM-dd"
+                :disabled="isCrmEdit"
                 clearable
                 style="width: 100%"
               />
@@ -773,6 +805,7 @@ onBeforeUnmount(() => {
                 :autosize="{ minRows: 1, maxRows: 3 }"
                 maxlength="500"
                 show-count
+                :disabled="isCrmEdit"
                 placeholder="不超过 500 字"
               />
             </n-form-item>
@@ -801,6 +834,7 @@ onBeforeUnmount(() => {
                 :model="pickup"
                 kind="pickup"
                 :disabled="submitting"
+                :disabled-fields="isCrmEdit ? ['point', 'factory'] : undefined"
                 :region-options="regionOptions"
                 :region-loading="regionLoading"
                 show-pickup-points

@@ -21,7 +21,6 @@ import TaskDispatchModal from './TaskDispatchModal.vue'
 import BatchDispatchModal from './BatchDispatchModal.vue'
 import CancelDispatchModal from './CancelDispatchModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
-import RouteEditModal from './RouteEditModal.vue'
 import TaskCreateModal from './TaskCreateModal.vue'
 import { splitVins } from './shared'
 import { can } from '@/services/portal'
@@ -29,7 +28,7 @@ import { listCarriers } from '@/services/carriers'
 import { exportShippingTasks, listShippingTasks, cancelManualTask } from '@/services/tasks'
 import { useDictionaryStore } from '@/stores/dictionary'
 import { dateOnly, datetime } from '@/utils/format'
-import type { ShippingTaskListItem, ShippingTaskQuery, TaskRouteSection, TaskStatus } from '@/types/api'
+import type { ShippingTaskListItem, ShippingTaskQuery, TaskStatus } from '@/types/api'
 
 /** PageTable 实例句柄 */
 interface PageTableHandle {
@@ -264,8 +263,6 @@ function formatDelay(value: unknown): string {
 }
 
 function handleMoreAction(key: string | number, row: ShippingTaskListItem) {
-  if (key === 'edit-pickup') openRouteEdit(row, 'pickup')
-  if (key === 'edit-delivery') openRouteEdit(row, 'delivery')
   if (key === 'cancel-dispatch') openCancel(row)
   if (key === 'cancel-task') confirmCancelTask(row)
   if (key === 'edit-task') openEdit(row)
@@ -317,17 +314,11 @@ function renderActions(row: ShippingTaskListItem) {
   }
 
   const moreOptions: DropdownOption[] = []
-  if (row.status === 'WAIT_DISPATCH' && can('tasks:edit-route')) {
-    moreOptions.push(
-      { label: '编辑起点', key: 'edit-pickup' },
-      { label: '编辑终点', key: 'edit-delivery' },
-    )
+  if (row.status === 'WAIT_DISPATCH' && can(row.task_source === 'MANUAL' ? 'tasks:manual-edit' : 'tasks:edit-route')) {
+    moreOptions.push({ label: '编辑任务', key: 'edit-task' })
   }
   if (row.status === 'DISPATCHED' && can('tasks:cancel')) {
     moreOptions.push({ label: '取消派单', key: 'cancel-dispatch' })
-  }
-  if (row.task_source === 'MANUAL' && row.status === 'WAIT_DISPATCH' && can('tasks:manual-edit')) {
-    moreOptions.push({ label: '编辑任务', key: 'edit-task' })
   }
   if (row.task_source === 'MANUAL' && row.status === 'WAIT_DISPATCH' && can('tasks:manual-cancel')) {
     moreOptions.push({ label: '取消任务', key: 'cancel-task' })
@@ -557,7 +548,6 @@ const tableScrollX = computed(() =>
 )
 
 // ---------------- 派单 / 改派 / 取消派单 / 详情 ----------------
-const showRouteEditModal = ref(false)
 const showCreate = ref(false)
 const editTaskId = ref<number | null>(null)
 watch(showCreate, (visible) => {
@@ -567,14 +557,6 @@ watch(showCreate, (visible) => {
 function openEdit(row: ShippingTaskListItem) {
   editTaskId.value = row.id
   showCreate.value = true
-}
-const routeEditTask = ref<ShippingTaskListItem | null>(null)
-const routeEditSection = ref<TaskRouteSection>('pickup')
-
-function openRouteEdit(row: ShippingTaskListItem, section: TaskRouteSection) {
-  routeEditTask.value = row
-  routeEditSection.value = section
-  showRouteEditModal.value = true
 }
 
 const showDispatchModal = ref(false)
@@ -749,13 +731,6 @@ function refreshList() {
       />
     </n-card>
 
-    <RouteEditModal
-      v-model:show="showRouteEditModal"
-      :task="routeEditTask"
-      :section="routeEditSection"
-      @success="refreshList"
-      @conflict="refreshList"
-    />
     </div>
 
     <!-- 派单 / 改派弹窗 -->
