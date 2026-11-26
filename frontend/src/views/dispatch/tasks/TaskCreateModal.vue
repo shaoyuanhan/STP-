@@ -520,6 +520,7 @@ async function submit() {
   try {
     const result = await createShippingTasks({
       customerName: business.customerName.trim(),
+      applyNo: business.applyNo.trim() || undefined,
       region: business.region.trim() || undefined,
       salesPerson: business.salesPerson.trim() || undefined,
       salesPhone: business.salesPhone.trim() || undefined,
@@ -540,6 +541,7 @@ async function submit() {
       },
       vehicles: vehicles.value.map((row) => ({
         vin: row.vin,
+        orderNo: row.orderNo.trim() || undefined,
         vehicleModel: row.vehicleModel.trim() || undefined,
         engineConfig: row.engineConfig.trim() || undefined,
         cabinType: row.cabinType.trim() || undefined,
@@ -628,11 +630,14 @@ function renderOrigin(row: VehicleRow, regions: RegionOption[]) {
 
 const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
   const regions = regionOptions.value
+  // 在求值期捕获模式，保证详情加载后表格列随模式刷新
+  const edit = isEdit.value
+  const crm = isCrmEdit.value
   return [
   {
     type: 'expand',
     width: 0,
-    expandable: (row) => row.ownOrigin && !isEdit.value,
+    expandable: (row) => row.ownOrigin && !edit,
     renderExpand: (row) => renderOrigin(row, regions),
   },
   {
@@ -651,7 +656,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         value: row.vin,
         maxlength: 17,
         placeholder: 'VIN',
-        disabled: isEdit.value,
+        disabled: edit,
         onUpdateValue: (value: string) => onVinInput(row, value),
       }),
       row.stockText
@@ -659,11 +664,11 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         : null,
     ]),
   },
-  ...(isEdit.value ? [{
+  {
     title: '订单号',
     key: 'orderNo',
-    width: 168,
-    render: (row: VehicleRow) => (isCrmEdit.value
+    width: 150,
+    render: (row: VehicleRow) => (crm
       ? h('div', {
         class: 'task-create__cell-ellipsis',
         title: row.orderNo || undefined,
@@ -674,51 +679,51 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         placeholder: '可选',
         onUpdateValue: (value: string) => { row.orderNo = value },
       })),
-  }] : []),
+  },
   {
     title: '车型',
     key: 'vehicleModel',
-    width: 140,
+    width: 120,
     render: (row) => h(NInput, {
       value: row.vehicleModel,
       maxlength: 64,
       placeholder: '车型',
-      disabled: isCrmEdit.value,
+      disabled: crm,
       onUpdateValue: (value: string) => { row.vehicleModel = value },
     }),
   },
   {
     title: '发动机配置',
     key: 'engineConfig',
-    width: 160,
+    width: 110,
     render: (row) => h(NInput, {
       value: row.engineConfig,
       maxlength: 64,
       placeholder: '发动机配置',
-      disabled: isCrmEdit.value,
+      disabled: crm,
       onUpdateValue: (value: string) => { row.engineConfig = value },
     }),
   },
   {
     title: '驾驶室',
     key: 'cabinType',
-    width: 120,
+    width: 96,
     render: (row) => h(NInput, {
       value: row.cabinType,
       maxlength: 32,
       placeholder: '驾驶室',
-      disabled: isCrmEdit.value,
+      disabled: crm,
       onUpdateValue: (value: string) => { row.cabinType = value },
     }),
   },
   {
     title: '计划运费',
     key: 'planFreight',
-    width: 92,
+    width: 112,
     render: (row) => h(NInput, {
       value: row.planFreight,
       placeholder: '元',
-      disabled: isCrmEdit.value,
+      disabled: crm,
       onUpdateValue: (value: string) => { row.planFreight = value },
     }),
   },
@@ -740,7 +745,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
   {
     title: '操作',
     key: 'actions',
-    width: 220,
+    width: edit ? 80 : 220,
     render: (row) => h('div', { class: 'action-buttons' }, [
       h(NButton, {
         text: true,
@@ -748,7 +753,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         loading: row.mileageStatus === 'loading',
         onClick: () => recalculateMileage(row),
       }, { default: () => '重算' }),
-      !isEdit.value
+      !edit
         ? h(NCheckbox, {
           checked: row.ownOrigin,
           'onUpdate:checked': (value: boolean) => { row.ownOrigin = value },
@@ -803,7 +808,7 @@ onBeforeUnmount(() => {
             <n-form-item label="客户名称" path="customerName">
               <n-input v-model:value="business.customerName" maxlength="128" :disabled="isCrmEdit" placeholder="请输入客户名称" />
             </n-form-item>
-            <n-form-item v-if="isEdit" label="发运申请号">
+            <n-form-item label="发运申请号">
               <n-input v-model:value="business.applyNo" maxlength="64" :disabled="isCrmEdit" placeholder="可选" />
             </n-form-item>
             <n-form-item label="大区">
@@ -917,6 +922,7 @@ onBeforeUnmount(() => {
           :data="vehicles"
           :row-key="vehicleRowKey"
           :expanded-row-keys="expandedKeys"
+          :scroll-x="1040"
           :bordered="false"
           :single-line="false"
         />
@@ -1017,16 +1023,7 @@ onBeforeUnmount(() => {
 .task-create__form :deep(.n-form-item:last-child) {
   margin-bottom: 0;
 }
-.task-create__table :deep(.n-data-table-base-table) {
-  overflow: hidden;
-}
-.task-create__table :deep(.n-scrollbar-rail) {
-  display: none;
-}
-.task-create__table :deep(table) {
-  width: 100% !important;
-  table-layout: fixed !important;
-}
+
 .task-create__table :deep(.n-data-table-th) {
   color: #666666;
   font-size: 14px;
