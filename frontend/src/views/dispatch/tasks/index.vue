@@ -8,7 +8,7 @@
  * - 行多选：仅「待派单」可勾选，选中后顶部「批量派单（N）」
  * - 派单/改派/取消派单携带列表行 version，D0001 冲突时提示并刷新列表
  */
-import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
+import { computed, h, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import type { DataTableColumns, DropdownOption, SelectOption } from 'naive-ui'
 import { NButton, NCheckbox, NDropdown, NTag, useDialog } from 'naive-ui'
 import { useMessage } from 'naive-ui'
@@ -268,6 +268,7 @@ function handleMoreAction(key: string | number, row: ShippingTaskListItem) {
   if (key === 'edit-delivery') openRouteEdit(row, 'delivery')
   if (key === 'cancel-dispatch') openCancel(row)
   if (key === 'cancel-task') confirmCancelTask(row)
+  if (key === 'edit-task') openEdit(row)
 }
 
 function confirmCancelTask(row: ShippingTaskListItem) {
@@ -324,6 +325,9 @@ function renderActions(row: ShippingTaskListItem) {
   }
   if (row.status === 'DISPATCHED' && can('tasks:cancel')) {
     moreOptions.push({ label: '取消派单', key: 'cancel-dispatch' })
+  }
+  if (row.task_source === 'MANUAL' && row.status === 'WAIT_DISPATCH' && can('tasks:manual-edit')) {
+    moreOptions.push({ label: '编辑任务', key: 'edit-task' })
   }
   if (row.task_source === 'MANUAL' && row.status === 'WAIT_DISPATCH' && can('tasks:manual-cancel')) {
     moreOptions.push({ label: '取消任务', key: 'cancel-task' })
@@ -555,6 +559,15 @@ const tableScrollX = computed(() =>
 // ---------------- 派单 / 改派 / 取消派单 / 详情 ----------------
 const showRouteEditModal = ref(false)
 const showCreate = ref(false)
+const editTaskId = ref<number | null>(null)
+watch(showCreate, (visible) => {
+  if (!visible) editTaskId.value = null
+})
+
+function openEdit(row: ShippingTaskListItem) {
+  editTaskId.value = row.id
+  showCreate.value = true
+}
 const routeEditTask = ref<ShippingTaskListItem | null>(null)
 const routeEditSection = ref<TaskRouteSection>('pickup')
 
@@ -615,7 +628,7 @@ function refreshList() {
 
 <template>
   <div class="stp-page">
-    <TaskCreateModal v-show="showCreate" v-model:show="showCreate" @success="refreshList" />
+    <TaskCreateModal v-show="showCreate" v-model:show="showCreate" :edit-task-id="editTaskId" @success="refreshList" />
     <div v-show="!showCreate">
     <!-- 筛选栏 -->
     <n-card class="query-card" :bordered="false">

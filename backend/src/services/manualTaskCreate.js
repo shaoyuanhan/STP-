@@ -251,4 +251,4 @@ async function createManualTasks(body, operatorName) {
   });
 }
 
-module.exports = { createManualTasks };
+module.exports = { createManualTasks, parseExpected };

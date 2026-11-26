@@ -51,6 +51,7 @@ const MODULES = [
       { code: 'tasks:cancel', name: '取消派单' },
       { code: 'tasks:create', name: '手工创建' },
       { code: 'tasks:manual-cancel', name: '取消手工任务' },
+      { code: 'tasks:manual-edit', name: '编辑手工任务' },
       { code: 'tasks:export', name: '导出' },
     ],
   },
@@ -273,7 +274,7 @@ async function ensureAccess() {
     "SELECT id FROM sys_role WHERE deleted = 0 AND role_kind IN ('SUPER', 'PLATFORM')",
   );
   for (const role of platformRoles) {
-    for (const code of ['tasks:create', 'tasks:manual-cancel']) {
+    for (const code of ['tasks:create', 'tasks:manual-cancel', 'tasks:manual-edit']) {
       await query('INSERT IGNORE INTO sys_role_perm (role_id, perm_code) VALUES (?, ?)', [role.id, code]);
     }
   }

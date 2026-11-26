@@ -9,14 +9,14 @@ const { Router } = require('express');
 const { query, withTransaction, nextSeq } = require('../db');
 const {
   wrap, ok, errParam, errBiz, errDup, errState, errNotFound, errAuth,
-  pageOf, pageData, queryOf, cutStr, assertPhone,
+  pageOf, pageData, queryOf, cutStr, assertPhone, assertAmount,
 } = require('../helpers');
 const { geocodeAddress, suggestAddresses, drivingDistanceKm, fullAddress } = require('../services/amapRoute');
 const { buildSQDispatchPayload } = require('../services/sqDispatch');
 const { sendXlsx, text, dateOnly, dateTime } = require('../exporter');
 const { withStatusLogNames } = require('../services/taskFlow');
 const { refreshRemainingMinutes, predictedArriveTime, shanghaiNowText, timelinessSql, TIMELINESS_LABELS } = require('../services/taskEstimate');
-const { createManualTasks } = require('../services/manualTaskCreate');
+const { createManualTasks, parseExpected } = require('../services/manualTaskCreate');
 const { checkWmsStock } = require('../services/wmsStock');
 const { batchDispatchSkipReason, shouldSyncDestination, chooseRouteMileage } = require('../services/taskOrigin');
 
@@ -37,7 +37,7 @@ function allowedActions(taskOrStatus) {
   const source = typeof taskOrStatus === 'string' ? '' : taskOrStatus?.task_source;
   const actions = [];
   if (status === 'WAIT_DISPATCH') actions.push('DISPATCH', 'BATCH_DISPATCH', 'EDIT_ROUTE');
-  if (status === 'WAIT_DISPATCH' && source === 'MANUAL') actions.push('CANCEL_TASK');
+  if (status === 'WAIT_DISPATCH' && source === 'MANUAL') actions.push('CANCEL_TASK', 'EDIT_TASK');
   if (status === 'DISPATCHED') actions.push('CANCEL_DISPATCH', 'REASSIGN');
   return actions;
 }
@@ -372,8 +372,34 @@ function coordinatePair(lng, lat) {
   return [a, b];
 }
 
+/** 起终点变更后的坐标/路线里程/预测到达重算（route 编辑与手工单编辑共用，保证口径一致） */
+async function recalcRoute(task, after, { pickupChanged, deliveryChanged }) {
+  let start = coordinatePair(task.start_longitude, task.start_latitude);
+  let end = coordinatePair(task.end_longitude, task.end_latitude);
+  let routeMileage = task.route_mileage === null || task.route_mileage === undefined
+    ? null : Number(task.route_mileage);
+  if (pickupChanged || deliveryChanged) {
+    const [startCoordinate, endCoordinate] = await Promise.all([
+      pickupChanged || !start ? geocodeAddress(fullAddress(after.pickupArea, after.pickupAddress)) : null,
+      deliveryChanged || !end ? geocodeAddress(fullAddress(after.deliveryArea, after.deliveryAddress)) : null,
+    ]);
+    if (pickupChanged || !start) start = startCoordinate;
+    if (deliveryChanged || !end) end = endCoordinate;
+    if (!start) throw errBiz('提车地址无法解析，请检查省市区与详细地址后重试');
+    if (!end) throw errBiz('交付地址无法解析，请检查省市区与详细地址后重试');
+    routeMileage = await drivingDistanceKm(start.join(','), end.join(','));
+    if (!Number.isFinite(routeMileage) || routeMileage <= 0) {
+      throw errBiz('暂时无法根据最新起终点计算路线里程，请检查地址或稍后重试');
+    }
+  }
+  const predicted = pickupChanged || deliveryChanged
+    ? predictedArriveTime(task.create_time, routeMileage ?? task.mileage, after.pickupArea, after.deliveryArea)
+    : task.predicted_arrive_time;
+  return { start, end, routeMileage, predicted };
+}
+
 /** 同一申请号里，待派单任务的终点跟着本次编辑一起改。已派单及之后不动。 */
-async function syncSiblingDestinations(conn, source, destination) {
+async function syncSiblingDestinations(conn, source, destination, operator = '系统管理员') {
   if (!source.apply_no) return 0;
   const [siblings] = await conn.query(
     `SELECT * FROM shipping_task
@@ -398,12 +424,12 @@ async function syncSiblingDestinations(conn, source, destination) {
       `UPDATE shipping_task
           SET delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               end_longitude = ?, end_latitude = ?, route_mileage = ?, predicted_arrive_time = ?,
-              version = version + 1, update_name = '系统管理员'
+              version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         destination.deliveryArea, destination.deliveryAddress, destination.receiverName, destination.receiverPhone,
         destination.end[0], destination.end[1], routeMileage, predicted,
-        sibling.id, sibling.version,
+        operator, sibling.id, sibling.version,
       ],
     );
     await writeStatusLog(conn, {
@@ -412,7 +438,7 @@ async function syncSiblingDestinations(conn, source, destination) {
       fromStatus: 'WAIT_DISPATCH',
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
-      operator: '系统管理员',
+      operator,
       remark: `同申请 ${source.task_no} 修改终点，待派单任务同步为 ${destination.deliveryAddress}`,
     });
     count += 1;
@@ -421,6 +447,8 @@ async function syncSiblingDestinations(conn, source, destination) {
 }
 
 router.put('/:id/route', wrap(async (req, res) => {
+  await requirePerm(req, 'tasks:edit-route');
+  const operator = operatorNameOf(req);
   const taskId = Number(req.params.id);
   const b = req.body || {};
   const section = String(b.section || 'all');
@@ -457,31 +485,11 @@ router.put('/:id/route', wrap(async (req, res) => {
 
     const pickupChanged = editPickup && (pickupArea !== (task.pickup_area || '') || pickupAddress !== (task.pickup_address || ''));
     const deliveryChanged = editDelivery && (deliveryArea !== (task.delivery_area || '') || deliveryAddress !== (task.delivery_address || ''));
-    let start = task.start_longitude !== null && task.start_latitude !== null
-      ? [Number(task.start_longitude), Number(task.start_latitude)] : null;
-    let end = task.end_longitude !== null && task.end_latitude !== null
-      ? [Number(task.end_longitude), Number(task.end_latitude)] : null;
-    let routeMileage = task.route_mileage === null || task.route_mileage === undefined
-      ? null : Number(task.route_mileage);
-
-    if (pickupChanged || deliveryChanged) {
-      const [startCoordinate, endCoordinate] = await Promise.all([
-        pickupChanged || !start ? geocodeAddress(fullAddress(pickupArea, pickupAddress)) : null,
-        deliveryChanged || !end ? geocodeAddress(fullAddress(deliveryArea, deliveryAddress)) : null,
-      ]);
-      if (pickupChanged || !start) start = startCoordinate;
-      if (deliveryChanged || !end) end = endCoordinate;
-      if (!start) throw errBiz('提车地址无法解析，请检查省市区与详细地址后重试');
-      if (!end) throw errBiz('交付地址无法解析，请检查省市区与详细地址后重试');
-      routeMileage = await drivingDistanceKm(start.join(','), end.join(','));
-      if (!Number.isFinite(routeMileage) || routeMileage <= 0) {
-        throw errBiz('暂时无法根据最新起终点计算路线里程，请检查地址或稍后重试');
-      }
-    }
-
-    const predicted = pickupChanged || deliveryChanged
-      ? predictedArriveTime(task.create_time, routeMileage ?? task.mileage, pickupArea, deliveryArea)
-      : task.predicted_arrive_time;
+    const { start, end, routeMileage, predicted } = await recalcRoute(
+      task,
+      { pickupArea, pickupAddress, deliveryArea, deliveryAddress },
+      { pickupChanged, deliveryChanged },
+    );
     const after = {
       pickupArea, pickupAddress, pickupContact, pickupPhone,
       deliveryArea, deliveryAddress, receiverName, receiverPhone,
@@ -504,13 +512,13 @@ router.put('/:id/route', wrap(async (req, res) => {
               ship_location = ?,
               delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               start_longitude = ?, start_latitude = ?, end_longitude = ?, end_latitude = ?,
-              route_mileage = ?, predicted_arrive_time = ?, version = version + 1, update_name = '系统管理员'
+              route_mileage = ?, predicted_arrive_time = ?, version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
         start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
-        routeMileage, predicted, task.id, task.version,
+        routeMileage, predicted, operator, task.id, task.version,
       ]
     );
     if (editPickup) {
@@ -522,7 +530,7 @@ router.put('/:id/route', wrap(async (req, res) => {
     if (deliveryChanged) {
       await syncSiblingDestinations(conn, task, {
         deliveryArea, deliveryAddress, receiverName, receiverPhone, end,
-      });
+      }, operator);
     }
     await writeStatusLog(conn, {
       taskId: task.id,
@@ -530,7 +538,7 @@ router.put('/:id/route', wrap(async (req, res) => {
       fromStatus: 'WAIT_DISPATCH',
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
-      operator: '系统管理员',
+      operator,
       remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；路线预算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted };
@@ -550,6 +558,129 @@ router.put('/:id/route', wrap(async (req, res) => {
     route_mileage: result.routeMileage,
     predicted_arrive_time: result.predicted,
   }, `${sectionLabel}保存成功`);
+}));
+
+// ============ 手工单编辑（仅待派单；VIN 只读，换车走取消+重建） ============
+router.put('/:id', wrap(async (req, res) => {
+  await requirePerm(req, 'tasks:manual-edit');
+  const operator = operatorNameOf(req);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
+  const b = req.body || {};
+  const p = b.pickup && typeof b.pickup === 'object' ? b.pickup : {};
+  const d = b.delivery && typeof b.delivery === 'object' ? b.delivery : {};
+  const v = b.vehicle && typeof b.vehicle === 'object' ? b.vehicle : {};
+
+  const result = await withTransaction(async (conn) => {
+    const task = await lockTask(conn, id);
+    assertVersion(task, b.version);
+    if (task.task_source !== 'MANUAL') throw errBiz('CRM 下发的任务不支持整体编辑');
+    if (task.status !== 'WAIT_DISPATCH') throw errState('仅「待派单」状态的手工任务可以编辑');
+    const [vehicleRows] = await conn.query(
+      'SELECT * FROM shipping_task_vehicle WHERE task_id = ? AND deleted = 0 ORDER BY id',
+      [id],
+    );
+    const vehicle = vehicleRows[0];
+    if (!vehicle) throw errBiz('任务缺少车辆明细，无法编辑');
+    if (b.vin !== undefined && String(b.vin).trim().toUpperCase() !== String(vehicle.vin)) {
+      throw errParam('编辑不允许修改 VIN，换车请取消任务后重新建单');
+    }
+
+    const customerName = routeText(b.customerName ?? b.customer_name, '客户名称', 128, true);
+    const region = routeText(b.region, '大区', 64);
+    const salesPerson = routeText(b.salesPerson ?? b.sales_person, '销售人员姓名', 64);
+    const salesPhone = assertPhone(b.salesPhone ?? b.sales_phone, { label: '销售人员联系方式', required: false });
+    const expected = parseExpected(b.customerExpectedPickupTime ?? b.customer_expected_pickup_time);
+    const remark = routeText(b.remark, '备注', 500);
+    const pickupArea = routeArea(p.area ?? p.pickupArea, '提车地区');
+    const pickupAddress = routeText(p.address ?? p.pickupAddress, '提车详细地址', 255, true);
+    const pickupContact = routeText(p.contact ?? p.pickupContact, '提车联系人', 64, true);
+    const pickupPhone = assertPhone(p.phone ?? p.pickupPhone, { label: '提车联系电话', required: true });
+    const factory = routeText(p.factory, '工厂', 128);
+    const deliveryArea = routeArea(d.area ?? d.deliveryArea, '交付地区');
+    const deliveryAddress = routeText(d.address ?? d.deliveryAddress, '交付详细地址', 255, true);
+    const receiverName = routeText(d.contact ?? d.receiverName, '接车联系人', 64, true);
+    const receiverPhone = assertPhone(d.phone ?? d.receiverPhone, { label: '接车人联系电话', required: true });
+    const vehicleModel = routeText(v.vehicleModel ?? v.vehicle_model, '车型', 64);
+    const engineConfig = routeText(v.engineConfig ?? v.engine_config, '发动机配置', 64);
+    const cabinType = routeText(v.cabinType ?? v.cabin_type, '驾驶室类型', 32);
+    const freightRaw = v.planFreight ?? v.plan_freight;
+    const planFreight = freightRaw === undefined || freightRaw === null || freightRaw === ''
+      ? null
+      : assertAmount(freightRaw, { label: '计划运费', min: 0 });
+
+    const pickupChanged = pickupArea !== (task.pickup_area || '') || pickupAddress !== (task.pickup_address || '');
+    const deliveryChanged = deliveryArea !== (task.delivery_area || '') || deliveryAddress !== (task.delivery_address || '');
+    const { start, end, routeMileage, predicted } = await recalcRoute(
+      task,
+      { pickupArea, pickupAddress, deliveryArea, deliveryAddress },
+      { pickupChanged, deliveryChanged },
+    );
+    const shipLocation = pickupAddress || task.ship_location;
+
+    const before = {
+      customerName: task.customer_name, region: task.region, salesPerson: task.sales_person,
+      salesPhone: task.sales_phone, expectedPickup: task.customer_expected_pickup_time, remark: task.remark,
+      factory: task.factory, pickupArea: task.pickup_area, pickupAddress: task.pickup_address,
+      pickupContact: task.pickup_contact, pickupPhone: task.pickup_phone,
+      deliveryArea: task.delivery_area, deliveryAddress: task.delivery_address,
+      receiverName: task.receiver_name, receiverPhone: task.receiver_phone,
+      vehicleModel: vehicle.vehicle_model, engineConfig: vehicle.engine_config,
+      cabinType: vehicle.cabin_type, planFreight: vehicle.plan_freight,
+    };
+    const after = {
+      customerName, region, salesPerson, salesPhone, expectedPickup: expected, remark,
+      factory, pickupArea, pickupAddress, pickupContact, pickupPhone,
+      deliveryArea, deliveryAddress, receiverName, receiverPhone,
+      vehicleModel, engineConfig, cabinType, planFreight,
+    };
+
+    await conn.query(
+      `UPDATE shipping_task
+          SET customer_name = ?, region = ?, sales_person = ?, sales_phone = ?,
+              customer_expected_pickup_time = ?, remark = ?, factory = ?,
+              pickup_area = ?, pickup_address = ?, pickup_contact = ?, pickup_phone = ?, ship_location = ?,
+              delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
+              start_longitude = ?, start_latitude = ?, end_longitude = ?, end_latitude = ?,
+              route_mileage = ?, predicted_arrive_time = ?, plan_freight = ?,
+              version = version + 1, update_name = ?
+        WHERE id = ? AND version = ?`,
+      [
+        customerName, region, salesPerson, salesPhone,
+        expected, remark, factory,
+        pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
+        deliveryArea, deliveryAddress, receiverName, receiverPhone,
+        start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
+        routeMileage, predicted, planFreight,
+        operator, task.id, task.version,
+      ],
+    );
+    await conn.query(
+      `UPDATE shipping_task_vehicle
+          SET vehicle_model = ?, engine_config = ?, cabin_type = ?, plan_freight = ?, ship_location = ?, update_name = ?
+        WHERE task_id = ? AND deleted = 0`,
+      [vehicleModel, engineConfig, cabinType, planFreight, shipLocation, operator, task.id],
+    );
+    await writeStatusLog(conn, {
+      taskId: task.id,
+      taskNo: task.task_no,
+      fromStatus: 'WAIT_DISPATCH',
+      toStatus: 'WAIT_DISPATCH',
+      source: 'STP',
+      operator,
+      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；路线预算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+    });
+    return { taskNo: task.task_no, version: Number(task.version) + 1, routeMileage, predicted };
+  });
+
+  ok(res, {
+    task_id: id,
+    task_no: result.taskNo,
+    status: 'WAIT_DISPATCH',
+    version: result.version,
+    route_mileage: result.routeMileage,
+    predicted_arrive_time: result.predicted,
+  }, '手工任务编辑成功');
 }));
 
 // ============ 手工建单：库存预检 / 创建 / 取消 ============

@@ -110,6 +110,11 @@ export function postEnvelope<T>(url: string, data?: unknown): Promise<ApiEnvelop
   return http.post<ApiEnvelope<T>>(url, data, { envelope: true }).then((r) => r.data)
 }
 
+/** 带信封的 PUT：返回 { code, message, data }，用于需要展示后端 message 的操作类接口 */
+export function putEnvelope<T>(url: string, data?: unknown): Promise<ApiEnvelope<T>> {
+  return http.put<ApiEnvelope<T>>(url, data, { envelope: true }).then((r) => r.data)
+}
+
 /** 带信封的 GET：返回 { code, message, data } */
 export function getEnvelope<T>(url: string, params?: Record<string, unknown>): Promise<ApiEnvelope<T>> {
   return http

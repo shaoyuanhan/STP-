@@ -7,7 +7,7 @@
  * 不在前端拼接提示语。
  */
 
-import { download, get, getEnvelope, postEnvelope, put } from './http'
+import { download, get, getEnvelope, postEnvelope, put, putEnvelope } from './http'
 import type {
   AddressSuggestion,
   ApiEnvelope,
@@ -97,6 +97,27 @@ export function cancelManualTask(
   payload: { version: number; reason?: string },
 ): Promise<ApiEnvelope<{ task_id: number; task_no: string; status: string; version: number }>> {
   return postEnvelope(`/shipping-tasks/${id}/cancel`, payload)
+}
+
+/** 手工任务编辑 payload（仅待派单；VIN 只读，不传 vin） */
+export interface ManualTaskEditPayload {
+  version: number
+  customerName: string
+  region?: string
+  salesPerson?: string
+  salesPhone?: string
+  customerExpectedPickupTime?: string
+  remark?: string
+  pickup: { factory?: string; area: string; address: string; contact: string; phone: string }
+  delivery: { area: string; address: string; contact: string; phone: string }
+  vehicle: { vehicleModel?: string; engineConfig?: string; cabinType?: string; planFreight?: number }
+}
+
+export function updateManualTask(
+  id: number,
+  payload: ManualTaskEditPayload,
+): Promise<ApiEnvelope<{ task_id: number; task_no: string; status: string; version: number }>> {
+  return putEnvelope(`/shipping-tasks/${id}`, payload)
 }
 
 /** 派单（WAIT_DISPATCH→DISPATCHED；信封 message 为狮桥同步说明文案） */

@@ -4,16 +4,17 @@
  */
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
-import { NButton, NCheckbox, NForm, NFormItem, NInput, NTooltip, useMessage } from 'naive-ui'
-import { checkWmsStock, createShippingTasks } from '@/services/tasks'
+import { NButton, NCheckbox, NForm, NInput, NTooltip, useMessage } from 'naive-ui'
+import { checkWmsStock, createShippingTasks, getShippingTask, updateManualTask } from '@/services/tasks'
 import { listPickupPointRegions } from '@/services/pickupPoints'
 import { previewRouteKm } from '@/lib/amapRoute'
+import { formatPhone } from '@/utils/format'
 import PhoneInput from '@/components/PhoneInput.vue'
 import RouteAddressFields from './RouteAddressFields.vue'
-import { describeApiError } from './shared'
-import type { RegionOption } from '@/types/api'
+import { describeApiError, VERSION_CONFLICT_TIP } from './shared'
+import type { RegionOption, ShippingTaskDetail } from '@/types/api'
 
-const props = defineProps<{ show: boolean }>()
+const props = defineProps<{ show: boolean; editTaskId?: number | null }>()
 const emit = defineEmits<{
   (e: 'update:show', value: boolean): void
   (e: 'success'): void
@@ -35,7 +36,6 @@ interface VehicleRow {
   contact: string
   phone: string
   factory: string
-  storageLocation: string
   stockStatus: '' | 'IN_STOCK' | 'NO_STOCK'
   stockText: string
 }
@@ -64,7 +64,6 @@ const pickup = reactive({
   contact: '',
   phone: '',
   factory: '',
-  storageLocation: '',
 })
 const delivery = reactive({
   region: null as string | null,
@@ -73,6 +72,12 @@ const delivery = reactive({
   phone: '',
 })
 const vehicles = ref<VehicleRow[]>([blankVehicle()])
+
+const isEdit = computed(() => props.editTaskId != null)
+const editDetail = ref<ShippingTaskDetail | null>(null)
+const editLoading = ref(false)
+const editError = ref('')
+const regionCodeByArea = ref<Map<string, string>>(new Map())
 
 const businessRules: FormRules = {
   customerName: [{ required: true, message: '请输入客户名称', trigger: ['input', 'blur'] }],
@@ -109,7 +114,6 @@ function blankVehicle(): VehicleRow {
     contact: '',
     phone: '',
     factory: '',
-    storageLocation: '',
     stockStatus: '',
     stockText: '',
   }
@@ -127,12 +131,13 @@ function reset() {
   pickup.contact = ''
   pickup.phone = ''
   pickup.factory = ''
-  pickup.storageLocation = ''
   delivery.region = null
   delivery.address = ''
   delivery.contact = ''
   delivery.phone = ''
   vehicles.value = [blankVehicle()]
+  editDetail.value = null
+  editError.value = ''
   businessRef.value?.restoreValidation()
   pickupRef.value?.restoreValidation()
   deliveryRef.value?.restoreValidation()
@@ -147,6 +152,8 @@ async function loadRegions() {
     const options = await listPickupPointRegions()
     if (requestId !== regionRequest) return
     regionOptions.value = Array.isArray(options) ? options : []
+    indexRegionCodes()
+    applyEditRegions()
   } catch (error) {
     if (requestId !== regionRequest) return
     message.error(describeApiError(error).message)
@@ -165,6 +172,74 @@ function areaText(code: string | null): string {
     }
   }
   return ''
+}
+
+function normalizeArea(value: string): string {
+  return value.split(/[|｜/／>＞、]+/).map((part) => part.trim()).filter(Boolean).join('|')
+}
+
+function indexRegionCodes() {
+  const byArea = new Map<string, string>()
+  for (const province of regionOptions.value) {
+    for (const city of province.children ?? []) {
+      for (const district of city.children ?? []) {
+        byArea.set(`${province.label}|${city.label}|${district.label}`, district.value)
+      }
+    }
+  }
+  regionCodeByArea.value = byArea
+}
+
+function applyEditRegions() {
+  const task = editDetail.value?.task
+  if (!task || !regionCodeByArea.value.size) return
+  pickup.region = regionCodeByArea.value.get(normalizeArea(task.pickup_area || '')) ?? null
+  delivery.region = regionCodeByArea.value.get(normalizeArea(task.delivery_area || '')) ?? null
+}
+
+function prefillEdit(detail: ShippingTaskDetail) {
+  const task = detail.task
+  const vehicle = detail.vehicles[0]
+  business.customerName = task.customer_name || ''
+  business.region = task.region || ''
+  business.salesPerson = task.sales_person || ''
+  business.salesPhone = formatPhone(task.sales_phone, '')
+  business.expectedPickup = task.customer_expected_pickup_time
+    ? String(task.customer_expected_pickup_time).slice(0, 10)
+    : null
+  business.remark = task.remark || ''
+  pickup.address = task.pickup_address || ''
+  pickup.contact = task.pickup_contact || ''
+  pickup.phone = formatPhone(task.pickup_phone, '')
+  pickup.factory = task.factory || ''
+  delivery.address = task.delivery_address || ''
+  delivery.contact = task.receiver_name || ''
+  delivery.phone = formatPhone(task.receiver_phone, '')
+  applyEditRegions()
+  vehicles.value = [{
+    ...blankVehicle(),
+    vin: vehicle?.vin || '',
+    vehicleModel: vehicle?.vehicle_model || '',
+    engineConfig: vehicle?.engine_config || '',
+    cabinType: vehicle?.cabin_type || '',
+    planFreight: vehicle?.plan_freight == null ? '' : String(vehicle.plan_freight),
+  }]
+}
+
+async function loadEditDetail() {
+  if (props.editTaskId == null) return
+  editLoading.value = true
+  editError.value = ''
+  try {
+    const detail = await getShippingTask(props.editTaskId)
+    editDetail.value = detail
+    prefillEdit(detail)
+  } catch (error) {
+    editDetail.value = null
+    editError.value = describeApiError(error).message
+  } finally {
+    editLoading.value = false
+  }
 }
 
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/
@@ -333,6 +408,66 @@ async function submit() {
     message.warning('备注不能超过 500 字')
     return
   }
+  if (isEdit.value) {
+    const row = vehicles.value[0]
+    if (!editDetail.value) {
+      message.warning(editError.value || '详情加载失败，请关闭后重试')
+      return
+    }
+    if (!row || !VIN_RE.test(row.vin)) {
+      message.warning('车辆明细缺失或 VIN 无效')
+      return
+    }
+    if (!areaText(pickup.region) || !areaText(delivery.region)) {
+      message.warning('请选择有效的省、市、区')
+      return
+    }
+    submitting.value = true
+    try {
+      const result = await updateManualTask(props.editTaskId as number, {
+        version: editDetail.value.task.version,
+        customerName: business.customerName.trim(),
+        region: business.region.trim() || undefined,
+        salesPerson: business.salesPerson.trim() || undefined,
+        salesPhone: business.salesPhone.trim() || undefined,
+        customerExpectedPickupTime: business.expectedPickup || undefined,
+        remark: business.remark.trim() || undefined,
+        pickup: {
+          factory: pickup.factory.trim() || undefined,
+          area: areaText(pickup.region),
+          address: pickup.address.trim(),
+          contact: pickup.contact.trim(),
+          phone: pickup.phone.trim(),
+        },
+        delivery: {
+          area: areaText(delivery.region),
+          address: delivery.address.trim(),
+          contact: delivery.contact.trim(),
+          phone: delivery.phone.trim(),
+        },
+        vehicle: {
+          vehicleModel: row.vehicleModel.trim() || undefined,
+          engineConfig: row.engineConfig.trim() || undefined,
+          cabinType: row.cabinType.trim() || undefined,
+          planFreight: row.planFreight === '' ? undefined : Number(row.planFreight),
+        },
+      })
+      message.success(result.message || '手工任务编辑成功')
+      emit('success')
+      emit('update:show', false)
+    } catch (error) {
+      const desc = describeApiError(error)
+      if (desc.code === 'D0001') {
+        message.warning(VERSION_CONFLICT_TIP)
+        void loadEditDetail()
+      } else {
+        message.error(desc.message)
+      }
+    } finally {
+      submitting.value = false
+    }
+    return
+  }
   const vins = vehicles.value.map((row) => row.vin)
   if (vins.some((vin) => !VIN_RE.test(vin))) {
     message.warning('每台车的 VIN 须为 17 位有效车架号（不含字母 I、O、Q）')
@@ -357,7 +492,6 @@ async function submit() {
       remark: business.remark.trim() || undefined,
       pickup: {
         factory: pickup.factory.trim() || undefined,
-        storageLocation: pickup.storageLocation.trim() || undefined,
         area: areaText(pickup.region),
         address: pickup.address.trim(),
         contact: pickup.contact.trim(),
@@ -381,7 +515,6 @@ async function submit() {
           contact: row.contact.trim() || undefined,
           phone: row.phone.trim() || undefined,
           factory: row.factory.trim() || undefined,
-          storageLocation: row.storageLocation.trim() || undefined,
         } : undefined,
       })),
     })
@@ -403,10 +536,13 @@ watch(() => props.show, (visible) => {
   if (!visible) return
   reset()
   void loadRegions()
+  if (isEdit.value) void loadEditDetail()
 })
 
 onMounted(() => {
-  if (props.show) void loadRegions()
+  if (!props.show) return
+  void loadRegions()
+  if (isEdit.value) void loadEditDetail()
 })
 
 watch(
@@ -450,19 +586,6 @@ function renderOrigin(row: VehicleRow, regions: RegionOption[]) {
           phoneMode: 'intl',
           onRequestRegions: loadRegions,
         }),
-        h(
-          NFormItem,
-          { label: '存放地点' },
-          {
-            default: () => h(NInput, {
-              value: row.storageLocation,
-              maxlength: 128,
-              disabled: submitting.value,
-              placeholder: '可空',
-              onUpdateValue: (value: string) => { row.storageLocation = value },
-            }),
-          },
-        ),
       ]),
     },
   )
@@ -474,7 +597,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
   {
     type: 'expand',
     width: 0,
-    expandable: (row) => row.ownOrigin,
+    expandable: (row) => row.ownOrigin && !isEdit.value,
     renderExpand: (row) => renderOrigin(row, regions),
   },
   {
@@ -493,6 +616,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         value: row.vin,
         maxlength: 17,
         placeholder: 'VIN',
+        disabled: isEdit.value,
         onUpdateValue: (value: string) => onVinInput(row, value),
       }),
       row.stockText
@@ -569,10 +693,12 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
         loading: row.mileageStatus === 'loading',
         onClick: () => recalculateMileage(row),
       }, { default: () => '重算' }),
-      h(NCheckbox, {
-        checked: row.ownOrigin,
-        'onUpdate:checked': (value: boolean) => { row.ownOrigin = value },
-      }, { default: () => '单独起点' }),
+      !isEdit.value
+        ? h(NCheckbox, {
+          checked: row.ownOrigin,
+          'onUpdate:checked': (value: boolean) => { row.ownOrigin = value },
+        }, { default: () => '单独起点' })
+        : null,
       vehicles.value.length > 1
         ? h(NButton, {
           text: true,
@@ -594,15 +720,19 @@ onBeforeUnmount(() => {
 <template>
   <div v-show="show" class="task-create">
     <header class="task-create__header">
-      <h2 class="stp-page__title">新建发运任务</h2>
-      <p class="task-create__sub">一次提交多台车，共用一个交付终点。每台车可以单独起点，预计里程由系统按起终点导航距离自动测算。</p>
+      <h2 class="stp-page__title">{{ isEdit ? `编辑发运任务 · ${editDetail?.task.task_no ?? ''}` : '新建发运任务' }}</h2>
+      <p class="task-create__sub">{{ isEdit ? '仅待派单的手工任务可编辑；VIN 不可修改，换车请取消后重新建单。预计里程按起终点自动重算。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，预计里程由系统按起终点导航距离自动测算。' }}</p>
+      <div v-if="isEdit && editError" class="task-create__edit-error">
+        <span>{{ editError }}</span>
+        <n-button size="small" type="primary" @click="loadEditDetail">重试</n-button>
+      </div>
     </header>
 
     <n-card :bordered="false" class="page-card task-create__card">
       <section class="task-create__section">
         <div class="task-create__section-head">
           <span class="task-create__section-bar" />
-          <h3>基础与商务</h3>
+          <h3>基础信息</h3>
         </div>
         <n-form
           ref="businessRef"
@@ -630,8 +760,8 @@ onBeforeUnmount(() => {
             <n-form-item label="预计提车时间">
               <n-date-picker
                 v-model:formatted-value="business.expectedPickup"
-                type="datetime"
-                value-format="yyyy-MM-dd HH:mm:ss"
+                type="date"
+                value-format="yyyy-MM-dd"
                 clearable
                 style="width: 100%"
               />
@@ -705,10 +835,6 @@ onBeforeUnmount(() => {
                 @request-regions="loadRegions"
               />
             </n-form>
-            <div class="task-create__storage">
-              <span>存放地点</span>
-              <n-input v-model:value="pickup.storageLocation" maxlength="128" placeholder="可选，不填则用 WMS 返回的存放地点" />
-            </div>
           </div>
         </div>
       </section>
@@ -718,7 +844,7 @@ onBeforeUnmount(() => {
           <span class="task-create__section-bar" />
           <h3>车辆明细</h3>
           <span class="task-create__section-note">预计里程由系统按每台车的起点到交付终点自动测算</span>
-          <div class="task-create__section-extra">
+          <div v-if="!isEdit" class="task-create__section-extra">
             <n-button size="small" :loading="checking" @click="checkRows(vehicles)">批量重查库存</n-button>
             <n-button size="small" type="primary" ghost :disabled="!canSubmit" @click="addVehicle">添加车辆</n-button>
           </div>
@@ -737,8 +863,8 @@ onBeforeUnmount(() => {
     </n-card>
 
     <div class="task-create__footer">
-      <n-button type="primary" :loading="submitting" @click="submit">创建</n-button>
-      <n-button :disabled="submitting" @click="close">取消</n-button>
+      <n-button type="primary" :loading="submitting" :disabled="isEdit && (editLoading || !editDetail)" @click="submit">{{ isEdit ? '保存编辑' : '创建' }}</n-button>
+      <n-button :disabled="submitting" @click="close">{{ isEdit ? '返回' : '取消' }}</n-button>
     </div>
   </div>
 </template>
@@ -757,6 +883,14 @@ onBeforeUnmount(() => {
   color: #666666;
   font-size: 13px;
   line-height: 1.5;
+}
+.task-create__edit-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  color: #d03050;
+  font-size: 13px;
 }
 .task-create__card {
   flex: none;
@@ -808,18 +942,6 @@ onBeforeUnmount(() => {
   grid-template-columns: 1fr 1fr;
   column-gap: 40px;
   align-items: start;
-}
-.task-create__storage {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  align-items: center;
-  margin-top: 16px;
-  color: #666666;
-  font-size: 14px;
-}
-.task-create__storage > span {
-  padding-right: 12px;
-  text-align: right;
 }
 .task-create__form :deep(.n-form-item-label) {
   color: #666666;
