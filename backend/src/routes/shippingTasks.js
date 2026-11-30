@@ -15,7 +15,7 @@ const { geocodeAddress, suggestAddresses, drivingDistanceKm, fullAddress } = req
 const { buildSQDispatchPayload } = require('../services/sqDispatch');
 const { sendXlsx, text, dateOnly, dateTime } = require('../exporter');
 const { withStatusLogNames } = require('../services/taskFlow');
-const { refreshRemainingMinutes, predictedArriveTime, shanghaiNowText, timelinessSql, TIMELINESS_LABELS } = require('../services/taskEstimate');
+const { refreshRemainingMinutes, predictedArriveTime, shanghaiNowText, timelinessSql, TIMELINESS_LABELS, scheduleRemainingRefresh } = require('../services/taskEstimate');
 const { createManualTasks, parseExpected } = require('../services/manualTaskCreate');
 const { checkWmsStock } = require('../services/wmsStock');
 const { batchDispatchSkipReason, shouldSyncDestination, chooseRouteMileage } = require('../services/taskOrigin');
@@ -364,6 +364,15 @@ function routeArea(value, label) {
   return normalized;
 }
 
+/** 省市区比较忽略分隔符。「江苏省苏州市」和「江苏省|苏州市」是同一地区。 */
+function areaKey(value) {
+  return String(value || '').split(/[|｜/／>＞、\s]+/).map((part) => part.trim()).filter(Boolean).join('');
+}
+
+function areasEqual(left, right) {
+  return areaKey(left) === areaKey(right);
+}
+
 function coordinatePair(lng, lat) {
   if (lng == null || lng === '' || lat == null || lat === '') return null;
   const a = Number(lng);
@@ -407,7 +416,7 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
       FOR UPDATE`,
     [source.apply_no, source.id],
   );
-  let count = 0;
+  const ids = [];
   for (const sibling of siblings) {
     if (!shouldSyncDestination(source, sibling)) continue;
     let start = coordinatePair(sibling.start_longitude, sibling.start_latitude);
@@ -424,7 +433,7 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
       `UPDATE shipping_task
           SET delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               end_longitude = ?, end_latitude = ?, route_mileage = ?, predicted_arrive_time = ?,
-              version = version + 1, update_name = ?
+              endpoints_changed = 1, version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         destination.deliveryArea, destination.deliveryAddress, destination.receiverName, destination.receiverPhone,
@@ -441,9 +450,9 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
       operator,
       remark: `同申请 ${source.task_no} 修改终点，待派单任务同步为 ${destination.deliveryAddress}`,
     });
-    count += 1;
+    ids.push(sibling.id);
   }
-  return count;
+  return ids;
 }
 
 router.put('/:id/route', wrap(async (req, res) => {
@@ -483,8 +492,8 @@ router.put('/:id/route', wrap(async (req, res) => {
       ? assertPhone(b.receiverPhone ?? b.receiver_phone, { label: '接车人联系电话', required: true })
       : task.receiver_phone;
 
-    const pickupChanged = editPickup && (pickupArea !== (task.pickup_area || '') || pickupAddress !== (task.pickup_address || ''));
-    const deliveryChanged = editDelivery && (deliveryArea !== (task.delivery_area || '') || deliveryAddress !== (task.delivery_address || ''));
+    const pickupChanged = editPickup && (!areasEqual(pickupArea, task.pickup_area) || pickupAddress !== (task.pickup_address || ''));
+    const deliveryChanged = editDelivery && (!areasEqual(deliveryArea, task.delivery_area) || deliveryAddress !== (task.delivery_address || ''));
     const { start, end, routeMileage, predicted } = await recalcRoute(
       task,
       { pickupArea, pickupAddress, deliveryArea, deliveryAddress },
@@ -512,13 +521,14 @@ router.put('/:id/route', wrap(async (req, res) => {
               ship_location = ?,
               delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               start_longitude = ?, start_latitude = ?, end_longitude = ?, end_latitude = ?,
-              route_mileage = ?, predicted_arrive_time = ?, version = version + 1, update_name = ?
+              route_mileage = ?, predicted_arrive_time = ?,
+              endpoints_changed = IF(? = 1, 1, endpoints_changed), version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
         start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
-        routeMileage, predicted, operator, task.id, task.version,
+        routeMileage, predicted, pickupChanged || deliveryChanged ? 1 : 0, operator, task.id, task.version,
       ]
     );
     if (editPickup) {
@@ -527,11 +537,11 @@ router.put('/:id/route', wrap(async (req, res) => {
         [shipLocation, task.id],
       );
     }
-    if (deliveryChanged) {
-      await syncSiblingDestinations(conn, task, {
+    const siblingIds = deliveryChanged
+      ? await syncSiblingDestinations(conn, task, {
         deliveryArea, deliveryAddress, receiverName, receiverPhone, end,
-      }, operator);
-    }
+      }, operator)
+      : [];
     await writeStatusLog(conn, {
       taskId: task.id,
       taskNo: task.task_no,
@@ -541,8 +551,11 @@ router.put('/:id/route', wrap(async (req, res) => {
       operator,
       remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；路线预算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
-    return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted };
+    const refreshIds = pickupChanged || deliveryChanged ? [task.id, ...siblingIds] : [];
+    return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted, refreshIds };
   });
+
+  for (const taskId of result.refreshIds) scheduleRemainingRefresh(taskId);
 
   ok(res, {
     task_id: result.task.id,
@@ -620,8 +633,8 @@ router.put('/:id', wrap(async (req, res) => {
       ? null
       : assertAmount(freightRaw, { label: '计划运费', min: 0 });
 
-    const pickupChanged = pickupArea !== (task.pickup_area || '') || pickupAddress !== (task.pickup_address || '');
-    const deliveryChanged = deliveryArea !== (task.delivery_area || '') || deliveryAddress !== (task.delivery_address || '');
+    const pickupChanged = !areasEqual(pickupArea, task.pickup_area) || pickupAddress !== (task.pickup_address || '');
+    const deliveryChanged = !areasEqual(deliveryArea, task.delivery_area) || deliveryAddress !== (task.delivery_address || '');
     const { start, end, routeMileage, predicted } = await recalcRoute(
       task,
       { pickupArea, pickupAddress, deliveryArea, deliveryAddress },
@@ -656,7 +669,7 @@ router.put('/:id', wrap(async (req, res) => {
               delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               start_longitude = ?, start_latitude = ?, end_longitude = ?, end_latitude = ?,
               route_mileage = ?, predicted_arrive_time = ?, plan_freight = ?,
-              version = version + 1, update_name = ?
+              endpoints_changed = IF(? = 1, 1, endpoints_changed), version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         customerName, applyNo, orderNo, region, salesPerson, salesPhone,
@@ -664,7 +677,7 @@ router.put('/:id', wrap(async (req, res) => {
         pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
         start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
-        routeMileage, predicted, planFreight,
+        routeMileage, predicted, planFreight, pickupChanged || deliveryChanged ? 1 : 0,
         operator, task.id, task.version,
       ],
     );
@@ -683,8 +696,16 @@ router.put('/:id', wrap(async (req, res) => {
       operator,
       remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；路线预算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
-    return { taskNo: task.task_no, version: Number(task.version) + 1, routeMileage, predicted };
+    return {
+      taskNo: task.task_no,
+      version: Number(task.version) + 1,
+      routeMileage,
+      predicted,
+      refreshIds: pickupChanged || deliveryChanged ? [task.id] : [],
+    };
   });
+
+  for (const taskId of result.refreshIds) scheduleRemainingRefresh(taskId);
 
   ok(res, {
     task_id: id,

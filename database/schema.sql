@@ -141,6 +141,7 @@ CREATE TABLE `shipping_task` (
   `plan_freight` DECIMAL(12,2) DEFAULT NULL COMMENT '计划运费,线路参考价,CRM同步不可修改,一车一单即单车计划运费',
   `mileage` DECIMAL(10,2) DEFAULT NULL COMMENT 'CRM计划里程km,CRM发运申请下发,结算运费单继承',
   `route_mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '路线预算里程km,初始取CRM计划里程,待派单起终点编辑后按最新坐标重算并用于预测到达;不覆盖CRM计划里程',
+  `endpoints_changed` TINYINT NOT NULL DEFAULT 0 COMMENT '起终点是否在首次同步后改过:0-仍是首次下发,1-提车或交付地址已改,展示改用导航里程',
   `actual_mileage` DECIMAL(10,2) DEFAULT NULL COMMENT '实际里程km,按最终提车地址与到达坐标计算',
   `actual_start_address` VARCHAR(255) DEFAULT NULL COMMENT '实际起点地址,取最后一次保存的提车地址',
   `actual_start_longitude` DECIMAL(11,7) DEFAULT NULL COMMENT '实际起点经度',

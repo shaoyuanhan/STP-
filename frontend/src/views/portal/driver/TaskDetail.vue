@@ -3,7 +3,7 @@
  * 司机端 - 任务详情与节点操作（H5）
  * 提车（照片强制）→ 等待 WMS 出库 → 到达（在途才可操作，回填实际运费）→ 结单
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import StatusBadge from '@/components/portal/StatusBadge.vue'
@@ -93,19 +93,48 @@ const sheetTitle = computed(() => {
   return '完成交接并结单'
 })
 
+function resetActionForms() {
+  sheet.show = false
+  sheet.type = ''
+  pickupForm.photos = []
+  pickupForm.pickup_date = null
+  arriveForm.photos = []
+  arriveForm.actual_freight = null
+  arriveForm.exception_fee = 0
+  arriveForm.exception_desc = ''
+  arriveForm.longitude = null
+  arriveForm.latitude = null
+  arriveForm.location_desc = ''
+  finishForm.photos = []
+  finishForm.receiver = ''
+  finishForm.remark = ''
+  exceptionForm.request_no = ''
+  exceptionForm.exception_type = null
+  exceptionForm.delay_days = 0
+  exceptionForm.reason = ''
+  exceptionForm.attachments = []
+  timelineExpanded.value = false
+  activeTab.value = 'log'
+}
+
 async function load() {
+  const id = taskId.value
   loading.value = true
+  detail.value = null
+  exceptions.value = []
   try {
     const [taskDetail, exceptionList] = await Promise.all([
-      fetchDriverTask(taskId.value),
-      fetchDriverExceptions(taskId.value),
+      fetchDriverTask(id),
+      fetchDriverExceptions(id),
     ])
+    if (id !== taskId.value) return
     detail.value = taskDetail
     exceptions.value = exceptionList
   } catch (e) {
+    if (id !== taskId.value) return
     message.error(e instanceof Error ? e.message : '任务加载失败')
   } finally {
-    loading.value = false
+    if (id === taskId.value) loading.value = false
   }
 }
 
@@ -283,6 +312,12 @@ function sourceKey(source?: string | null) {
 function sourceLabel(source?: string | null) {
   return (source && SOURCE_LABELS[source]) || '系统'
 }
+
+watch(taskId, (id, prev) => {
+  if (!Number.isFinite(id) || id <= 0 || id === prev) return
+  resetActionForms()
+  void load()
+})
 
 onMounted(load)
 </script>

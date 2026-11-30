@@ -17,6 +17,7 @@ import TaskDetailDrawer from './TaskDetailDrawer.vue'
 import { fetchCarrierTasks } from '@/services/portal'
 import type { PortalTask } from '@/services/portal'
 import { dateOnly, datetime } from '@/utils/format'
+import { planDisplayKm } from '@/utils/planMileage'
 import { useSessionStore } from '@/stores/session'
 
 const route = useRoute()
@@ -234,8 +235,8 @@ const baseColumns: DataTableColumns<PortalTask> = [
     width: 96,
     resizable: true,
     render: (row) => {
-      const km = row.mileage ?? row.route_mileage
-      return km === null || km === undefined || km === '' ? '-' : `${km} km`
+      const km = planDisplayKm(row)
+      return km == null ? '-' : `${km} km`
     },
   },
   {

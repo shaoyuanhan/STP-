@@ -21,7 +21,9 @@ declare global {
     getNumber(): string | undefined
     /** 设置号码（自动识别国家），v24+ 支持 */
     setNumber(number: string): void
-    setCountry(iso2: string): void
+    setCountry?(iso2: string): void
+    /** 当前 vendor 使用的国家切换方法（没有 setCountry） */
+    setSelectedCountry?(iso2: string): void
     getSelectedCountryData(): { iso2: string; dialCode?: string; name?: string } | null
     /** 宽松校验（v29 中仅位数校验，演示环境建议用 isValidNumberPrecise） */
     isValidNumber?(): boolean

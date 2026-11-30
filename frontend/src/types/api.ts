@@ -776,6 +776,9 @@ export interface TrackingTask {
   mileage?: number | string | null
   /** 路线预算里程 km（起终点导航） */
   route_mileage?: number | string | null
+  task_source?: string | null
+  /** 1 表示提车或交付地址在首次下发后改过，计划里程改显示导航里程 */
+  endpoints_changed?: number | string | null
   status: TaskStatus
   /** 准点情况，查询时计算，不落库 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null

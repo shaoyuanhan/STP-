@@ -49,6 +49,8 @@ const submitting = ref(false)
 const checking = ref(false)
 const regionOptions = ref<RegionOption[]>([])
 const regionLoading = ref(false)
+const regionCleared = ref(false)
+let hydrating = false
 let rowKey = 1
 
 const business = reactive({
@@ -81,6 +83,11 @@ const editDetail = ref<ShippingTaskDetail | null>(null)
 const isCrmEdit = computed(() => isEdit.value && editDetail.value?.task.task_source === 'CRM')
 const editLoading = ref(false)
 const editError = ref('')
+/** 编辑详情未返回前不挂表格，避免关闭后列切回可编辑、再次打开时补丁打坏 */
+const vehicleTableReady = computed(() => props.show && (!isEdit.value || Boolean(editDetail.value)))
+const vehicleTableKey = computed(() => (
+  isEdit.value ? `${props.editTaskId}-${isCrmEdit.value ? 'crm' : 'manual'}` : 'create'
+))
 const regionCodeByArea = ref<Map<string, string>>(new Map())
 
 const businessRules: FormRules = {
@@ -125,6 +132,8 @@ function blankVehicle(): VehicleRow {
 }
 
 function resetForm() {
+  hydrating = true
+  regionCleared.value = false
   business.customerName = ''
   business.applyNo = ''
   business.region = ''
@@ -147,6 +156,7 @@ function resetForm() {
   businessRef.value?.restoreValidation()
   pickupRef.value?.restoreValidation()
   deliveryRef.value?.restoreValidation()
+  hydrating = false
 }
 
 let regionRequest = 0
@@ -171,7 +181,9 @@ async function loadRegions() {
 function areaText(code: string | null): string {
   if (!code) return ''
   for (const province of regionOptions.value) {
+    if (province.value === code) return province.label
     for (const city of province.children ?? []) {
+      if (city.value === code) return `${province.label}|${city.label}`
       for (const district of city.children ?? []) {
         if (district.value === code) return `${province.label}|${city.label}|${district.label}`
       }
@@ -198,11 +210,41 @@ function indexRegionCodes() {
   regionCodeByArea.value = byArea
 }
 
+function areaKey(value: string): string {
+  return normalizeArea(value).split('|').join('')
+}
+
+/** 省|市|区能对上用区；只有省、市时也选中市，级联显示已存地区而不是空占位。 */
 function regionCodeOf(area: string): string | null {
   const normalized = normalizeArea(area)
-  return regionCodeByArea.value.get(normalized)
+  const exact = regionCodeByArea.value.get(normalized)
     ?? regionCodeByArea.value.get(normalized.split('|').join(''))
-    ?? null
+  if (exact) return exact
+  const compact = areaKey(area)
+  if (!compact) return null
+  let best: { code: string; score: number } | null = null
+  for (const province of regionOptions.value) {
+    if (!compact.startsWith(province.label)) continue
+    const afterProvince = compact.slice(province.label.length)
+    if (!afterProvince) {
+      const score = province.label.length
+      if (!best || score > best.score) best = { code: province.value, score }
+      continue
+    }
+    for (const city of province.children ?? []) {
+      if (!afterProvince.startsWith(city.label)) continue
+      const afterCity = afterProvince.slice(city.label.length)
+      if (!afterCity) {
+        const score = province.label.length + city.label.length + 1
+        if (!best || score > best.score) best = { code: city.value, score }
+        continue
+      }
+      for (const district of city.children ?? []) {
+        if (afterCity === district.label) return district.value
+      }
+    }
+  }
+  return best?.code ?? null
 }
 
 function applyEditRegions() {
@@ -212,7 +254,34 @@ function applyEditRegions() {
   delivery.region = regionCodeOf(task.delivery_area || '')
 }
 
+/** 编辑回显的预计里程是路线预算。没有预算时才用 CRM 计划里程占位。 */
+function storedMileage(task: { mileage?: unknown; route_mileage?: unknown }): string {
+  const route = task.route_mileage
+  if (route !== null && route !== undefined && route !== '') return String(route)
+  const planned = task.mileage
+  if (planned !== null && planned !== undefined && planned !== '') return String(planned)
+  return ''
+}
+
+/** 起终点相对已保存地址是否变了。空地区不算相同，由调用方决定要不要测算。 */
+function endpointsChanged(): boolean {
+  const task = editDetail.value?.task
+  if (!task) return false
+  const sameArea = (current: string, saved: string) => Boolean(current) && areaKey(current) === areaKey(saved || '')
+  const sameText = (current: string, saved: string) => current.trim() === (saved || '').trim()
+  return !sameArea(areaText(pickup.region), task.pickup_area || '')
+    || !sameText(pickup.address, task.pickup_address || '')
+    || !sameArea(areaText(delivery.region), task.delivery_area || '')
+    || !sameText(delivery.address, task.delivery_address || '')
+}
+
+function endsReady(origin: string, destination: string): boolean {
+  return Boolean(origin && destination)
+}
+
 function prefillEdit(detail: ShippingTaskDetail) {
+  hydrating = true
+  regionCleared.value = false
   const task = detail.task
   const vehicle = detail.vehicles[0]
   business.customerName = task.customer_name || ''
@@ -232,6 +301,7 @@ function prefillEdit(detail: ShippingTaskDetail) {
   delivery.contact = task.receiver_name || ''
   delivery.phone = formatPhone(task.receiver_phone, '')
   applyEditRegions()
+  const km = storedMileage(task)
   vehicles.value = [{
     ...blankVehicle(),
     vin: vehicle?.vin || '',
@@ -240,22 +310,30 @@ function prefillEdit(detail: ShippingTaskDetail) {
     engineConfig: vehicle?.engine_config || '',
     cabinType: vehicle?.cabin_type || '',
     planFreight: vehicle?.plan_freight == null ? '' : String(vehicle.plan_freight),
+    mileage: km,
+    mileageStatus: km ? 'ready' : '',
   }]
+  hydrating = false
 }
 
+let editRequest = 0
 async function loadEditDetail() {
-  if (props.editTaskId == null) return
+  const taskId = props.editTaskId
+  if (taskId == null) return
+  const requestId = ++editRequest
   editLoading.value = true
   editError.value = ''
   try {
-    const detail = await getShippingTask(props.editTaskId)
+    const detail = await getShippingTask(taskId)
+    if (requestId !== editRequest || !props.show || props.editTaskId !== taskId) return
     editDetail.value = detail
     prefillEdit(detail)
   } catch (error) {
+    if (requestId !== editRequest || !props.show) return
     editDetail.value = null
     editError.value = describeApiError(error).message
   } finally {
-    editLoading.value = false
+    if (requestId === editRequest) editLoading.value = false
   }
 }
 
@@ -314,16 +392,34 @@ function destinationAddress(): string {
 
 let mileageTimer: number | undefined
 
+function blankMileage(row: VehicleRow) {
+  row.mileage = ''
+  row.mileageStatus = ''
+}
+
+function restoreStoredMileage(row: VehicleRow) {
+  const km = editDetail.value ? storedMileage(editDetail.value.task) : ''
+  row.mileage = km
+  row.mileageStatus = km ? 'ready' : ''
+}
+
 async function fillAllMileages() {
   const destination = destinationAddress()
+  const recalc = !isEdit.value || endpointsChanged()
   const groups = new Map<string, { origin: string; items: Array<{ row: VehicleRow; token: number }> }>()
   for (const row of vehicles.value) {
     const origin = originAddress(row)
     const token = row.mileageToken + 1
     row.mileageToken = token
-    if (!origin || !destination) {
-      row.mileage = ''
-      row.mileageStatus = ''
+    if (!endsReady(origin, destination)) {
+      // 地区被清空时不请求导航，里程显示「-」，直到两端再次齐全。
+      if (!isEdit.value || regionCleared.value || regionOptions.value.length > 0) {
+        blankMileage(row)
+      }
+      continue
+    }
+    if (!recalc) {
+      restoreStoredMileage(row)
       continue
     }
     row.mileageStatus = 'loading'
@@ -356,10 +452,33 @@ function scheduleMileage(delay = 600) {
 }
 
 function mileageHint(row: VehicleRow): string {
-  if (row.mileageStatus === 'loading') return '正在按导航测算…'
-  if (row.mileageStatus === 'failed') return '预览测算失败，修改地址后自动重试'
-  if (row.mileageStatus === 'ready') return '系统按起终点导航自动测算'
-  return '填写起终点后自动测算'
+  if (row.mileageStatus === 'loading') return '正在按起终点测算导航里程…'
+  if (row.mileageStatus === 'failed') return '导航测算失败，修改地址后自动重试'
+  if (regionCleared.value || !row.mileage) return '省市区或地址不齐时不测算，补全起终点后自动重算'
+  if (isEdit.value && endpointsChanged()) {
+    return isCrmEdit.value
+      ? '已按新的起终点重算，保存后写入路线预算。CRM 计划里程不变，此处不可手改'
+      : '已按新的起终点重算，保存后写入路线预算。此处不可手改'
+  }
+  return isCrmEdit.value
+    ? '路线预算里程。修改提车或交付地址后按导航重算。CRM 计划里程不变，此处不可手改'
+    : '系统按起终点导航自动测算，不可手改'
+}
+
+function predictedArriveText(row: VehicleRow): string {
+  if (!isEdit.value) return ''
+  if (row.mileageStatus === 'loading') return '测算中…'
+  const km = Number(row.mileage)
+  const created = editDetail.value?.task.create_time
+  if (!row.mileage || !Number.isFinite(km) || km <= 0 || !created) return '-'
+  const base = new Date(String(created).replace(' ', 'T'))
+  if (Number.isNaN(base.getTime())) return '-'
+  const pickupArea = areaText(pickup.region) || editDetail.value?.task.pickup_area || ''
+  const prepDays = pickupArea.includes('合肥') || pickupArea.includes('临沂') ? 1 : 2
+  const arrival = new Date(base.getTime() + (prepDays * 24 + (km / 500) * 24) * 60 * 60 * 1000)
+  arrival.setSeconds(0, 0)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:${pad(arrival.getMinutes())}`
 }
 
 function addVehicle() {
@@ -544,8 +663,9 @@ function close() {
 }
 
 watch(() => props.show, (visible) => {
-  if (!visible) return
+  editRequest += 1
   resetForm()
+  if (!visible) return
   void loadRegions()
   if (isEdit.value) void loadEditDetail()
 })
@@ -555,6 +675,15 @@ onMounted(() => {
   void loadRegions()
   if (isEdit.value) void loadEditDetail()
 })
+
+watch(
+  () => [pickup.region, delivery.region] as const,
+  (next, prev) => {
+    if (hydrating || !props.show || !isEdit.value || !prev) return
+    if ((prev[0] && !next[0]) || (prev[1] && !next[1])) regionCleared.value = true
+    if (next[0] && next[1] && pickup.address.trim() && delivery.address.trim()) regionCleared.value = false
+  },
+)
 
 watch(
   () => [
@@ -704,16 +833,19 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
   {
     title: '预计里程',
     key: 'mileage',
-    width: 112,
+    width: edit ? 210 : 140,
     render: (row) => h('div', { class: 'task-create__fill' }, [
       h(NTooltip, { trigger: 'hover' }, {
         trigger: () => h(NInput, {
-          value: row.mileage ? `${row.mileage} km` : '',
+          value: row.mileage ? `${row.mileage} km` : (row.mileageStatus === 'loading' ? '' : '-'),
           disabled: true,
-          placeholder: row.mileageStatus === 'loading' ? '测算中…' : '自动测算',
+          placeholder: row.mileageStatus === 'loading' ? '测算中…' : '-',
         }),
         default: () => mileageHint(row),
       }),
+      edit
+        ? h('div', { class: 'task-create__arrive' }, `预测到达 ${predictedArriveText(row)}`)
+        : null,
     ]),
   },
   ...(edit ? [] : [{
@@ -882,6 +1014,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <n-data-table
+          v-if="vehicleTableReady"
+          :key="vehicleTableKey"
           class="task-create__table"
           size="small"
           :columns="vehicleColumns"
@@ -1021,6 +1155,13 @@ onBeforeUnmount(() => {
 .task-create__table :deep(.n-data-table-td .n-input) {
   width: 100%;
   max-width: 100%;
+}
+.task-create__table :deep(.task-create__arrive) {
+  margin-top: 4px;
+  color: #5c6370;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 .task-create__table :deep(.action-buttons) {
   justify-content: flex-start;

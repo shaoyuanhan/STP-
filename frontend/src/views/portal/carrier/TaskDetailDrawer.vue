@@ -11,6 +11,7 @@ import DetailSection from '@/components/DetailSection.vue'
 import { fetchCarrierTask } from '@/services/portal'
 import type { PortalTaskDetail } from '@/services/portal'
 import {datetime} from '@/utils/format'
+import { planDisplayKm } from '@/utils/planMileage'
 
 const props = defineProps<{
   show: boolean
@@ -56,16 +57,23 @@ const timeline = computed(() =>
   }))
 )
 
+let loadSeq = 0
 async function load() {
-  if (!props.taskId) return
+  const id = props.taskId
+  if (!id) return
+  const seq = ++loadSeq
   loading.value = true
+  detail.value = null
   try {
-    detail.value = await fetchCarrierTask(props.taskId)
+    const data = await fetchCarrierTask(id)
+    if (seq !== loadSeq) return
+    detail.value = data
   } catch (e) {
+    if (seq !== loadSeq) return
     detail.value = null
     message.error(e instanceof Error ? e.message : '任务加载失败')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -141,7 +149,7 @@ function money(value: string | number | null | undefined, fallback: string) {
               {{ detail.task.arrive_time ? datetime(detail.task.arrive_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="里程">
-              {{ (detail.task.mileage ?? detail.task.route_mileage) != null ? `${detail.task.mileage ?? detail.task.route_mileage} km` : '-' }}
+              {{ planDisplayKm(detail.task) != null ? `${planDisplayKm(detail.task)} km` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="计划运费">{{ money(detail.task.plan_freight, '-') }}</n-descriptions-item>
             <n-descriptions-item label="实际运费">{{ money(detail.task.actual_freight, '-') }}</n-descriptions-item>

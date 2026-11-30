@@ -55,6 +55,7 @@ async function loadDetail() {
   const current = ++reqId
   loading.value = true
   loadError.value = ''
+  detail.value = null
   try {
     const data = await getShippingTask(id)
     if (current !== reqId) return

@@ -13,6 +13,7 @@ import type { TrackingTask, TrackingTaskDetail, TransportTrack } from '@/types/a
 import { matchCityGeo } from '@/lib/china-map'
 import { fetchDrivingPath } from '@/lib/amapRoute'
 import { dateShort, datetime, formatPhone, parseDate } from '@/utils/format'
+import { planDisplayKm } from '@/utils/planMileage'
 import ChinaMap from '@/components/ChinaMap.vue'
 import TrackMap, { type TrackStats } from '@/components/TrackMap.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -456,12 +457,7 @@ const avgSpeed = computed(() => {
   return Math.round((trackedKm.value / traveledHours.value) * 10) / 10
 })
 
-const plannedTotalKm = computed(() => {
-  const mileage = Number(selected.value?.mileage)
-  if (Number.isFinite(mileage) && mileage > 0) return mileage
-  const route = Number(selected.value?.route_mileage)
-  return Number.isFinite(route) && route > 0 ? route : null
-})
+const plannedTotalKm = computed(() => planDisplayKm(selected.value))
 const remainKm = computed(() => {
   if (trackStats.value) return trackStats.value.remainingKm
   if (arrived.value) return 0

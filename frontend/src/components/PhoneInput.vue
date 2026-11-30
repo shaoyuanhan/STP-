@@ -56,6 +56,15 @@ function emitValue() {
   emit('change', value)
 }
 
+/** 清空号码并回到默认国家。当前 vendor 只有 setSelectedCountry，没有 setCountry。 */
+function clearNumber() {
+  if (iti) {
+    if (typeof iti.setCountry === 'function') iti.setCountry(props.initialCountry)
+    else iti.setSelectedCountry?.(props.initialCountry)
+  }
+  if (inputRef.value) inputRef.value.value = ''
+}
+
 onMounted(() => {
   const input = inputRef.value
   if (!input) return
@@ -85,12 +94,8 @@ watch(
     const value = next ?? ''
     if (value === currentE164()) return
     if (iti) {
-      if (value) {
-        iti.setNumber(value)
-      } else {
-        iti.setCountry(props.initialCountry)
-        if (inputRef.value) inputRef.value.value = ''
-      }
+      if (value) iti.setNumber(value)
+      else clearNumber()
     } else if (inputRef.value) {
       inputRef.value.value = value
     }
@@ -123,8 +128,7 @@ defineExpose({
   /** 手动重置（清空并恢复默认国家） */
   reset: () => {
     if (iti) {
-      iti.setCountry(props.initialCountry)
-      if (inputRef.value) inputRef.value.value = ''
+      clearNumber()
       emitValue()
     } else if (inputRef.value) {
       inputRef.value.value = ''

@@ -44,6 +44,9 @@ export interface PortalTask {
   actual_freight?: string | number | null
   mileage?: string | number | null
   route_mileage?: string | number | null
+  task_source?: string | null
+  /** 1 表示提车或交付地址在首次下发后改过 */
+  endpoints_changed?: number | string | null
   actual_mileage?: string | number | null
   actual_start_address?: string | null
   actual_end_address?: string | null
