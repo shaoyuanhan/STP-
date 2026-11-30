@@ -1287,19 +1287,10 @@ async function runStatusAction(req, action) {
 
       // 司机到达时填写运费信息（PRD 5）：实际运费/里程/到达时间选填，不传按计划运费与当前时间
       const reportedFreight = assertAmount(b.actualFreight, { label: '实际运费 actualFreight', required: false });
-      const arriveDateOnly = isDateOnly(b.arriveTime);
       const arriveTime = parseDateTime(b.arriveTime, '到达时间 arriveTime');
       assertNotFuture(arriveTime, '到达时间 arriveTime');
-      assertNotBefore(arriveTime, task.ship_time, {
-        label: '到达时间',
-        prevLabel: '提车发运时间',
-        dateOnly: arriveDateOnly,
-      });
-      assertNotBefore(arriveTime, task.outbound_date, {
-        label: '到达时间',
-        prevLabel: '出库时间',
-        dateOnly: arriveDateOnly,
-      });
+      assertNotBefore(arriveTime, task.ship_time, { label: '到达时间', prevLabel: '提车发运时间' });
+      assertNotBefore(arriveTime, task.outbound_date, { label: '到达时间', prevLabel: '出库时间' });
       const arrivePhotos = normalizePhotos(b.photos ?? b.arrivePhotos);
       const arrivePhotoNote = arrivePhotos ? `，${arrivePhotos.length} 张到达照片已同步` : '';
 
