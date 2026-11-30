@@ -14,7 +14,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import type { FormInst, FormRules, SelectOption } from 'naive-ui'
 import { useMessage } from 'naive-ui'
 import MoneyText from '@/components/MoneyText.vue'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import { dispatchTask, getShippingTask, reassignDispatch } from '@/services/tasks'
 import type { Carrier, ShippingTask, ShippingTaskDetail, ShippingTaskListItem } from '@/types/api'
 import { buildCarrierOptions, describeApiError, type TaskRowExt } from './shared'
@@ -44,8 +44,7 @@ const carriersLoading = ref(false)
 async function loadCarriers() {
   carriersLoading.value = true
   try {
-    const page = await listCarriers({ page: 1, size: 500 })
-    carriers.value = page.list ?? []
+    carriers.value = await listAllCarriers()
   } catch {
     carriers.value = []
   } finally {

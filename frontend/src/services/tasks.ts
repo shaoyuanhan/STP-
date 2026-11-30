@@ -152,16 +152,18 @@ export function batchDispatchTasks(
 }
 
 /**
- * 取消前校验（后端取消规则校验接口，camelCase；applyNo 优先，taskNo 兜底）
+ * 取消前校验（后端取消规则校验接口，camelCase；orderNo 优先，其次 applyNo，taskNo 兜底）
  *
  * 校验结论（✓/✕）与文案均以后端返回为准，前端不做本地状态判断；
  * 接口异常时由调用方按「校验接口不可用」处理并禁用提交。
  */
-export function cancelCheck(params: { applyNo?: string; taskNo?: string }): Promise<ApiEnvelope<CancelCheckData>> {
+export function cancelCheck(params: { orderNo?: string; applyNo?: string; taskNo?: string }): Promise<ApiEnvelope<CancelCheckData>> {
+  const orderNo = params.orderNo?.trim() || ''
   const applyNo = params.applyNo?.trim() || ''
   const taskNo = params.taskNo?.trim() || ''
   const query: Record<string, unknown> = {}
-  if (applyNo) query.applyNo = applyNo
+  if (orderNo) query.orderNo = orderNo
+  else if (applyNo) query.applyNo = applyNo
   else if (taskNo) query.taskNo = taskNo
   return getEnvelope<CancelCheckData>('/external/shipping-tasks/cancel-check', query)
 }

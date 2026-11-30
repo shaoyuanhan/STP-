@@ -12,7 +12,7 @@ import QueryField from '@/components/QueryField.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import ConfirmAction from '@/components/ConfirmAction.vue'
 import DetailSection from '@/components/DetailSection.vue'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import { listDrivers } from '@/services/drivers'
 import {
   createAccount, listAccounts, listRoles, updateAccount,
@@ -89,14 +89,14 @@ function reset() {
 
 async function loadOptions() {
   const [carriers, drivers, rolePage] = await Promise.all([
-    listCarriers({ page: 1, size: 100 }),
+    listAllCarriers(),
     listDrivers({ page: 1, size: 100 }),
     listRoles({ page: 1, size: 100 }),
   ])
   roles.value = rolePage.list.filter((item) => Number(item.status) === 1)
-  carrierOptions.value = carriers.list.map((item) => ({ label: item.carrier_name, value: item.id }))
+  carrierOptions.value = carriers.map((item) => ({ label: item.carrier_name, value: item.id }))
   driverOptions.value = drivers.list.map((item) => ({
-    label: `${item.name} ${item.phone}`,
+    label: `${item.driver_name || item.name || ''} ${item.phone}`.trim(),
     value: item.id,
   }))
 }

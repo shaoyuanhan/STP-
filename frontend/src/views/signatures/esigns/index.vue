@@ -83,7 +83,10 @@ const pageSize = ref(10)
 /** 最近一次查询条件（导出复用，保证与列表口径一致） */
 const lastQuery = ref<EsignQuery>({})
 
+let loadSeq = 0
+
 async function loadPage() {
+  const seq = ++loadSeq
   loading.value = true
   loadError.value = null
   try {
@@ -103,15 +106,18 @@ async function loadPage() {
     }
     lastQuery.value = { ...query }
     const result = await listEsignRecords(query)
+    if (seq !== loadSeq) return
     rows.value = result?.list ?? []
     total.value = result?.total ?? 0
   } catch (error) {
+    if (seq !== loadSeq) return
     loadError.value = error instanceof Error ? error.message : String(error)
     rows.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+  if (seq !== loadSeq) return
   // 抽屉打开时同步最新行数据
   if (selectedVin.value) {
     selectedRow.value = rows.value.find((row) => row.vin === selectedVin.value) ?? selectedRow.value
@@ -330,14 +336,23 @@ const columns = computed<DataTableColumns<EsignRow>>(() => [
   },
 ])
 
+let skipFirstActivation = false
+
 onMounted(() => {
+  skipFirstActivation = true
   dictStore.ensureLoaded().catch(() => {})
   loadCarrierOptions()
   loadPage()
 })
 
-// keep-alive 页签切回时刷新列表
-onActivated(loadPage)
+// keep-alive 首次插入会同时走 onMounted。切回页签时再刷新列表。
+onActivated(() => {
+  if (skipFirstActivation) {
+    skipFirstActivation = false
+    return
+  }
+  loadPage()
+})
 </script>
 
 <template>

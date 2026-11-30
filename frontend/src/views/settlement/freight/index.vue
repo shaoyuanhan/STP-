@@ -23,7 +23,7 @@ import {
   reconcileFreightBill,
 } from '@/services/freight'
 import type { FreightBillRow } from '@/services/freight'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import type {
   FreightBillDetail,
   FreightBillQuery,
@@ -68,8 +68,8 @@ const reconcileOptions = computed<SelectOption[]>(() => [
 
 async function loadCarrierOptions() {
   try {
-    const result = await listCarriers({ page: 1, size: 100 })
-    carrierOptions.value = (result?.list ?? []).map((carrier) => ({
+    const carriers = await listAllCarriers()
+    carrierOptions.value = carriers.map((carrier) => ({
       label: carrier.carrier_name,
       value: carrier.id,
     }))
@@ -89,7 +89,10 @@ const pageSize = ref(20)
 /** 最近一次查询条件（导出复用，保证与列表口径一致） */
 const lastQuery = ref<FreightBillQuery>({})
 
+let loadSeq = 0
+
 async function loadPage() {
+  const seq = ++loadSeq
   loading.value = true
   loadError.value = null
   try {
@@ -109,14 +112,16 @@ async function loadPage() {
     }
     lastQuery.value = { ...query }
     const result = await listFreightBillRows(query)
+    if (seq !== loadSeq) return
     rows.value = result?.list ?? []
     total.value = result?.total ?? 0
   } catch (error) {
+    if (seq !== loadSeq) return
     loadError.value = error instanceof Error ? error.message : String(error)
     rows.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -503,6 +508,11 @@ const showAdjustModal = ref(false)
 const adjustSubmitting = ref(false)
 const adjustFormRef = ref<FormInst | null>(null)
 const adjustTarget = ref<FreightBillRow | null>(null)
+const adjustFreightText = computed(() => {
+  const value = adjustTarget.value?.actual_freight
+  if (value === null || value === undefined || value === '') return '—'
+  return `¥${money(value)}`
+})
 const adjustForm = reactive({
   amount: null as number | null,
   reason: '',
@@ -578,14 +588,21 @@ async function submitReconcile() {
   }
 }
 
+let skipFirstActivation = false
+
 onMounted(() => {
+  skipFirstActivation = true
   dictStore.ensureLoaded().catch(() => {})
   loadCarrierOptions()
   loadPage()
 })
 
-// keep-alive 页签切回时刷新承运商下拉与列表
+// keep-alive 首次插入会同时走 onMounted。切回页签时再刷新承运商下拉与列表。
 onActivated(() => {
+  if (skipFirstActivation) {
+    skipFirstActivation = false
+    return
+  }
   loadCarrierOptions()
   loadPage()
 })
@@ -749,10 +766,10 @@ onActivated(() => {
               <n-descriptions-item label="起始地" :span="2">{{ drawerBill.start_location || '-' }}</n-descriptions-item>
               <n-descriptions-item label="讫地" :span="2">{{ drawerBill.end_location || '-' }}</n-descriptions-item>
               <n-descriptions-item label="CRM 计划里程（km）">
-                {{ drawerBill.mileage || '-' }}
+                {{ drawerBill.mileage === null || drawerBill.mileage === undefined || drawerBill.mileage === '' ? '-' : drawerBill.mileage }}
               </n-descriptions-item>
               <n-descriptions-item label="实际里程（km）">
-                {{ drawerBill.actual_mileage || '—（待补算）' }}
+                {{ drawerBill.actual_mileage === null || drawerBill.actual_mileage === undefined || drawerBill.actual_mileage === '' ? '—（待补算）' : drawerBill.actual_mileage }}
               </n-descriptions-item>
               <n-descriptions-item label="实际终点" :span="2">{{ drawerBill.actual_end_address || '-' }}</n-descriptions-item>
               <n-descriptions-item label="计划运费（元）">{{ money(drawerBill.plan_freight) }}</n-descriptions-item>
@@ -829,7 +846,7 @@ onActivated(() => {
           <n-input :value="adjustTarget?.freight_no ?? ''" disabled />
         </n-form-item>
         <n-form-item label="原实际运费（元）">
-          <n-input :value="adjustTarget ? `¥${money(adjustTarget.actual_freight)}` : '—'" disabled />
+          <n-input :value="adjustFreightText" disabled />
         </n-form-item>
         <n-form-item label="修改后运费（元）" path="amount">
           <n-input-number

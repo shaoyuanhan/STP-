@@ -7,7 +7,7 @@
  *   联系人必填；联系电话 PhoneInput（E.164）
  * - 停用/启用：ConfirmAction 二次确认；停用后不可被派单、不影响在途运单
  */
-import { computed, h, reactive, ref } from 'vue'
+import { computed, h, nextTick, reactive, ref } from 'vue'
 import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui'
 import { NButton } from 'naive-ui'
 import { useMessage } from 'naive-ui'
@@ -127,7 +127,8 @@ async function handleExport() {
 const tableRef = ref<PageTableHandle | null>(null)
 
 async function fetchCarriers({ page, pageSize }: { page: number; pageSize: number }) {
-  return listCarriers({ page, size: pageSize, ...applied.value })
+  const { _t, ...query } = applied.value
+  return listCarriers({ page, size: pageSize, ...query })
 }
 
 const columns: DataTableColumns<Carrier> = [
@@ -275,6 +276,7 @@ function openForm(row: Carrier | null) {
   formModel.cooperation_routes = row?.cooperation_routes ?? ''
   formModel.remark = row?.remark ?? ''
   showForm.value = true
+  void nextTick(() => formRef.value?.restoreValidation())
 }
 
 async function submitForm() {
@@ -292,6 +294,7 @@ async function submitForm() {
     remark: formModel.remark.trim() || null,
   }
   submitting.value = true
+  const created = !editing.value
   try {
     if (editing.value) {
       const env = await updateCarrier(editing.value.id, payload)
@@ -307,7 +310,8 @@ async function submitForm() {
       )
     }
     showForm.value = false
-    tableRef.value?.refresh()
+    if (created) await tableRef.value?.reload()
+    else await tableRef.value?.refresh()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '保存失败，请稍后重试')
   } finally {

@@ -88,19 +88,24 @@ const page = ref(1)
 const pageSize = ref(props.initPageSize)
 const error = ref<string | null>(null)
 
+let fetchSeq = 0
+
 async function fetchData() {
+  const seq = ++fetchSeq
   loading.value = true
   error.value = null
   try {
     const result = await props.remote({ page: page.value, pageSize: pageSize.value })
+    if (seq !== fetchSeq) return
     data.value = result?.list ?? []
     total.value = result?.total ?? 0
   } catch (err: unknown) {
+    if (seq !== fetchSeq) return
     error.value = err instanceof Error ? err.message : String(err)
     data.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (seq === fetchSeq) loading.value = false
   }
 }
 
@@ -147,12 +152,21 @@ watch(
   { deep: true },
 )
 
+let skipFirstActivation = false
+
 onMounted(() => {
-  if (props.immediate) fetchData()
+  if (props.immediate) {
+    skipFirstActivation = true
+    fetchData()
+  }
 })
 
-// keep-alive 页签切换回来时刷新数据（保留筛选与页码，只拉最新列表）
+// keep-alive 首次插入会同时走 onMounted 和 onActivated。第一次激活交给 onMounted，避免打两次。
 onActivated(() => {
+  if (skipFirstActivation) {
+    skipFirstActivation = false
+    return
+  }
   fetchData()
 })
 

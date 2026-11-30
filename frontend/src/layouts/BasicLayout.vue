@@ -12,6 +12,7 @@ import { clearSession, fetchMe, updateProfile } from '@/services/portal'
 
 interface PageTab {
   path: string
+  fullPath: string
   title: string
 }
 
@@ -257,21 +258,33 @@ function renderIcon(svgBody: string) {
 const currentTitle = computed(() => (route.meta.title as string) ?? '')
 
 // ---- 多页签：路由进入即开签，工作台常驻不可关 ----
-const tabs = ref<PageTab[]>([{ path: homePath, title: isCarrierAccount.value ? '运输任务' : '工作台' }])
+const tabs = ref<PageTab[]>([{
+  path: homePath,
+  fullPath: homePath,
+  title: isCarrierAccount.value ? '运输任务' : '工作台',
+}])
 
 watch(
-  () => route.path,
-  (path) => {
+  () => route.fullPath,
+  () => {
+    const path = route.path
     if (!route.meta.title) return
-    if (!tabs.value.some((tab) => tab.path === path)) {
-      tabs.value.push({ path, title: route.meta.title as string })
+    const title = route.meta.title as string
+    const existing = tabs.value.find((tab) => tab.path === path)
+    if (existing) {
+      existing.fullPath = route.fullPath
+      existing.title = title
+      return
     }
+    tabs.value.push({ path, fullPath: route.fullPath, title })
   },
   { immediate: true },
 )
 
 function switchTab(path: string) {
-  if (path !== route.path) router.push(path)
+  const tab = tabs.value.find((item) => item.path === path)
+  const target = tab?.fullPath || path
+  if (target !== route.fullPath) router.push(target)
 }
 
 function closeTab(path: string) {
@@ -280,7 +293,7 @@ function closeTab(path: string) {
   tabs.value.splice(index, 1)
   if (route.path === path) {
     const next = tabs.value[Math.max(0, index - 1)]
-    router.push(next.path)
+    router.push(next.fullPath || next.path)
   }
 }
 

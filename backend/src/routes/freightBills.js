@@ -172,8 +172,7 @@ router.put('/:id/freight', wrap(async (req, res) => {
     freight_no: result.bill.freight_no,
     before_freight: Number(result.bill.actual_freight),
     after_freight: result.after,
-    message: '运费修改成功，已记录调整日志',
-  });
+  }, '运费修改成功，已记录调整日志');
 }));
 
 /** 确认对账：待对账 0→1，对账人=系统管理员 */
@@ -197,8 +196,7 @@ router.post('/:id/reconcile', wrap(async (req, res) => {
     freight_no: result.freight_no,
     reconcile_status: 1,
     reconciler: '系统管理员',
-    message: '确认对账成功',
-  });
+  }, '确认对账成功');
 }));
 
 module.exports = router;

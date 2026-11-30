@@ -34,6 +34,7 @@ const { pushEsignCreate } = require('../services/esignCreate');
 const { buildArrivalActuals } = require('../services/taskActuals');
 const { planTrackRoute } = require('../services/trackRoute');
 const { geocodeAddress, drivingDistanceKm, fullAddress } = require('../services/amapRoute');
+const { isDateOnly, parseDateTime, assertNotBefore } = require('../services/externalTime');
 const {
   resolveVehicleOrigin, classifyRePush, chooseRouteMileage,
 } = require('../services/taskOrigin');
@@ -92,14 +93,6 @@ function normalizePhotos(photos) {
   return list.length ? list : null;
 }
 
-/** 时间入参解析：未传返回 null（交给 SQL 默认值），格式非法抛 A0001 */
-function parseDateTime(v, label = '时间') {
-  if (v === undefined || v === null || v === '') return null;
-  const d = new Date(String(v).replace(' ', 'T'));
-  if (Number.isNaN(d.getTime())) throw errParam(`${label}格式不正确`);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
 
 function parseDateOnly(value, label) {
   const parsed = parseDateTime(value, label);
@@ -170,12 +163,6 @@ function assertNotFuture(timeStr, label) {
   if (timeStr && timeStr > nowStr()) throw errParam(`${label} 不能晚于当前时间（${nowStr()}）`);
 }
 
-/** 流程时间须向后：当前节点时间不得早于上一节点时间 */
-function assertNotBefore(timeStr, prevTime, { label, prevLabel }) {
-  if (!timeStr || !prevTime) return;
-  const prev = String(prevTime);
-  if (timeStr < prev) throw errBiz(`${label}（${timeStr}）不能早于${prevLabel}（${prev}）`);
-}
 
 /**
  * CRM 取消规则（契约 3.1）：
@@ -653,6 +640,7 @@ router.post(['/shipping-tasks/cancel', '/crm/shipping-tasks/cancel'], wrap(async
 //   未提车不可出库；重复回传（已出库及之后）仅补记日志，幂等不回退。
 router.post('/wms/outbound-status', wrap(async (req, res) => {
   const b = req.body || {};
+  const outboundDateOnly = isDateOnly(b.outboundTime);
   const outboundTime = parseDateTime(b.outboundTime, '出库时间 outboundTime');
   assertNotFuture(outboundTime, '出库时间 outboundTime');
 
@@ -666,7 +654,11 @@ router.post('/wms/outbound-status', wrap(async (req, res) => {
 
     // 正常链：已提车 → 已出库 → 在途（提车在前、出库在后，出库完成即发车进入在途）
     if (task.status === 'PICKED') {
-      assertNotBefore(outboundTime, task.ship_time, { label: '出库时间', prevLabel: '提车发运时间' });
+      assertNotBefore(outboundTime, task.ship_time, {
+        label: '出库时间',
+        prevLabel: '提车发运时间',
+        dateOnly: outboundDateOnly,
+      });
       await conn.query(
         `UPDATE shipping_task SET status = 'IN_TRANSIT', outbound_date = COALESCE(?, NOW()), version = version + 1, update_name = 'WMS 系统'
           WHERE id = ? AND version = ?`,
@@ -784,6 +776,7 @@ async function syncOneDriver(conn, raw) {
   const boundNames = [];
   const driverIds = [];
   let created = false;
+  let returnedIdCard = idCard;
   for (const carrierId of [...new Set(carrierIds)]) {
     const [crows] = await conn.query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [carrierId]);
     if (!crows.length) throw errNotFound(`承运商不存在（ID: ${carrierId}）`);
@@ -802,6 +795,7 @@ async function syncOneDriver(conn, raw) {
     if (mine) {
       // 更新：姓名以狮桥为准，身份证号不变；未传的驾驶证有效期保留原值
       driverId = mine.id;
+      returnedIdCard = mine.id_card || returnedIdCard;
       await conn.query(
         `UPDATE driver SET driver_name = ?, phone = ?, license_no = COALESCE(?, license_no), license_type = COALESCE(?, license_type),
                 license_valid_from = COALESCE(?, license_valid_from), license_valid_to = COALESCE(?, license_valid_to),
@@ -828,7 +822,7 @@ async function syncOneDriver(conn, raw) {
   return {
     driverId: driverIds[0],
     driverIds,
-    idCard,
+    idCard: returnedIdCard,
     externalDriverId,
     created,
     carrierBound: boundNames.join('、'),
@@ -1293,10 +1287,19 @@ async function runStatusAction(req, action) {
 
       // 司机到达时填写运费信息（PRD 5）：实际运费/里程/到达时间选填，不传按计划运费与当前时间
       const reportedFreight = assertAmount(b.actualFreight, { label: '实际运费 actualFreight', required: false });
+      const arriveDateOnly = isDateOnly(b.arriveTime);
       const arriveTime = parseDateTime(b.arriveTime, '到达时间 arriveTime');
       assertNotFuture(arriveTime, '到达时间 arriveTime');
-      assertNotBefore(arriveTime, task.ship_time, { label: '到达时间', prevLabel: '提车发运时间' });
-      assertNotBefore(arriveTime, task.outbound_date, { label: '到达时间', prevLabel: '出库时间' });
+      assertNotBefore(arriveTime, task.ship_time, {
+        label: '到达时间',
+        prevLabel: '提车发运时间',
+        dateOnly: arriveDateOnly,
+      });
+      assertNotBefore(arriveTime, task.outbound_date, {
+        label: '到达时间',
+        prevLabel: '出库时间',
+        dateOnly: arriveDateOnly,
+      });
       const arrivePhotos = normalizePhotos(b.photos ?? b.arrivePhotos);
       const arrivePhotoNote = arrivePhotos ? `，${arrivePhotos.length} 张到达照片已同步` : '';
 

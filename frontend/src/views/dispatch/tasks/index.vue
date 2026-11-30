@@ -24,7 +24,7 @@ import TaskDetailDrawer from './TaskDetailDrawer.vue'
 import TaskCreateModal from './TaskCreateModal.vue'
 import { splitVins } from './shared'
 import { can } from '@/services/portal'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import { exportShippingTasks, listShippingTasks, cancelManualTask } from '@/services/tasks'
 import { useDictionaryStore } from '@/stores/dictionary'
 import { dateOnly, datetime } from '@/utils/format'
@@ -40,14 +40,21 @@ const message = useMessage()
 const dialog = useDialog()
 const dictStore = useDictionaryStore()
 
+let skipCarrierActivation = false
+
 onMounted(() => {
   // 字典预加载（状态下拉/StatusTag 兜底共用，失败不阻塞页面）
   dictStore.ensureLoaded().catch(() => {})
+  skipCarrierActivation = true
   loadCarrierOptions()
 })
 
 // keep-alive 页签切回时重新拉取承运商下拉（承运商页新增后回来自动可见）
 onActivated(() => {
+  if (skipCarrierActivation) {
+    skipCarrierActivation = false
+    return
+  }
   loadCarrierOptions()
 })
 
@@ -56,8 +63,8 @@ const carrierOptions = ref<SelectOption[]>([])
 
 async function loadCarrierOptions() {
   try {
-    const page = await listCarriers({ page: 1, size: 200 })
-    carrierOptions.value = (page.list ?? []).map((c) => ({ label: c.carrier_name, value: c.id }))
+    const carriers = await listAllCarriers()
+    carrierOptions.value = carriers.map((c) => ({ label: c.carrier_name, value: c.id }))
   } catch {
     carrierOptions.value = []
   }

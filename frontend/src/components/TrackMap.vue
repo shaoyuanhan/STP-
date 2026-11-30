@@ -571,7 +571,19 @@ function fit() {
   if (props.origin) pts.push([props.origin.lng, props.origin.lat])
   if (props.dest) pts.push([props.dest.lng, props.dest.lat])
   if (!pts.length) return
-  const [top, right, bottom, left] = props.fitPadding
+  const size = m.getSize()
+  let [top, right, bottom, left] = props.fitPadding
+  const minGap = 80
+  if (left + right > size.x - minGap) {
+    const scale = Math.max(0, size.x - minGap) / Math.max(1, left + right)
+    left = Math.floor(left * scale)
+    right = Math.floor(right * scale)
+  }
+  if (top + bottom > size.y - minGap) {
+    const scale = Math.max(0, size.y - minGap) / Math.max(1, top + bottom)
+    top = Math.floor(top * scale)
+    bottom = Math.floor(bottom * scale)
+  }
   m.fitBounds(L.latLngBounds(pts.map(ll)), { paddingTopLeft: [left, top], paddingBottomRight: [right, bottom], maxZoom: 11, animate: false })
 }
 
@@ -760,6 +772,14 @@ defineExpose({ fit, locate })
   align-items: center;
   gap: 8px;
   white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .track-map__legend {
+    top: 12px;
+    right: auto;
+    bottom: auto;
+    left: 12px;
+  }
 }
 .tm-lg-line {
   width: 26px;

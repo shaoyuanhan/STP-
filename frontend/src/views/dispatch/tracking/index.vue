@@ -4,10 +4,10 @@
  * 版式与 1.0 Demo 一致：左侧运单 dock（在途/历史页签）+ 地图 + 浮层运单卡片。
  * 点击左侧运单即加载该单轨迹并在图上展示，运输完成运单同样支持轨迹回看。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
 import type { SelectOption } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import { getTrackingCounts, getTrackingTask, listTrackingTasks } from '@/services/tracking'
 import type { TrackingTask, TrackingTaskDetail, TransportTrack } from '@/types/api'
 import { matchCityGeo } from '@/lib/china-map'
@@ -98,17 +98,7 @@ const filterExpanded = ref(Boolean(draft.customer_name || draft.carrier_id != nu
 
 async function loadCarrierOptions() {
   try {
-    const first = await listCarriers({ page: 1, size: 100 })
-    const carriers = [...(first.list ?? [])]
-    const pageCount = Math.ceil(Number(first.total ?? 0) / 100)
-    if (pageCount > 1) {
-      const pages = await Promise.all(
-        Array.from({ length: pageCount - 1 }, (_, index) =>
-          listCarriers({ page: index + 2, size: 100 }),
-        ),
-      )
-      pages.forEach((result) => carriers.push(...(result.list ?? [])))
-    }
+    const carriers = await listAllCarriers()
     carrierOptions.value = carriers.map((carrier) => ({
       label: carrier.carrier_name,
       value: carrier.id,
@@ -667,8 +657,10 @@ function clearSelection() {
 }
 
 watch(
-  () => route.query,
-  (q) => {
+  () => [route.path, route.query] as const,
+  () => {
+    if (route.path !== '/tracking') return
+    const q = route.query
     const nextScope: Scope = q.scope === 'history' ? 'history' : 'transit'
     const nextPage = queryId(q.page) ?? 1
     const nextSize = pageSizeOf(q.size)
@@ -713,8 +705,18 @@ watch(selectedId, () => {
   trackStats.value = null
 })
 
+let skipFirstActivation = true
+
 onMounted(() => {
   void loadCarrierOptions()
+  void loadList()
+})
+
+onActivated(() => {
+  if (skipFirstActivation) {
+    skipFirstActivation = false
+    return
+  }
   void loadList()
 })
 </script>

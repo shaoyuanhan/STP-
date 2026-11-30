@@ -7,7 +7,7 @@ import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import TaskDetailDrawer from '@/views/dispatch/tasks/TaskDetailDrawer.vue'
 import { listTransportExceptions, reviewTransportException } from '@/services/exceptions'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import { ApiError } from '@/services/http'
 import { can } from '@/services/portal'
 import { datetime } from '@/utils/format'
@@ -38,15 +38,25 @@ const carrierOptions = ref<SelectOption[]>([])
 
 async function loadCarrierOptions() {
   try {
-    const page = await listCarriers({ page: 1, size: 200 })
-    carrierOptions.value = (page.list ?? []).map(c => ({ label: c.carrier_name, value: c.id }))
+    const carriers = await listAllCarriers()
+    carrierOptions.value = carriers.map(c => ({ label: c.carrier_name, value: c.id }))
   } catch {
     carrierOptions.value = []
   }
 }
 
-onMounted(loadCarrierOptions)
-onActivated(loadCarrierOptions)
+let skipCarrierActivation = false
+onMounted(() => {
+  skipCarrierActivation = true
+  loadCarrierOptions()
+})
+onActivated(() => {
+  if (skipCarrierActivation) {
+    skipCarrierActivation = false
+    return
+  }
+  loadCarrierOptions()
+})
 const applied = ref<TransportExceptionQuery & { _t: number }>({ _t: 0 })
 const exceptionTypeOptions: SelectOption[] = ['发运前异常', '在途异常', '签收异常']
   .map(value => ({ label: value, value }))

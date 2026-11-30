@@ -114,6 +114,8 @@ export type DispatchRecordAction = 'DISPATCH' | 'REASSIGN' | 'CANCEL_DISPATCH'
 
 /** 外部状态回传公共定位字段（接口 #12，四个接口共用） */
 export type ExternalTaskRef = {
+  /** 一车一单定位，优先于 taskNo / applyNo */
+  orderNo?: string
   applyNo?: string
   taskNo?: string
   /** 回传承运商名称，须与任务当前承运商一致，不传按狮桥物流留痕 */
@@ -375,7 +377,9 @@ export interface RegionOption {
 /** 司机实体 */
 export interface Driver extends AuditFields {
   id: number
-  name: string
+  /** 下拉接口别名与新增请求体用 name；列表行字段是 driver_name */
+  name?: string
+  driver_name?: string
   /** 第三方司机ID（外部系统主键，接单/回传可用其定位） */
   external_driver_id?: string | null
   phone: string
@@ -1079,12 +1083,15 @@ export interface EsignReceiptResult {
 
 /** #6 CRM 取消请求 */
 export interface ExternalCancelPayload {
-  applyNo: string
+  orderNo?: string
+  applyNo?: string
+  taskNo?: string
   cancelReason?: string
 }
 
 /** #8 WMS 出库状态回传 */
 export interface WmsOutboundPayload {
+  orderNo?: string
   applyNo?: string
   taskNo?: string
   outboundTime?: string
@@ -1102,9 +1109,10 @@ export interface ExternalDriverSyncPayload {
   carrierId?: number | string
 }
 
-/** #12 承运商接单（分配司机；计划提车日期由 CRM 发运申请下发，不在此接口） */
+/** #12 承运商接单（分配司机；待接单且任务还没有计划提车日期时必须带 planPickupDate） */
 export interface ExternalAcceptPayload extends ExternalTaskRef {
   driverId: number | string
+  planPickupDate?: string
 }
 
 /** #12 司机确认提车（=发运，含提车照片） */

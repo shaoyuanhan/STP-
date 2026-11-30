@@ -7,7 +7,7 @@
  *   手机号 PhoneInput；准驾车型下拉；驾驶证有效期起止校验；所属承运商单选必填（carrier_id）
  * - 停用/启用：停用后不可再分派新任务，不影响在途运单
  */
-import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
+import { computed, h, nextTick, onActivated, onMounted, reactive, ref } from 'vue'
 import type { DataTableColumns, FormInst, FormRules, SelectOption, UploadFileInfo } from 'naive-ui'
 import { NButton, NTag } from 'naive-ui'
 import { useMessage } from 'naive-ui'
@@ -18,7 +18,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import ConfirmAction from '@/components/ConfirmAction.vue'
 import PhoneInput from '@/components/PhoneInput.vue'
 import DetailSection from '@/components/DetailSection.vue'
-import { listCarriers } from '@/services/carriers'
+import { listAllCarriers } from '@/services/carriers'
 import {
   createDriver,
   downloadDriverTemplate,
@@ -207,8 +207,15 @@ async function submitImport() {
     data.append('file', file)
     const result = await importDrivers(data)
     importResult.value = result
-    message.success(`导入完成：成功 ${result.success} 条，失败 ${result.failed} 条`)
-    await tableRef.value?.refresh()
+    const okCount = Number(result.success ?? 0)
+    const failCount = Number(result.failed ?? 0)
+    const text = `导入完成：成功 ${okCount} 条，失败 ${failCount} 条`
+    if (okCount > 0) {
+      message.success(text)
+      await tableRef.value?.reload()
+    } else {
+      message.warning(text)
+    }
   } catch (error) {
     message.error(error instanceof Error ? error.message : '司机导入失败，请稍后重试')
   } finally {
@@ -221,7 +228,8 @@ const tableRef = ref<PageTableHandle | null>(null)
 const driverRows = ref<DriverRow[]>([])
 
 async function fetchDrivers({ page, pageSize }: { page: number; pageSize: number }) {
-  const result = await listDrivers({ page, size: pageSize, ...applied.value })
+  const { _t, ...query } = applied.value
+  const result = await listDrivers({ page, size: pageSize, ...query })
   driverRows.value = result.list as unknown as DriverRow[]
   return { list: driverRows.value, total: result.total ?? 0 }
 }
@@ -392,6 +400,7 @@ function openForm(row: DriverRow | null) {
   formModel.carrier_id = row?.carrier_id ?? null
   formModel.remark = row?.remark ?? ''
   showForm.value = true
+  void nextTick(() => formRef.value?.restoreValidation())
 }
 
 async function submitForm() {
@@ -413,6 +422,7 @@ async function submitForm() {
     remark: formModel.remark.trim() || null,
   }
   submitting.value = true
+  const created = !editing.value
   try {
     if (editing.value) {
       // 姓名/身份证不可修改：禁用输入框中的原值原样回传，后端校验一致即通过
@@ -423,7 +433,8 @@ async function submitForm() {
       message.success(envSuccessText(env, '新增司机成功（来源：系统录入）'))
     }
     showForm.value = false
-    tableRef.value?.refresh()
+    if (created) await tableRef.value?.reload()
+    else await tableRef.value?.refresh()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '保存失败，请稍后重试')
   } finally {
@@ -479,17 +490,27 @@ async function confirmStatusChange() {
 // ---------------- 承运商下拉选项（筛选 + 表单共用） ----------------
 async function loadCarrierOptions() {
   try {
-    const page = await listCarriers({ page: 1, size: 200 })
-    carrierOptions.value = (page.list ?? []).map((c) => ({ label: c.carrier_name, value: c.id }))
+    const carriers = await listAllCarriers()
+    carrierOptions.value = carriers.map((c) => ({ label: c.carrier_name, value: c.id }))
   } catch {
     // 承运商下拉加载失败不阻塞司机列表
     carrierOptions.value = []
   }
 }
 
-onMounted(loadCarrierOptions)
+let skipCarrierActivation = false
+onMounted(() => {
+  skipCarrierActivation = true
+  loadCarrierOptions()
+})
 // keep-alive 页签切回时重新拉取（承运商页新增后回来自动可见）
-onActivated(loadCarrierOptions)
+onActivated(() => {
+  if (skipCarrierActivation) {
+    skipCarrierActivation = false
+    return
+  }
+  loadCarrierOptions()
+})
 </script>
 
 <template>
@@ -708,7 +729,7 @@ onActivated(loadCarrierOptions)
               :disabled="submitting"
               placeholder="如 SQD-000123（选填，外部系统司机ID）"
             />
-            <span class="field-tip">外部系统主键，选填且全局唯一；接单/回传可用该ID定位司机</span>
+            <span class="field-tip">外部系统主键，选填，同一承运商内唯一；接单/回传可用该 ID 定位司机</span>
           </div>
         </n-form-item>
         <n-form-item label="身份证号" path="id_card">

@@ -16,6 +16,7 @@
  */
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useFormItem } from 'naive-ui/es/_mixins'
 
 const props = withDefaults(
   defineProps<{
@@ -42,6 +43,8 @@ const emit = defineEmits<{
   (e: 'blur', event: FocusEvent): void
 }>()
 
+const { nTriggerFormBlur, nTriggerFormChange, nTriggerFormInput } = useFormItem(props)
+
 const inputRef = ref<HTMLInputElement | null>(null)
 let iti: IntlTelInputInstance | null = null
 
@@ -54,6 +57,13 @@ function emitValue() {
   const value = currentE164()
   emit('update:modelValue', value)
   emit('change', value)
+  nTriggerFormInput()
+  nTriggerFormChange()
+}
+
+function onBlur(event: FocusEvent) {
+  emit('blur', event)
+  nTriggerFormBlur()
 }
 
 /** 清空号码并回到默认国家。当前 vendor 只有 setSelectedCountry，没有 setCountry。 */
@@ -147,7 +157,7 @@ defineExpose({
       :placeholder="placeholder"
       :disabled="disabled"
       autocomplete="off"
-      @blur="emit('blur', $event)"
+      @blur="onBlur"
     />
   </div>
 </template>

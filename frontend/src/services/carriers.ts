@@ -13,6 +13,22 @@ export function listCarriers(query: CarrierQuery = {}): Promise<PageResult<Carri
   return get<PageResult<Carrier>>('/carriers', query as Record<string, unknown>)
 }
 
+/** 下拉用：按页把承运商取全。列表接口每页最多 100 条，只请求第 1 页会截断。 */
+export async function listAllCarriers(query: Omit<CarrierQuery, 'page' | 'size'> = {}): Promise<Carrier[]> {
+  const size = 100
+  const first = await listCarriers({ ...query, page: 1, size })
+  const carriers = [...(first.list ?? [])]
+  const pages = Math.ceil(Number(first.total ?? carriers.length) / size)
+  if (pages <= 1) return carriers
+  const rest = await Promise.all(
+    Array.from({ length: Math.min(pages, 20) - 1 }, (_, index) =>
+      listCarriers({ ...query, page: index + 2, size }),
+    ),
+  )
+  rest.forEach((page) => carriers.push(...(page.list ?? [])))
+  return carriers
+}
+
 /** 承运商详情 */
 export function getCarrier(id: number | string): Promise<Carrier> {
   return get<Carrier>(`/carriers/${id}`)
