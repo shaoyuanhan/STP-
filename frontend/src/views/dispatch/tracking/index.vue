@@ -784,7 +784,7 @@ onActivated(() => {
               :clearable="!trialOnly"
               :disabled="trialOnly"
               :options="[
-                { label: '整车交付', value: 'DELIVERY' },
+                { label: '整车销售', value: 'DELIVERY' },
                 { label: '试用车', value: 'TRIAL' },
               ]"
               placeholder="全部"

@@ -430,9 +430,9 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         {
           size: 'small',
           bordered: false,
-          type: row.task_type === 'TRIAL' ? 'warning' : 'default',
+          type: row.task_type === 'TRIAL' ? 'warning' : 'info',
         },
-        { default: () => (row.task_type === 'TRIAL' ? '试用车' : '整车交付') },
+        { default: () => (row.task_type === 'TRIAL' ? '试用车' : '整车销售') },
       ),
   },
   {
@@ -649,7 +649,7 @@ function refreshList() {
             :clearable="!trialOnly"
             :disabled="trialOnly"
             :options="[
-              { label: '整车交付', value: 'DELIVERY' },
+              { label: '整车销售', value: 'DELIVERY' },
               { label: '试用车', value: 'TRIAL' },
             ]"
             placeholder="全部"

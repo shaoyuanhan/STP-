@@ -506,7 +506,7 @@ export interface ShippingTaskListItem extends AuditFields {
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
   /** 任务来源：CRM 下发 / 手工创建 */
   task_source?: 'CRM' | 'MANUAL' | null
-  /** 业务类型：整车交付 / 试用车，与任务来源正交 */
+  /** 业务类型：整车销售 / 试用车，与任务来源正交 */
   task_type?: TaskType | null
   /** 建单时 WMS 库存 */
   wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | null

@@ -159,7 +159,9 @@ function formatDelay(value: unknown): string | null {
               {{ task.wms_stock_status === 'IN_STOCK' ? '在库' : task.wms_stock_status === 'NO_STOCK' ? '无库存' : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="业务类型">
-              {{ task.task_type === 'TRIAL' ? '试用车' : '整车交付' }}
+              <n-tag size="small" :bordered="false" :type="task.task_type === 'TRIAL' ? 'warning' : 'info'">
+                {{ task.task_type === 'TRIAL' ? '试用车' : '整车销售' }}
+              </n-tag>
             </n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="电子签策略">
               {{ Number(task.need_esign) === 0 ? '无库存免建签' : '提车触发 CRM 建签' }}

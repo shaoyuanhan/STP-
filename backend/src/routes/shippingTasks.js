@@ -230,7 +230,7 @@ const TASK_STATUS_LABELS = {
 const TASK_EXPORT_COLUMNS = [
   { header: '任务单号', value: (r) => r.task_no, width: 20 },
   { header: '任务来源', value: (r) => (r.task_source === 'MANUAL' ? '手工' : 'CRM'), width: 12 },
-  { header: '业务类型', value: (r) => (r.task_type === 'TRIAL' ? '试用车' : '整车交付'), width: 12 },
+  { header: '业务类型', value: (r) => (r.task_type === 'TRIAL' ? '试用车' : '整车销售'), width: 12 },
   { header: '发运申请号', value: (r) => text(r.apply_no, '—'), width: 20 },
   { header: '客户名称', value: (r) => text(r.customer_name), width: 20 },
   { header: '发运地点', value: (r) => text(r.ship_location), width: 20 },

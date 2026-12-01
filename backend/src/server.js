@@ -81,7 +81,7 @@ const ALL_ENUMS = {
       { value: 1, label: '已对账' },
     ],
     taskType: [
-      { value: 'DELIVERY', label: '整车交付' },
+      { value: 'DELIVERY', label: '整车销售' },
       { value: 'TRIAL', label: '试用车' },
     ],
     esignStatus: [

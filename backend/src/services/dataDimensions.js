@@ -18,11 +18,11 @@ const DATA_DIMENSIONS = [
     type: 'ENUM',
     operators: ['ALL', 'IN'],
     allLabel: '全部业务',
-    allDesc: '可查看并操作整车交付与试用车全部数据',
+    allDesc: '可查看并操作整车销售与试用车全部数据',
     inLabel: '指定业务类型',
     inDesc: '仅限查看下方勾选的业务类型数据',
     options: [
-      { value: 'DELIVERY', label: '整车交付' },
+      { value: 'DELIVERY', label: '整车销售' },
       { value: 'TRIAL', label: '试用车' },
     ],
   },
@@ -248,7 +248,7 @@ function assertTaskInDataScope(req, task) {
     throw errBiz('无权限操作非试用车任务');
   }
   if ((!ttRule || ttRule.operator === 'ALL') && scopeHeader === 'DELIVERY_ONLY' && type !== 'DELIVERY') {
-    throw errBiz('无权限操作非整车交付任务');
+    throw errBiz('无权限操作非整车销售任务');
   }
 
   for (const dim of DATA_DIMENSIONS) {

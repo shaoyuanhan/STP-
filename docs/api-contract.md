@@ -72,9 +72,9 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 
 ### 3.2 试用车、系统预计到达与数据权限
 
-`task_type` 与 `task_source`（CRM / MANUAL）正交。已有任务和手工建单默认 `DELIVERY`（整车交付）。`TRIAL` 为试用车。
+`task_type` 与 `task_source`（CRM / MANUAL）正交。已有任务和手工建单默认 `DELIVERY`（整车销售）。`TRIAL` 为试用车。
 
-- 整车交付：`WAIT_DISPATCH → DISPATCHED → CARRIER_ACCEPTED → PICKED → OUTBOUND → IN_TRANSIT → ARRIVED → FINISHED`
+- 整车销售：`WAIT_DISPATCH → DISPATCHED → CARRIER_ACCEPTED → PICKED → OUTBOUND → IN_TRANSIT → ARRIVED → FINISHED`
 - 试用车：`WAIT_DISPATCH → DISPATCHED → CARRIER_ACCEPTED → PICKED（只写状态日志）→ IN_TRANSIT（同一事务自动推进，跳过 WMS）→ ARRIVED → FINISHED`
 - 手工建单仍是提车后直接进入在途，不改这条现有行为。试用车单独先记 `CARRIER_ACCEPTED → PICKED`，再写 `PICKED → IN_TRANSIT` 系统日志。
 
@@ -93,7 +93,7 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 
 - `ALL`：全部数据（系统管理员）
 - `TRIAL_ONLY`：只看 `task_type = TRIAL`（试用车专员）。操作非试用车任务返回无权限
-- `DELIVERY_ONLY`：只看整车交付。助手里预留，演示切换不加这个角色
+- `DELIVERY_ONLY`：只看整车销售。助手里预留，演示切换不加这个角色
 
 过滤范围：发运任务列表、导出、详情；派单、改派、取消派单；在途和历史运单、地图点位、运单详情；运费列表、导出、详情、调价和对账；电子签台账列表。工作台的任务状态分布、今日新增、待对账金额按同一范围汇总。`TRIAL_ONLY` 时待签署电子签数量为 0。
 
@@ -132,7 +132,7 @@ DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改
 ### 5.1 通用
 - `GET /api/health` → `{ok:true}`
 - `GET /api/stats` → 工作台统计：各状态任务数、今日新增、待对账笔数/金额、在途数、电子签待签署份数（非终态：未完成签署且未更换/未取消，按 esign_id 去重，一签多 VIN 不重复计；结构自定，前端适配）。请求头 `X-Data-Scope` 为 `TRIAL_ONLY` / `DELIVERY_ONLY` 时，任务数、今日新增、待对账金额只统计对应 `task_type`；`TRIAL_ONLY` 时待签署电子签为 0
-- `GET /api/dictionaries` 与 `GET /api/app/allEnums` → `{ taskStatus:[{value,label}], taskType:[{value:'DELIVERY',label:'整车交付'},{value:'TRIAL',label:'试用车'}], carrierStatus:[{value:1,label:'合作中'},{value:0,label:'已停用'}], driverStatus:[...], driverSource:[{value:1,label:'自建'},{value:2,label:'狮桥同步'}], reconcileStatus:[{value:0,label:'待对账'},{value:1,label:'已对账'}], esignStatus:[{value:'未签署',label:'未签署'},…（CRM 原文 7 态）…,{value:'已更换',label:'已更换'},{value:'已取消',label:'已取消'}], cancelReasons:['承运商无法履约','调度调整','其他'] }`
+- `GET /api/dictionaries` 与 `GET /api/app/allEnums` → `{ taskStatus:[{value,label}], taskType:[{value:'DELIVERY',label:'整车销售'},{value:'TRIAL',label:'试用车'}], carrierStatus:[{value:1,label:'合作中'},{value:0,label:'已停用'}], driverStatus:[...], driverSource:[{value:1,label:'自建'},{value:2,label:'狮桥同步'}], reconcileStatus:[{value:0,label:'待对账'},{value:1,label:'已对账'}], esignStatus:[{value:'未签署',label:'未签署'},…（CRM 原文 7 态）…,{value:'已更换',label:'已更换'},{value:'已取消',label:'已取消'}], cancelReasons:['承运商无法履约','调度调整','其他'] }`
 
 ### 5.2 承运商
 - `GET /api/carriers?carrier_name=&carrier_code=&external_carrier_id=&contact_person=&contact_phone=&status=&page=&size=` → 按字段分项模糊筛选；list 含 driver_count（关联启用司机数）。同时支持 `POST /api/carriers/queryPage`（body 可用 camelCase，`pageSize` 映射为 `size`）与 `POST /api/carriers/export`

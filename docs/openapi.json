@@ -2893,7 +2893,7 @@
                       "DELIVERY",
                       "TRIAL"
                     ],
-                    "description": "业务类型。DELIVERY 整车交付（默认），TRIAL 试用车。与任务来源 task_source 正交。"
+                    "description": "业务类型。DELIVERY 整车销售（默认），TRIAL 试用车。与任务来源 task_source 正交。"
                   }
                 },
                 "required": [
@@ -5609,7 +5609,7 @@
           ],
           "default": "ALL"
         },
-        "description": "数据权限。ALL 全部；TRIAL_ONLY 仅试用车；DELIVERY_ONLY 仅整车交付（预留）。缺省或非法值按 ALL。TRIAL_ONLY 操作非试用车任务无权限。试用车专员的待签署电子签统计为 0。"
+        "description": "数据权限。ALL 全部；TRIAL_ONLY 仅试用车；DELIVERY_ONLY 仅整车销售（预留）。缺省或非法值按 ALL。TRIAL_ONLY 操作非试用车任务无权限。试用车专员的待签署电子签统计为 0。"
       }
     }
   }
