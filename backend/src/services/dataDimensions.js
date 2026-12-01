@@ -40,47 +40,6 @@ const DATA_DIMENSIONS = [
     inDesc: '仅限查看下方所选承运商关联的运单数据',
     optionsSource: 'carriers',
   },
-  {
-    key: 'region',
-    dataType: 'REGION',
-    label: '业务大区',
-    desc: '按发运任务所属大区隔离可见数据',
-    column: 'region',
-    type: 'STRING',
-    operators: ['ALL', 'IN'],
-    allLabel: '全部大区',
-    allDesc: '不限制大区，可查看全部大区运单',
-    inLabel: '指定大区',
-    inDesc: '仅限查看下方所选大区的运单数据',
-    optionsSource: 'distinct_region',
-  },
-  {
-    key: 'factory',
-    dataType: 'FACTORY',
-    label: '生产工厂',
-    desc: '按生产工厂隔离可见发运任务与运单',
-    column: 'factory',
-    type: 'STRING',
-    operators: ['ALL', 'IN'],
-    allLabel: '全部工厂',
-    allDesc: '不限制工厂，可查看全部工厂运单',
-    inLabel: '指定工厂',
-    inDesc: '仅限查看下方所选工厂的运单数据',
-    optionsSource: 'distinct_factory',
-  },
-  {
-    key: 'sales_person',
-    dataType: 'SALES_PERSON',
-    label: '销售归属',
-    desc: '控制是否仅查看当前登录人名下的发运任务',
-    column: 'sales_person',
-    type: 'SELF',
-    operators: ['ALL', 'SELF'],
-    allLabel: '不限销售',
-    allDesc: '可查看所有销售人员提交的任务',
-    selfLabel: '仅本人提交',
-    selfDesc: '仅查看销售人员姓名与当前登录人一致的任务',
-  },
 ];
 
 const DIMENSION_BY_KEY = new Map(DATA_DIMENSIONS.map((d) => [d.key, d]));
@@ -205,20 +164,12 @@ function rulesToRows(rules) {
 
 /** 加载目录给前端动态渲染 */
 async function loadDimensionCatalog() {
-  const [carriers, regionRows, factoryRows] = await Promise.all([
-    query('SELECT id, carrier_name FROM carrier WHERE deleted = 0 AND status = 1 ORDER BY id'),
-    query("SELECT DISTINCT region FROM shipping_task WHERE deleted = 0 AND region IS NOT NULL AND region <> '' ORDER BY region"),
-    query("SELECT DISTINCT factory FROM shipping_task WHERE deleted = 0 AND factory IS NOT NULL AND factory <> '' ORDER BY factory"),
-  ]);
+  const carriers = await query('SELECT id, carrier_name FROM carrier WHERE deleted = 0 AND status = 1 ORDER BY id');
 
   const dimensions = DATA_DIMENSIONS.map((dim) => {
     let options = dim.options || [];
     if (dim.optionsSource === 'carriers') {
       options = carriers.map((c) => ({ value: Number(c.id), label: c.carrier_name }));
-    } else if (dim.optionsSource === 'distinct_region') {
-      options = regionRows.map((r) => ({ value: r.region, label: r.region }));
-    } else if (dim.optionsSource === 'distinct_factory') {
-      options = factoryRows.map((r) => ({ value: r.factory, label: r.factory }));
     }
     return {
       key: dim.key,
