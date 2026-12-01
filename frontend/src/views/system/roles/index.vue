@@ -394,7 +394,7 @@ function handleMoreAction(key: string | number, row: RoleRow) {
 
 const columns: DataTableColumns<RoleRow> = [
   { title: '角色名称', key: 'role_name', width: 160, ellipsis: { tooltip: true } },
-  { title: '说明', key: 'remark', minWidth: 200, ellipsis: { tooltip: true }, render: (row) => row.remark || '-' },
+  { title: '说明', key: 'remark', width: 260, ellipsis: { tooltip: true }, render: (row) => row.remark || '-' },
   {
     title: '状态',
     key: 'status',
