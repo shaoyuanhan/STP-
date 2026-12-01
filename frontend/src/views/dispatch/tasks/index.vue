@@ -730,6 +730,7 @@ function refreshList() {
         >
           {{ checkedSelectable.length ? `批量派单（${checkedSelectable.length}）` : '批量派单' }}
         </n-button>
+        <n-button v-if="can('tasks:export')" :loading="exporting" @click="handleExport">导出</n-button>
       </div>
       <PageTable
         ref="tableRef"
