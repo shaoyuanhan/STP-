@@ -228,13 +228,16 @@ const menu = computed(() => {
   }
   const vehicle = moduleNode('vehicle', '整车运输', TRUCK_ICON, groupNodes(vehicleGroups.value, granted, 'vehicle'))
   if (vehicle) nodes.push(vehicle)
-  nodes.push({
-    kind: 'branch',
-    key: 'parts',
-    title: '零部件运输',
-    icon: BOX_ICON,
-    children: [{ kind: 'note', key: 'parts-empty', title: '后续接入' }],
-  })
+  // 零部件尚无业务页面。只有全部数据权限能看到占位，试用车专员不展开这个模块。
+  if (session.dataScope === 'ALL') {
+    nodes.push({
+      kind: 'branch',
+      key: 'parts',
+      title: '零部件运输',
+      icon: BOX_ICON,
+      children: [{ kind: 'note', key: 'parts-empty', title: '后续接入' }],
+    })
+  }
   const carrier = moduleNode('carrier', '承运商', USER_ICON, groupNodes(CARRIER_MENU, granted, 'carrier'))
   if (carrier) nodes.push(carrier)
   const reportItems: MenuLeaf[] = [
@@ -393,6 +396,7 @@ watch(
   () => session.dataScope,
   (scope) => {
     if (scope === 'TRIAL_ONLY' && route.path === '/esigns') router.replace('/dashboard')
+    if (scope !== 'ALL' && (route.path === '/parts' || route.path.startsWith('/parts/'))) router.replace('/dashboard')
   },
 )
 

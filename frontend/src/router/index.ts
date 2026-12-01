@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
-import { getProfile, getToken } from '@/services/portal'
+import { getDataScope, getProfile, getToken } from '@/services/portal'
 
 /**
  * 路由表（契约第 8 节：全部路由 + 懒加载，页面阶段不改路由）
@@ -227,6 +227,7 @@ router.beforeEach((to) => {
     return true
   }
   if (profile.type === 'CARRIER') return '/portal/carrier/tasks'
+  if ((to.path === '/parts' || to.path.startsWith('/parts/')) && getDataScope() !== 'ALL') return '/dashboard'
   return true
 })
 

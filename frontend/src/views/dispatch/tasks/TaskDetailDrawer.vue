@@ -273,12 +273,6 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="司机计划提车日期">
               {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="系统预计到达时间">
-              {{ task.system_estimated_arrive_time ? datetime(task.system_estimated_arrive_time) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item label="司机预计到达时间（选填）">
-              {{ task.estimated_arrive_time ? datetime(task.estimated_arrive_time) : '-' }}
-            </n-descriptions-item>
           </DetailSection>
 
           <TransportLogAxis :logs="statusLogs" :carrier-name="task?.carrier_name" />
