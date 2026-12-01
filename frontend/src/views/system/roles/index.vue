@@ -4,7 +4,7 @@
  */
 import { computed, h, reactive, ref } from 'vue'
 import type { DataTableColumns, FormInst, FormRules, TreeOption } from 'naive-ui'
-import { NButton, NDropdown, useMessage } from 'naive-ui'
+import { NButton, NDropdown, NTooltip, useMessage } from 'naive-ui'
 import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
@@ -595,7 +595,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
     <n-modal
       v-model:show="dataOpen"
       preset="card"
-      style="width: min(680px, 94vw)"
+      style="width: min(760px, 94vw)"
       :mask-closable="!dataSaving"
     >
       <template #header>
@@ -606,63 +606,51 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
       </template>
 
       <n-spin :show="dataLoading">
-        <div class="data-scope-stack">
-          <div v-for="dim in dimensions" :key="dim.key" class="data-card">
-            <div class="data-card__head">
-              <div>
-                <div class="data-card__title">{{ dim.label }}</div>
-                <div class="data-card__desc">{{ dim.desc }}</div>
+        <div class="data-matrix">
+          <div class="data-matrix__head">
+            <span>权限维度</span>
+            <span>范围模式</span>
+            <span>限定范围值</span>
+          </div>
+          <div class="data-matrix__body">
+            <div v-for="dim in dimensions" :key="dim.key" class="data-matrix__row">
+              <div class="data-matrix__dim">
+                <span class="data-matrix__label">{{ dim.label }}</span>
+                <n-tooltip trigger="hover" placement="top">
+                  <template #trigger>
+                    <span class="data-matrix__help">?</span>
+                  </template>
+                  {{ dim.desc }}
+                </n-tooltip>
               </div>
-            </div>
-            <div class="scope-cards scope-cards--2">
-              <button
-                type="button"
-                class="scope-card"
-                :class="{ 'is-active': (dataRules[dim.key]?.operator || 'ALL') === 'ALL' }"
-                @click="setRuleOperator(dim.key, 'ALL')"
-              >
-                <div class="scope-card__top">
-                  <span class="scope-card__title">{{ dim.allLabel }}</span>
-                  <span class="scope-card__dot" />
-                </div>
-                <div class="scope-card__desc">{{ dim.allDesc }}</div>
-              </button>
-              <button
-                v-if="dim.operators.includes('IN')"
-                type="button"
-                class="scope-card"
-                :class="{ 'is-active': dataRules[dim.key]?.operator === 'IN' }"
-                @click="setRuleOperator(dim.key, 'IN')"
-              >
-                <div class="scope-card__top">
-                  <span class="scope-card__title">{{ dim.inLabel }}</span>
-                  <span class="scope-card__dot" />
-                </div>
-                <div class="scope-card__desc">{{ dim.inDesc }}</div>
-              </button>
-              <button
-                v-if="dim.operators.includes('SELF')"
-                type="button"
-                class="scope-card"
-                :class="{ 'is-active': dataRules[dim.key]?.operator === 'SELF' }"
-                @click="setRuleOperator(dim.key, 'SELF')"
-              >
-                <div class="scope-card__top">
-                  <span class="scope-card__title">{{ dim.selfLabel }}</span>
-                  <span class="scope-card__dot" />
-                </div>
-                <div class="scope-card__desc">{{ dim.selfDesc }}</div>
-              </button>
-            </div>
-            <div v-if="dataRules[dim.key]?.operator === 'IN'" class="data-card__extra">
-              <n-select
-                :value="dataRules[dim.key]?.values || []"
-                multiple
-                filterable
-                :options="dim.options"
-                :placeholder="`请选择${dim.label}（支持多选）`"
-                @update:value="(vals) => setRuleValues(dim.key, vals)"
-              />
+              <div class="data-matrix__op">
+                <n-radio-group
+                  size="small"
+                  :value="dataRules[dim.key]?.operator || 'ALL'"
+                  @update:value="(op) => setRuleOperator(dim.key, op)"
+                >
+                  <n-radio-button value="ALL">{{ dim.allLabel }}</n-radio-button>
+                  <n-radio-button v-if="dim.operators.includes('IN')" value="IN">指定</n-radio-button>
+                  <n-radio-button v-if="dim.operators.includes('SELF')" value="SELF">仅本人</n-radio-button>
+                </n-radio-group>
+              </div>
+              <div class="data-matrix__val">
+                <n-select
+                  v-if="dataRules[dim.key]?.operator === 'IN'"
+                  size="small"
+                  :value="dataRules[dim.key]?.values || []"
+                  multiple
+                  filterable
+                  max-tag-count="responsive"
+                  :options="dim.options"
+                  :placeholder="`请选择${dim.label}`"
+                  @update:value="(vals) => setRuleValues(dim.key, vals)"
+                />
+                <span v-else-if="dataRules[dim.key]?.operator === 'SELF'" class="data-matrix__self">
+                  仅限当前登录人本人数据
+                </span>
+                <span v-else class="data-matrix__all">不限制（全部可见）</span>
+              </div>
             </div>
           </div>
         </div>
@@ -747,105 +735,91 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
   overflow: auto;
   box-sizing: border-box;
 }
-.data-scope-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.data-card {
+.data-matrix {
   border: 1px solid #e8ecf2;
-  border-radius: 10px;
-  padding: 14px 16px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+}
+.data-matrix__head {
+  display: grid;
+  grid-template-columns: 120px 180px 1fr;
+  gap: 12px;
+  padding: 10px 14px;
+  background: #f7f9fc;
+  border-bottom: 1px solid #e8ecf2;
+  color: #596069;
+  font-size: 12px;
+  font-weight: 600;
+}
+.data-matrix__body {
+  max-height: 54vh;
+  overflow-y: auto;
+}
+.data-matrix__row {
+  display: grid;
+  grid-template-columns: 120px 180px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 14px;
+  border-bottom: 1px solid #f0f2f5;
+  transition: background-color 0.15s ease;
+}
+.data-matrix__row:last-child {
+  border-bottom: 0;
+}
+.data-matrix__row:hover {
   background: #fafbfd;
 }
-.data-card__head {
-  margin-bottom: 12px;
-}
-.data-card__title {
-  color: #1f2329;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.data-card__desc {
-  margin-top: 2px;
-  color: #86909c;
-  font-size: 12px;
-  line-height: 1.5;
-}
-.scope-cards {
-  display: grid;
-  gap: 10px;
-}
-.scope-cards--3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.scope-cards--2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-@media (max-width: 640px) {
-  .scope-cards--3,
-  .scope-cards--2 {
-    grid-template-columns: 1fr;
-  }
-}
-.scope-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  padding: 11px 12px;
-  border: 1px solid #e5e8ef;
-  border-radius: 8px;
-  background: #ffffff;
-  cursor: pointer;
-  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
-}
-.scope-card:hover {
-  border-color: #91caff;
-}
-.scope-card.is-active {
-  border-color: #1890ff;
-  background: #f0f7ff;
-  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.1);
-}
-.scope-card__top {
+.data-matrix__dim {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  margin-bottom: 5px;
+  gap: 6px;
 }
-.scope-card__title {
+.data-matrix__label {
   color: #1f2329;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
-.scope-card.is-active .scope-card__title {
-  color: #0958d9;
-}
-.scope-card__dot {
-  width: 14px;
-  height: 14px;
+.data-matrix__help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
-  border: 1.5px solid #cbd2dc;
-  background: #ffffff;
-  box-sizing: border-box;
-  flex: none;
-  position: relative;
+  background: #eef1f6;
+  color: #86909c;
+  font-size: 11px;
+  cursor: help;
 }
-.scope-card.is-active .scope-card__dot {
-  border-color: #1890ff;
-  background: #1890ff;
-  box-shadow: inset 0 0 0 3px #ffffff;
+.data-matrix__op {
+  display: flex;
+  align-items: center;
 }
-.scope-card__desc {
-  color: #6e7681;
+.data-matrix__val {
+  min-width: 0;
+}
+.data-matrix__all {
+  color: #86909c;
   font-size: 12px;
-  line-height: 1.45;
 }
-.data-card__extra {
-  margin-top: 12px;
+.data-matrix__self {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #f0f7ff;
+  color: #0958d9;
+  font-size: 12px;
+}
+@media (max-width: 640px) {
+  .data-matrix__head {
+    display: none;
+  }
+  .data-matrix__row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
 }
 .perm-footer {
   display: flex;
