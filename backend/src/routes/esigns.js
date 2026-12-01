@@ -47,13 +47,12 @@ function esignWhere(q, req) {
   if (handover === 'customer') where.push("e.sign_party LIKE '%客户%'");
   else if (handover === 'logistics') where.push("(e.sign_party IS NULL OR e.sign_party NOT LIKE '%客户%')");
   const consignorKey = String(consignor).trim();
-  if (consignorKey) where.push('e.party_consignor LIKE ?'), params.push(`%${consignorKey}%`);
+  if (consignorKey) where.push('t.company_entity LIKE ?'), params.push(`%${consignorKey}%`);
   const carrierKey = String(carrier).trim();
-  if (carrierKey) where.push('e.party_carrier LIKE ?'), params.push(`%${carrierKey}%`);
+  if (carrierKey) where.push('c.carrier_name LIKE ?'), params.push(`%${carrierKey}%`);
   const customerKey = String(signer_customer).trim();
   if (customerKey) {
-    where.push('e.party_customer IS NOT NULL');
-    where.push('e.party_customer LIKE ?');
+    where.push('t.customer_name LIKE ?');
     params.push(`%${customerKey}%`);
   }
   if (sign_status) where.push('e.sign_status = ?'), params.push(sign_status);
@@ -76,7 +75,7 @@ function esignWhere(q, req) {
 }
 
 const ESIGN_SELECT = `
-  SELECT e.*, t.status AS task_status, t.customer_name, t.order_no, t.factory, c.carrier_name
+  SELECT e.*, t.status AS task_status, t.customer_name, t.company_entity, t.order_no, t.factory, c.carrier_name
   FROM esign_record e
   LEFT JOIN shipping_task t ON t.id = e.task_id
   LEFT JOIN carrier c ON c.id = t.carrier_id`;
@@ -122,7 +121,9 @@ async function groupedVinRows(q, req) {
   const statusFilter = String(q.sign_status || '').trim();
   const { whereSql, params } = esignWhere({ ...q, sign_status: '' }, req);
   const vinRows = await query(
-    `SELECT e.vin FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id
+    `SELECT e.vin FROM esign_record e
+     LEFT JOIN shipping_task t ON t.id = e.task_id
+     LEFT JOIN carrier c ON c.id = t.carrier_id
      ${whereSql}
      GROUP BY e.vin
      ORDER BY (e.vin IS NULL), e.vin ASC
@@ -143,7 +144,7 @@ const listEsigns = wrap(async (req, res) => {
 
   if (isUngrouped(q)) {
     const totalRows = await query(
-      `SELECT COUNT(*) AS n FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id ${whereSql}`,
+      `SELECT COUNT(*) AS n FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id LEFT JOIN carrier c ON c.id = t.carrier_id ${whereSql}`,
       params
     );
     const list = await query(
@@ -153,7 +154,13 @@ const listEsigns = wrap(async (req, res) => {
        LIMIT ? OFFSET ?`,
       [...params, size, offset]
     );
-    ok(res, pageData(list, Number(totalRows[0].n), page, size));
+    const mapped = list.map((row) => ({
+      ...row,
+      party_consignor: row.company_entity || null,
+      party_carrier: row.carrier_name || null,
+      party_customer: row.customer_name || null,
+    }));
+    ok(res, pageData(mapped, Number(totalRows[0].n), page, size));
     return;
   }
 

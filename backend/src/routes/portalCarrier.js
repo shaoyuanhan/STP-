@@ -160,11 +160,11 @@ router.get('/esigns', wrap(async (req, res) => {
       AND t.status IN ('ARRIVED','FINISHED'))
   )`);
   const whereSql = `WHERE ${where.join(' AND ')}`;
-  const fromSql = `FROM esign_record e JOIN shipping_task t ON t.id = e.task_id`;
+  const fromSql = `FROM esign_record e JOIN shipping_task t ON t.id = e.task_id LEFT JOIN carrier c ON c.id = t.carrier_id`;
   const selectSql = `SELECT e.id, e.esign_id, e.task_id, e.task_no, e.vin, e.apply_no, e.sign_party, e.sign_status,
             e.sign_type, e.initiate_time, e.sign_time, e.logistics_sign_time, e.customer_sign_time,
             e.party_consignor, e.party_carrier, e.party_customer,
-            t.order_no, t.customer_name, t.status AS task_status`;
+            t.order_no, t.customer_name, t.company_entity, c.carrier_name, t.status AS task_status`;
   if (ungrouped) {
     const totalRows = await query(`SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, params);
     const list = await query(
@@ -175,7 +175,13 @@ router.get('/esigns', wrap(async (req, res) => {
        LIMIT ? OFFSET ?`,
       [...params, size, offset]
     );
-    ok(res, pageData(list, Number(totalRows[0].n), page, size));
+    const mapped = list.map((row) => ({
+      ...row,
+      party_consignor: row.company_entity || null,
+      party_carrier: row.carrier_name || null,
+      party_customer: row.customer_name || null,
+    }));
+    ok(res, pageData(mapped, Number(totalRows[0].n), page, size));
     return;
   }
   const vinRows = await query(

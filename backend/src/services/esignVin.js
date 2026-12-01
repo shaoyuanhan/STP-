@@ -29,9 +29,9 @@ function assembleVinRow(records) {
     customer_sign_status: cust?.sign_status || null,
     logistics_sign_time: log?.logistics_sign_time || null,
     customer_sign_time: cust?.customer_sign_time || null,
-    party_consignor: latest?.party_consignor || log?.party_consignor || cust?.party_consignor || null,
-    party_carrier: latest?.party_carrier || log?.party_carrier || cust?.party_carrier || null,
-    party_customer: cust?.party_customer || null,
+    party_consignor: latest?.company_entity || null,
+    party_carrier: latest?.carrier_name || null,
+    party_customer: latest?.customer_name || null,
     initiate_time: initiate,
   };
 }

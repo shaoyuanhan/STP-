@@ -207,6 +207,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
   if (!applyNo) throw errParam('发运申请号 applyNo 必填');
   const customerName = String(b.customerName ?? '').trim();
   if (!customerName) throw errParam('客户名称 customerName 必填');
+  const companyEntity = cutStr(String(b.companyEntity ?? b.companyName ?? b.company_entity ?? b.consignor ?? '').trim(), 128) || null;
   const deliveryAddress = String(b.deliveryAddress ?? '').trim();
   if (!deliveryAddress) throw errParam('交付地址 deliveryAddress 必填');
   if (!Array.isArray(b.vehicles) || !b.vehicles.length) throw errParam('车辆明细 vehicles 必填（至少一个订单）');
@@ -346,15 +347,15 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         const routeMileage = chooseRouteMileage(drivenKm, plannedMileage);
         const [inserted] = await conn.query(
           `INSERT INTO shipping_task
-            (task_no, task_type, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
+            (task_no, task_type, apply_no, order_no, customer_name, company_entity, region, sales_person, sales_phone, delivery_area, delivery_address,
              receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
              ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
              plan_freight, mileage, route_mileage, need_esign, status, remark, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
-          [taskNo, taskType, applyNo, vehicle.orderNo, cutStr(customerName, 128),
+          [taskNo, taskType, applyNo, vehicle.orderNo, cutStr(customerName, 128), companyEntity,
             cutStr(String(b.region ?? '').trim(), 64) || null,
             cutStr(String(b.salesPerson ?? '').trim(), 64) || null,
             salesPhone,
