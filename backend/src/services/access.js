@@ -306,7 +306,7 @@ const {
 
 async function loadAccess(accountId) {
   const rows = await query(
-    `SELECT a.id, a.name, a.account_type, a.carrier_id, a.role_id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
+    `SELECT a.id, a.display_name, a.account_type, a.carrier_id, a.role_id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
      FROM sys_account a
      LEFT JOIN sys_role r ON r.id = a.role_id AND r.deleted = 0
      WHERE a.id = ? AND a.deleted = 0`,
@@ -319,7 +319,7 @@ async function loadAccess(accountId) {
       roleCode: account?.role_code ?? null,
       roleName: account?.role_name ?? null,
       roleKind: null,
-      accountName: account?.name ?? '',
+      accountName: account?.display_name ?? '',
       permissions: [],
       carriers: [],
       taskScope: 'ALL',
@@ -347,7 +347,7 @@ async function loadAccess(accountId) {
     roleCode: account.role_code,
     roleName: account.role_name,
     roleKind: account.role_kind,
-    accountName: account.name || '',
+    accountName: account.display_name || '',
     permissions: account.role_kind === 'SUPER' ? codesOf('SUPER') : perms.map((row) => row.perm_code),
     carriers,
     taskScope: legacy.taskScope,
