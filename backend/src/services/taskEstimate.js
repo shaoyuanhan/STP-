@@ -49,6 +49,30 @@ function resolvePreparationDays(pickupArea) {
     : DEFAULT_PREPARATION_DAYS;
 }
 
+function positiveKm(value) {
+  const km = Number(value);
+  if (!Number.isFinite(km) || km <= 0) return null;
+  return km;
+}
+
+function formatDateTime(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/**
+ * 派单系统预计到达时间。整车与试用车共用。
+ * 备车：提车地含合肥或临沂 1 天，其余 2 天。
+ * 在途：里程 ÷ 500 公里/天。优先计划里程，没有再用导航里程。
+ * 结果 = 派单时刻 + 备车天数 + 在途天数。里程算不出返回 null，派单不因此失败。
+ */
+function systemEstimatedArriveTime(dispatchTime, mileage, routeMileage, pickupArea) {
+  const base = parseDate(dispatchTime);
+  const km = positiveKm(mileage) ?? positiveKm(routeMileage);
+  if (!base || km == null) return null;
+  const days = resolvePreparationDays(pickupArea) + km / DAILY_MILEAGE;
+  return formatDateTime(new Date(base.getTime() + days * 24 * 60 * 60 * 1000));
+}
+
 /** 预测到达时间，格式 YYYY-MM-DD HH:mm:00；里程无效时返回 null */
 function predictedArriveTime(createTime, mileage, pickupArea, deliveryArea) {
   const base = parseDate(createTime);
@@ -203,6 +227,7 @@ module.exports = {
   HEFEI_LINYI_PREPARATION_DAYS,
   DAILY_MILEAGE,
   resolvePreparationDays,
+  systemEstimatedArriveTime,
   DELAY_GRACE_MINUTES,
   TIMELINESS_LABELS,
   predictedArriveTime,

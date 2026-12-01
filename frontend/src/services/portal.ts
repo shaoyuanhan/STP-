@@ -18,7 +18,7 @@ export interface PortalProfile {
   role_id?: number | null
   role_name?: string | null
   permissions?: string[]
-  data_scope?: { carriers: 'ALL' | number[] }
+  data_scope?: { carriers: 'ALL' | number[]; task_scope?: StoredDataScope }
   carrier_id: number | null
   carrier_name: string | null
   driver_id: number | null
@@ -190,6 +190,22 @@ class PortalApiError extends Error {
   }
 }
 
+const DATA_SCOPE_KEY = 'stp.dataScope'
+
+export type StoredDataScope = 'ALL' | 'TRIAL_ONLY' | 'DELIVERY_ONLY'
+
+export function getDataScope(): StoredDataScope {
+  const roleScope = getProfile()?.data_scope?.task_scope
+  if (roleScope === 'TRIAL_ONLY' || roleScope === 'DELIVERY_ONLY') return roleScope
+  const raw = sessionStorage.getItem(DATA_SCOPE_KEY)
+  if (raw === 'TRIAL_ONLY' || raw === 'DELIVERY_ONLY' || raw === 'ALL') return raw
+  return 'ALL'
+}
+
+export function setDataScope(scope: StoredDataScope): void {
+  sessionStorage.setItem(DATA_SCOPE_KEY, scope)
+}
+
 export function getToken(): string {
   return sessionStorage.getItem(TOKEN_KEY) ?? ''
 }
@@ -207,10 +223,16 @@ export function getProfile(): PortalProfile | null {
 export function setSession(token: string, profile: PortalProfile): void {
   sessionStorage.setItem(TOKEN_KEY, token)
   sessionStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
+  const scope = profile.data_scope?.task_scope
+  sessionStorage.setItem(DATA_SCOPE_KEY, scope === 'TRIAL_ONLY' || scope === 'DELIVERY_ONLY' ? scope : 'ALL')
 }
 
 export function updateProfile(profile: PortalProfile): void {
   sessionStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
+  const scope = profile.data_scope?.task_scope
+  if (scope === 'TRIAL_ONLY' || scope === 'DELIVERY_ONLY' || scope === 'ALL') {
+    sessionStorage.setItem(DATA_SCOPE_KEY, scope)
+  }
 }
 
 export function can(code: string): boolean {
@@ -224,6 +246,7 @@ export function can(code: string): boolean {
 export function clearSession(): void {
   sessionStorage.removeItem(TOKEN_KEY)
   sessionStorage.removeItem(PROFILE_KEY)
+  sessionStorage.removeItem(DATA_SCOPE_KEY)
 }
 
 const http = axios.create({ baseURL: '/api', timeout: 30000 })
@@ -231,6 +254,7 @@ const http = axios.create({ baseURL: '/api', timeout: 30000 })
 http.interceptors.request.use((config) => {
   const token = getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
+  config.headers['X-Data-Scope'] = getDataScope()
   return config
 })
 
@@ -623,6 +647,7 @@ export interface RoleRow {
   permissions?: string[]
   carrier_ids?: number[]
   carrier_all?: boolean
+  task_scope?: StoredDataScope
 }
 
 export interface PermModule {

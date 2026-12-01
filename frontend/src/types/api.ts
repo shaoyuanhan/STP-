@@ -128,6 +128,11 @@ export type StatusLogSource = 'STP' | 'CRM' | 'SQ' | 'CARRIER' | 'WMS' | 'DRIVER
 /** 取消派单原因（契约 3.1 / 字典 cancelReasons） */
 export const CANCEL_DISPATCH_REASONS: string[] = ['承运商无法履约', '调度调整', '其他']
 
+/** 数据权限。DELIVERY_ONLY 仅后端预留，演示切换不提供该角色。 */
+export type DataScope = 'ALL' | 'TRIAL_ONLY' | 'DELIVERY_ONLY'
+
+export type TaskType = 'DELIVERY' | 'TRIAL'
+
 // ---------------------------------------------------------------------------
 // 字典
 // ---------------------------------------------------------------------------
@@ -145,6 +150,7 @@ export interface Dictionaries {
   driverSource: DictOption[]
   reconcileStatus: DictOption[]
   esignStatus: DictOption[]
+  taskType: DictOption[]
   cancelReasons: string[]
 }
 
@@ -480,6 +486,8 @@ export interface ShippingTaskListItem extends AuditFields {
   customer_expected_pickup_time?: string | null
   plan_pickup_date?: string | null
   estimated_arrive_time?: string | null
+  /** 派单时按公式计算的系统预计到达时间 */
+  system_estimated_arrive_time?: string | null
   outbound_date?: string | null
   ship_time?: string | null
   arrive_time?: string | null
@@ -497,6 +505,8 @@ export interface ShippingTaskListItem extends AuditFields {
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
   /** 任务来源：CRM 下发 / 手工创建 */
   task_source?: 'CRM' | 'MANUAL' | null
+  /** 业务类型：整车交付 / 试用车，与任务来源正交 */
+  task_type?: TaskType | null
   /** 建单时 WMS 库存 */
   wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | null
   /** 1 提车后通知 CRM 建签，0 免创建 */
@@ -645,6 +655,7 @@ export interface ShippingTaskQuery extends PageQuery {
   /** 对照预测到达：准点 / 晚点 / 超时 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | '' | null
   task_source?: 'CRM' | 'MANUAL' | '' | null
+  task_type?: TaskType | '' | null
   wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | '' | null
 }
 
@@ -781,6 +792,7 @@ export interface TrackingTask {
   /** 路线预算里程 km（起终点导航） */
   route_mileage?: number | string | null
   task_source?: string | null
+  task_type?: TaskType | null
   /** 1 表示提车或交付地址在首次下发后改过，计划里程改显示导航里程 */
   endpoints_changed?: number | string | null
   status: TaskStatus
@@ -803,6 +815,7 @@ export interface TrackingQuery extends PageQuery {
   customer_name?: string
   vin?: string
   carrier_id?: number
+  task_type?: TaskType | '' | null
 }
 
 /** 全国态势行：列表字段 + 轨迹折线（经纬度对，已降采样） */

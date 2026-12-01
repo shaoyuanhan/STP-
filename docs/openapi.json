@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件",
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车为提车地合肥或临沂 1 天、其余 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
     "version": "2.14.0"
   },
   "servers": [
@@ -118,7 +118,7 @@
                     "inTransit": 1,
                     "freightPending": {
                       "count": 1,
-                      "amount": 9600.0
+                      "amount": 9600
                     },
                     "esignWaitSign": 5,
                     "cooperatingCarriers": 2,
@@ -1547,7 +1547,7 @@
           "04 运输调度·发运任务"
         ],
         "summary": "派单",
-        "description": "仅「待派单」可派单；承运商可用 carrier_id（STP 内部ID）或 external_carrier_id（第三方承运商ID）指定，须合作中（停用拦截 A0002）；version 乐观锁（不匹配 D0001）；写 dispatch_record(DISPATCH) + 状态日志，触发狮桥同步模拟。线路参考价=计划运费只读不可改",
+        "description": "仅「待派单」可派单；承运商可用 carrier_id（STP 内部ID）或 external_carrier_id（第三方承运商ID）指定，须合作中（停用拦截 A0002）；version 乐观锁（不匹配 D0001）；写 dispatch_record(DISPATCH) + 状态日志，触发狮桥同步模拟。线路参考价=计划运费只读不可改 派单时计算 system_estimated_arrive_time：派单时刻 + 备车天数 + 里程/500 天。备车：提车地合肥或临沂 1 天，其余 2 天。里程优先计划里程 mileage，没有再用导航里程 route_mileage。算不出留空，派单不失败。报文带 systemEstimatedArriveTime。TRIAL_ONLY 操作非试用车返回无权限。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1682,7 +1682,7 @@
                   "message": "批量派单完成：成功 2 单，跳过 1 单",
                   "data": {
                     "dispatched": 2,
-                    "total_freight": 12200.0,
+                    "total_freight": 12200,
                     "skipped": [
                       {
                         "task_id": 4,
@@ -1704,7 +1704,7 @@
           "04 运输调度·发运任务"
         ],
         "summary": "取消派单",
-        "description": "仅「已派单」（司机未接单）可取消，回退待派单并清空 carrier_id/driver_id，保留 CRM 下发的 plan_pickup_date；原因枚举：承运商无法履约/调度调整/其他；写 dispatch_record(CANCEL_DISPATCH) 留痕含原因与补充说明（非必填）",
+        "description": "仅「已派单」（司机未接单）可取消，回退待派单并清空 carrier_id/driver_id，保留 CRM 下发的 plan_pickup_date；原因枚举：承运商无法履约/调度调整/其他；写 dispatch_record(CANCEL_DISPATCH) 留痕含原因与补充说明（非必填） 同时清空 system_estimated_arrive_time。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1783,7 +1783,7 @@
           "04 运输调度·发运任务"
         ],
         "summary": "改派",
-        "description": "仅「已派单」可改派，更换承运商（状态保持已派单）；新承运商不能与原承运商相同（A0002）；写 dispatch_record(REASSIGN) 留痕",
+        "description": "仅「已派单」可改派，更换承运商（状态保持已派单）；新承运商不能与原承运商相同（A0002）；写 dispatch_record(REASSIGN) 留痕 按改派时刻重算 system_estimated_arrive_time，公式与派单相同。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2381,8 +2381,8 @@
                     "total": 2,
                     "page": 1,
                     "size": 10,
-                    "amount": 18800.0,
-                    "plan_amount": 19400.0
+                    "amount": 18800,
+                    "plan_amount": 19400
                   }
                 }
               }
@@ -2484,7 +2484,7 @@
                 ]
               },
               "example": {
-                "actual_freight": 9200.0,
+                "actual_freight": 9200,
                 "reason": "司机少走高速路段，运费按实际路线调整"
               }
             }
@@ -2501,8 +2501,8 @@
                   "data": {
                     "id": 2,
                     "freight_no": "YF202610130001",
-                    "before_freight": 9800.0,
-                    "after_freight": 9200.0,
+                    "before_freight": 9800,
+                    "after_freight": 9200,
                     "message": "运费修改成功，已记录调整日志"
                   }
                 }
@@ -2699,7 +2699,7 @@
           "08 外部接口·CRM"
         ],
         "summary": "① 发运申请任务接收",
-        "description": "一个 CRM 申请可包含多个订单，vehicles 中每个订单对应一台车并生成独立任务；orderNo 必填且全局幂等，同一申请重复下发已存在订单时返回原任务（created=false），不重复创建。客户预计提车时间 customerExpectedPickupTime 可选（兼容旧字段 planPickupDate），计划提车日期由承运商接单返回。可传起终点经纬度。mileage 为线路里程，单车可用 vehicles[].mileage 覆盖。同路径另挂 POST /api/external/crm/shipping-tasks/receive。",
+        "description": "一个 CRM 申请可包含多个订单，vehicles 中每个订单对应一台车并生成独立任务；orderNo 必填且全局幂等，同一申请重复下发已存在订单时返回原任务（created=false），不重复创建。客户预计提车时间 customerExpectedPickupTime 可选（兼容旧字段 planPickupDate），计划提车日期由承运商接单返回。可传起终点经纬度。mileage 为线路里程，单车可用 vehicles[].mileage 覆盖。同路径另挂 POST /api/external/crm/shipping-tasks/receive。 taskType 取 DELIVERY 或 TRIAL，默认 DELIVERY。另挂 POST /api/external/trial-tasks/receive 与 /api/external/crm/trial-tasks/receive，未传 taskType 时按 TRIAL。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2886,6 +2886,14 @@
                   "endLatitude": {
                     "type": "number",
                     "description": "终点纬度，取值 -90 ~ 90"
+                  },
+                  "taskType": {
+                    "type": "string",
+                    "enum": [
+                      "DELIVERY",
+                      "TRIAL"
+                    ],
+                    "description": "业务类型。DELIVERY 整车交付（默认），TRIAL 试用车。与任务来源 task_source 正交。"
                   }
                 },
                 "required": [
@@ -2977,7 +2985,7 @@
           "08 外部接口·CRM"
         ],
         "summary": "② 物流电子签同步",
-        "description": "以 VIN 为主键挂电子签号：vinList（数组）或单值 vin 二选一，每个 VIN 拆一行明细；同步时机（CRM 侧职责）：物流交接单于承运商提车（任务在途）后同步、客户交接单于司机到达后同步，运输前不同步；更换电子签由 CRM 同步——VIN 已有活跃（未更换、未取消）的其他电子签时旧明细置为已更换，新电子签成为该 VIN 当前电子签；按 (esignId, VIN) 幂等：已存在且活跃的明细跳过、曾被更换的明细重新启用（状态按本次推送重置）；每个 VIN 按 VIN+orderNo（优先）或 VIN+applyNo 匹配任务（vin 查 shipping_task_vehicle 车辆明细表），任一 VIN 未匹配 → D0002 整体失败不落库；初始签署状态 signStatus 全量透传 CRM 原文，缺省「未签署」",
+        "description": "以 VIN 为主键挂电子签号：vinList（数组）或单值 vin 二选一，每个 VIN 拆一行明细；同步时机（CRM 侧职责）：物流交接单于承运商提车（任务在途）后同步、客户交接单于司机到达后同步，运输前不同步；更换电子签由 CRM 同步——VIN 已有活跃（未更换、未取消）的其他电子签时旧明细置为已更换，新电子签成为该 VIN 当前电子签；按 (esignId, VIN) 幂等：已存在且活跃的明细跳过、曾被更换的明细重新启用（状态按本次推送重置）；每个 VIN 按 VIN+orderNo（优先）或 VIN+applyNo 匹配任务（vin 查 shipping_task_vehicle 车辆明细表），任一 VIN 未匹配 → D0002 整体失败不落库；初始签署状态 signStatus 全量透传 CRM 原文，缺省「未签署」 试用车任务直接拦截：试用车任务无需电子签。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3220,7 +3228,7 @@
           "09 外部接口·WMS"
         ],
         "summary": "⑧ WMS 出库状态同步",
-        "description": "WMS 出库状态回传（司机先办提车、仓库后出库，出库完成即进入在途）：PICKED→OUTBOUND→IN_TRANSIT，回填 outbound_date（出库日期，不得早于发运时间）；未提车（承运商已接单）返回 D0001「司机尚未办理提车，提车确认后方可出库」；重复回传（已出库及之后）仅补记日志，幂等不回退",
+        "description": "WMS 出库状态回传（司机先办提车、仓库后出库，出库完成即进入在途）：PICKED→OUTBOUND→IN_TRANSIT，回填 outbound_date（出库日期，不得早于发运时间）；未提车（承运商已接单）返回 D0001「司机尚未办理提车，提车确认后方可出库」；重复回传（已出库及之后）仅补记日志，幂等不回退 试用车任务直接返回 D0001：试用车任务无 WMS 出库交互。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3589,7 +3597,7 @@
           }
         },
         "summary": "⑫ 承运商接单（分配司机并反馈计划）",
-        "description": "DISPATCHED→CARRIER_ACCEPTED。任务尚无计划提车日期时必须提供 planPickupDate，可一并提供 transportNo 和 estimatedArriveTime。司机可通过 driverId、externalDriverId 或手机号 phone 定位；新司机提供 driverName、phone、idCard 及驾驶证有效期时，按任务承运商自动建档并生成登录账号。重复接单幂等返回已保存值。同路径另挂 POST /api/external/sq/shipping-tasks/accept。",
+        "description": "DISPATCHED→CARRIER_ACCEPTED。任务尚无计划提车日期时必须提供 planPickupDate，可一并提供 transportNo 和 estimatedArriveTime。司机可通过 driverId、externalDriverId 或手机号 phone 定位；新司机提供 driverName、phone、idCard 及驾驶证有效期时，按任务承运商自动建档并生成登录账号。重复接单幂等返回已保存值。同路径另挂 POST /api/external/sq/shipping-tasks/accept。 estimatedArriveTime 为司机预计到达时间，选填；不传也成功，传了则校验格式写入 estimated_arrive_time。",
         "requestBody": {
           "required": true,
           "content": {
@@ -5585,6 +5593,23 @@
             "title": "承运商ID列表"
           }
         }
+      }
+    },
+    "parameters": {
+      "DataScope": {
+        "name": "X-Data-Scope",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "enum": [
+            "ALL",
+            "TRIAL_ONLY",
+            "DELIVERY_ONLY"
+          ],
+          "default": "ALL"
+        },
+        "description": "数据权限。ALL 全部；TRIAL_ONLY 仅试用车；DELIVERY_ONLY 仅整车交付（预留）。缺省或非法值按 ALL。TRIAL_ONLY 操作非试用车任务无权限。试用车专员的待签署电子签统计为 0。"
       }
     }
   }

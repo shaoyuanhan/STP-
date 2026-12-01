@@ -103,6 +103,7 @@ CREATE TABLE `shipping_task` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
   `task_no` VARCHAR(32) NOT NULL COMMENT '任务单号,规则FY+yyyyMMdd+4位序列,唯一',
   `task_source` VARCHAR(16) NOT NULL DEFAULT 'CRM' COMMENT '任务来源:CRM-CRM下发,MANUAL-手工创建',
+  `task_type` VARCHAR(16) NOT NULL DEFAULT 'DELIVERY' COMMENT '业务类型:DELIVERY-整车交付,TRIAL-试用车。与任务来源 task_source 正交',
   `apply_no` VARCHAR(64) DEFAULT NULL COMMENT 'CRM发运申请号,一个申请可包含多个订单;手工单可空',
   `order_no` VARCHAR(64) DEFAULT NULL COMMENT '订单号,CRM单全局唯一;手工单可空,空值存NULL,唯一索引允许多个NULL',
   `transport_no` VARCHAR(64) DEFAULT NULL COMMENT '承运商接单返回的第三方承运单号',
@@ -128,7 +129,8 @@ CREATE TABLE `shipping_task` (
   `end_latitude` DECIMAL(10,6) DEFAULT NULL COMMENT '交付终点纬度',
   `customer_expected_pickup_time` DATETIME DEFAULT NULL COMMENT '客户预计提车时间,CRM发运申请下发',
   `plan_pickup_date` DATE DEFAULT NULL COMMENT '计划提车日期,承运商接单返回',
-  `estimated_arrive_time` DATETIME DEFAULT NULL COMMENT '承运商接单返回的预计到达时间',
+  `estimated_arrive_time` DATETIME DEFAULT NULL COMMENT '承运商接单返回的司机预计到达时间,选填',
+  `system_estimated_arrive_time` DATETIME DEFAULT NULL COMMENT '派单系统预计到达:派单时刻+备车天数+里程/500天。备车合肥或临沂1天其余2天。里程优先计划里程,没有再用导航里程。算不出留空。取消派单清空',
   `outbound_date` DATETIME DEFAULT NULL COMMENT '出库日期,WMS出库回传',
   `ship_time` DATETIME DEFAULT NULL COMMENT '发运时间,司机提车发运时间',
   `arrive_time` DATETIME DEFAULT NULL COMMENT '到达时间,司机操作到达',
@@ -174,7 +176,8 @@ CREATE TABLE `shipping_task` (
   KEY `idx_status_created` (`status`,`create_time`),
   KEY `idx_carrier_id` (`carrier_id`),
   KEY `idx_create_time` (`create_time`),
-  KEY `idx_task_source` (`task_source`, `status`)
+  KEY `idx_task_source` (`task_source`, `status`),
+  KEY `idx_task_type_status` (`task_type`, `status`, `deleted`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='发运任务主表';
 
 -- ---------------------------------------------------------------------

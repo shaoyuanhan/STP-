@@ -41,7 +41,9 @@ const flowColumns: DataTableColumns<EsignFlow> = [
   <n-spin :show="loading">
     <DetailSection title="物流电子签" :column="2">
       <template v-if="logisticsRecord">
-        <n-descriptions-item label="电子签 ID">{{ logisticsRecord.esign_id || '-' }}</n-descriptions-item>
+        <n-descriptions-item label="电子签 ID">
+          <span class="esign-id">{{ logisticsRecord.esign_id || '-' }}</span>
+        </n-descriptions-item>
         <n-descriptions-item label="签署状态">
           <StatusTag type="esign" :value="logisticsRecord.sign_status" />
         </n-descriptions-item>
@@ -68,7 +70,9 @@ const flowColumns: DataTableColumns<EsignFlow> = [
 
     <DetailSection title="客户电子签" :column="2">
       <template v-if="customerRecord">
-        <n-descriptions-item label="电子签 ID">{{ customerRecord.esign_id || '-' }}</n-descriptions-item>
+        <n-descriptions-item label="电子签 ID">
+          <span class="esign-id">{{ customerRecord.esign_id || '-' }}</span>
+        </n-descriptions-item>
         <n-descriptions-item label="签署状态">
           <StatusTag type="esign" :value="customerRecord.sign_status" />
         </n-descriptions-item>
@@ -100,5 +104,10 @@ const flowColumns: DataTableColumns<EsignFlow> = [
 <style scoped>
 .muted {
   color: #999999;
+}
+
+/* 32 位hex ID 无自然断点，摘要里允许任意断行保证全号可见可复制 */
+.esign-id {
+  word-break: break-all;
 }
 </style>

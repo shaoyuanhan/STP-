@@ -9,7 +9,8 @@ import type { SelectOption } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
 import { listAllCarriers } from '@/services/carriers'
 import { getTrackingCounts, getTrackingTask, listTrackingTasks } from '@/services/tracking'
-import type { TrackingTask, TrackingTaskDetail, TransportTrack } from '@/types/api'
+import type { TaskType, TrackingTask, TrackingTaskDetail, TransportTrack } from '@/types/api'
+import { useSessionStore } from '@/stores/session'
 import { matchCityGeo } from '@/lib/china-map'
 import { fetchDrivingPath } from '@/lib/amapRoute'
 import { dateShort, datetime, formatPhone, parseDate } from '@/utils/format'
@@ -51,6 +52,13 @@ const TRACK_FIT_PADDING: [number, number, number, number] = [64, 220, 72, 660]
 
 const route = useRoute()
 const router = useRouter()
+const session = useSessionStore()
+const trialOnly = computed(() => session.dataScope === 'TRIAL_ONLY')
+
+function queryTaskType(value: unknown): TaskType | null {
+  const text = queryText(value)
+  return text === 'DELIVERY' || text === 'TRIAL' ? text : null
+}
 
 function queryText(value: unknown): string {
   return typeof value === 'string' ? value : ''
@@ -84,11 +92,12 @@ const draft = reactive({
   customer_name: queryText(route.query.customer_name),
   vin: queryText(route.query.vin),
   carrier_id: queryId(route.query.carrier_id),
+  task_type: (trialOnly.value ? 'TRIAL' : queryTaskType(route.query.task_type)) as TaskType | null,
 })
 const applied = reactive({ ...draft })
 const hasFilterValues = computed(() =>
   [draft, applied].some((filters) =>
-    Boolean(filters.task_no || filters.apply_no || filters.customer_name || filters.vin || filters.carrier_id != null),
+    Boolean(filters.task_no || filters.apply_no || filters.customer_name || filters.vin || filters.carrier_id != null || filters.task_type),
   ),
 )
 const carrierOptions = ref<SelectOption[]>([])
@@ -512,6 +521,7 @@ async function loadScopeCounts() {
       customer_name: applied.customer_name || undefined,
       vin: applied.vin || undefined,
       carrier_id: applied.carrier_id ?? undefined,
+      task_type: trialOnly.value ? 'TRIAL' : (applied.task_type || undefined),
     })
   } catch {
     // 计数失败保留旧值，不影响列表
@@ -533,6 +543,7 @@ async function loadList() {
       customer_name: applied.customer_name || undefined,
       vin: applied.vin || undefined,
       carrier_id: applied.carrier_id ?? undefined,
+      task_type: trialOnly.value ? 'TRIAL' : (applied.task_type || undefined),
     })
     if (token !== listToken) return
     rows.value = result?.list ?? []
@@ -595,6 +606,7 @@ function syncQuery() {
   if (applied.customer_name) query.customer_name = applied.customer_name
   if (applied.vin) query.vin = applied.vin
   if (applied.carrier_id != null) query.carrier_id = String(applied.carrier_id)
+  if (applied.task_type) query.task_type = applied.task_type
   void router.replace({ query })
 }
 
@@ -604,6 +616,7 @@ function search() {
   applied.customer_name = draft.customer_name.trim()
   applied.vin = draft.vin.trim()
   applied.carrier_id = draft.carrier_id
+  applied.task_type = trialOnly.value ? 'TRIAL' : draft.task_type
   if (page.value !== 1) {
     page.value = 1
     return
@@ -618,6 +631,7 @@ function reset() {
   draft.customer_name = ''
   draft.vin = ''
   draft.carrier_id = null
+  draft.task_type = trialOnly.value ? 'TRIAL' : null
   search()
 }
 
@@ -670,6 +684,7 @@ watch(
       customer_name: queryText(q.customer_name),
       vin: queryText(q.vin),
       carrier_id: queryId(q.carrier_id),
+      task_type: (trialOnly.value ? 'TRIAL' : queryTaskType(q.task_type)) as TaskType | null,
     }
     const unchanged =
       nextScope === scope.value &&
@@ -679,7 +694,8 @@ watch(
       next.apply_no === applied.apply_no &&
       next.customer_name === applied.customer_name &&
       next.vin === applied.vin &&
-      next.carrier_id === applied.carrier_id
+      next.carrier_id === applied.carrier_id &&
+      next.task_type === applied.task_type
     if (unchanged) return
     scope.value = nextScope
     size.value = nextSize
@@ -759,6 +775,19 @@ onActivated(() => {
               :input-props="{ autocomplete: 'off' }"
               placeholder="请输入VIN"
               @keydown.enter="search"
+            />
+          </label>
+          <label class="query-item">
+            <span>业务类型</span>
+            <n-select
+              v-model:value="draft.task_type"
+              :clearable="!trialOnly"
+              :disabled="trialOnly"
+              :options="[
+                { label: '整车交付', value: 'DELIVERY' },
+                { label: '试用车', value: 'TRIAL' },
+              ]"
+              placeholder="全部"
             />
           </label>
           <label v-show="filterExpanded" class="query-item">
@@ -944,7 +973,10 @@ onActivated(() => {
             @click="pick(row)"
           >
             <span class="row__top">
-              <b>{{ row.task_no }}</b>
+              <span class="row__name">
+                <b>{{ row.task_no }}</b>
+                <em v-if="row.task_type === 'TRIAL'" class="row__trial">试用车</em>
+              </span>
               <StatusTag type="task" :value="row.status" />
             </span>
             <span class="row__vin" :title="row.vins || ''">VIN {{ row.vins || '—' }}</span>
@@ -1181,10 +1213,28 @@ onActivated(() => {
   gap: 8px;
 }
 
+.row__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .row__top b {
   color: #2d3033;
   font-size: 14px;
   font-weight: 600;
+}
+
+.row__trial {
+  padding: 0 6px;
+  border-radius: 3px;
+  background: #fff4e5;
+  color: #ad6800;
+  font-size: 12px;
+  font-style: normal;
+  line-height: 20px;
+  flex: none;
 }
 
 .row__top :deep(.status-text) {

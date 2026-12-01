@@ -7,7 +7,7 @@ const { Router } = require('express');
 const { query, withTransaction } = require('../db');
 const {
   wrap, ok, errParam, errBiz, errState, errNotFound,
-  pageOf, pageData, queryOf, assertAmount,
+  pageOf, pageData, queryOf, assertAmount, applyTaskScope: applyTypeScope, assertTaskInScope,
 } = require('../helpers');
 const { sendXlsx, text, dateTime } = require('../exporter');
 
@@ -26,7 +26,7 @@ const FREIGHT_QUERY_ALIASES = {
 };
 
 /** 列表与导出共用的筛选条件 */
-function freightWhere(q) {
+function freightWhere(q, req) {
   const {
     freight_no = '', task_no = '', order_no = '', apply_no = '', vin = '', carrier_id = '', task_status = '',
     reconcile_status = '', start_time = '', end_time = '',
@@ -55,6 +55,7 @@ function freightWhere(q) {
     where.push('f.create_time <= ?');
     params.push(String(end_time).length === 10 ? `${end_time} 23:59:59` : end_time);
   }
+  applyTypeScope(req, where, params, 't');
   return { whereSql: `WHERE ${where.join(' AND ')}`, params };
 }
 
@@ -85,7 +86,7 @@ const BILL_SELECT = `
   SELECT f.*,
          c.carrier_name, c.carrier_code,
          d.driver_name,
-         t.customer_name, t.order_no, t.apply_no, t.status AS task_status
+         t.customer_name, t.order_no, t.apply_no, t.status AS task_status, t.task_type
   FROM freight_bill f
   LEFT JOIN carrier c ON c.id = f.carrier_id
   LEFT JOIN driver d ON d.id = f.driver_id
@@ -95,7 +96,7 @@ const BILL_SELECT = `
 async function listFreightBills(req, res) {
   const q = queryOf(req, FREIGHT_QUERY_ALIASES);
   const { page, size, offset } = pageOf(q);
-  const { whereSql, params } = freightWhere(q);
+  const { whereSql, params } = freightWhere(q, req);
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM freight_bill f LEFT JOIN shipping_task t ON t.id = f.task_id ${whereSql}`, params);
   const sumRows = await query(
@@ -118,7 +119,7 @@ router.post('/queryPage', wrap(listFreightBills));
 
 /** 导出：按当前筛选条件导出全部（不分页） */
 async function exportFreightBills(req, res) {
-  const { whereSql, params } = freightWhere(queryOf(req, FREIGHT_QUERY_ALIASES));
+  const { whereSql, params } = freightWhere(queryOf(req, FREIGHT_QUERY_ALIASES), req);
   const rows = await query(
     `${BILL_SELECT} ${whereSql} ORDER BY f.create_time DESC, f.id DESC LIMIT 50000`,
     params
@@ -131,7 +132,10 @@ router.post('/export', wrap(exportFreightBills));
 /** 费用明细：运费单 + 调整记录（无修改则空数组） */
 router.get('/:id/detail', wrap(async (req, res) => {
   const id = Number(req.params.id);
-  const [bill] = await query(`${BILL_SELECT} WHERE f.id = ? AND f.deleted = 0`, [id]);
+  const detailWhere = ['f.id = ?', 'f.deleted = 0'];
+  const detailParams = [id];
+  applyTypeScope(req, detailWhere, detailParams, 't');
+  const [bill] = await query(`${BILL_SELECT} WHERE ${detailWhere.join(' AND ')}`, detailParams);
   if (!bill) throw errNotFound('运费单不存在');
   const adjustLogs = await query(
     'SELECT * FROM freight_adjust_log WHERE freight_bill_id = ? AND deleted = 0 ORDER BY create_time, id',
@@ -152,6 +156,8 @@ router.put('/:id/freight', wrap(async (req, res) => {
     const [rows] = await conn.query('SELECT * FROM freight_bill WHERE id = ? AND deleted = 0 FOR UPDATE', [id]);
     if (!rows.length) throw errNotFound('运费单不存在');
     const bill = rows[0];
+    const [tasks] = await conn.query('SELECT task_type FROM shipping_task WHERE id = ? AND deleted = 0', [bill.task_id]);
+    assertTaskInScope(req, tasks[0] || { task_type: 'DELIVERY' });
     if (Number(bill.reconcile_status) === 1) throw errBiz('该运费单已对账，不可修改运费');
     if (Number(bill.actual_freight) === amount) throw errBiz('新运费与当前运费一致，无需修改');
 
@@ -182,6 +188,8 @@ router.post('/:id/reconcile', wrap(async (req, res) => {
     const [rows] = await conn.query('SELECT * FROM freight_bill WHERE id = ? AND deleted = 0 FOR UPDATE', [id]);
     if (!rows.length) throw errNotFound('运费单不存在');
     const bill = rows[0];
+    const [tasks] = await conn.query('SELECT task_type FROM shipping_task WHERE id = ? AND deleted = 0', [bill.task_id]);
+    assertTaskInScope(req, tasks[0] || { task_type: 'DELIVERY' });
     if (Number(bill.reconcile_status) === 1) throw errState('该运费单已对账，请勿重复操作');
 
     await conn.query(

@@ -27,8 +27,9 @@ import { can } from '@/services/portal'
 import { listAllCarriers } from '@/services/carriers'
 import { exportShippingTasks, listShippingTasks, cancelManualTask } from '@/services/tasks'
 import { useDictionaryStore } from '@/stores/dictionary'
+import { useSessionStore } from '@/stores/session'
 import { dateOnly, datetime } from '@/utils/format'
-import type { ShippingTaskListItem, ShippingTaskQuery, TaskStatus } from '@/types/api'
+import type { ShippingTaskListItem, ShippingTaskQuery, TaskStatus, TaskType } from '@/types/api'
 
 /** PageTable 实例句柄 */
 interface PageTableHandle {
@@ -39,6 +40,8 @@ interface PageTableHandle {
 const message = useMessage()
 const dialog = useDialog()
 const dictStore = useDictionaryStore()
+const session = useSessionStore()
+const trialOnly = computed(() => session.dataScope === 'TRIAL_ONLY')
 
 let skipCarrierActivation = false
 
@@ -83,6 +86,7 @@ const filter = reactive({
   range: null as [string, string] | null, // 创建日期区间
   planPickupRange: null as [string, string] | null,
   task_source: null as 'CRM' | 'MANUAL' | null,
+  task_type: null as TaskType | null,
 })
 
 // 筛选区收起/展开：收起时仅显示首行高频字段，已填值不丢失
@@ -113,6 +117,7 @@ type AppliedQuery = {
   plan_pickup_start?: string
   plan_pickup_end?: string
   task_source?: 'CRM' | 'MANUAL'
+  task_type?: TaskType
   _t: number
 }
 const applied = ref<AppliedQuery>({ _t: 0 })
@@ -132,6 +137,7 @@ function buildAppliedQuery(): AppliedQuery {
     plan_pickup_start: filter.planPickupRange?.[0],
     plan_pickup_end: filter.planPickupRange?.[1],
     task_source: filter.task_source ?? undefined,
+    task_type: trialOnly.value ? 'TRIAL' : (filter.task_type ?? undefined),
     _t: Date.now(),
   }
 }
@@ -152,8 +158,15 @@ function handleReset() {
   filter.range = null
   filter.planPickupRange = null
   filter.task_source = null
+  filter.task_type = trialOnly.value ? 'TRIAL' : null
   applied.value = buildAppliedQuery()
 }
+
+watch(trialOnly, (locked) => {
+  if (!locked) return
+  filter.task_type = 'TRIAL'
+  applied.value = buildAppliedQuery()
+}, { immediate: true })
 
 // ---------------- 导出（当前筛选条件下的全量数据） ----------------
 const exporting = ref(false)
@@ -408,6 +421,21 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
       ),
   },
   {
+    title: '业务类型',
+    key: 'task_type',
+    width: 96,
+    render: (row) =>
+      h(
+        NTag,
+        {
+          size: 'small',
+          bordered: false,
+          type: row.task_type === 'TRIAL' ? 'warning' : 'default',
+        },
+        { default: () => (row.task_type === 'TRIAL' ? '试用车' : '整车交付') },
+      ),
+  },
+  {
     title: '发运申请号',
     key: 'apply_no',
     width: 150,
@@ -649,6 +677,18 @@ function refreshList() {
             :options="[
               { label: 'CRM 下发', value: 'CRM' },
               { label: '手工创建', value: 'MANUAL' },
+            ]"
+            placeholder="全部"
+          />
+        </QueryField>
+        <QueryField label="业务类型">
+          <n-select
+            v-model:value="filter.task_type"
+            :clearable="!trialOnly"
+            :disabled="trialOnly"
+            :options="[
+              { label: '整车交付', value: 'DELIVERY' },
+              { label: '试用车', value: 'TRIAL' },
             ]"
             placeholder="全部"
           />

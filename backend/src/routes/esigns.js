@@ -5,7 +5,7 @@
  */
 const { Router } = require('express');
 const { query } = require('../db');
-const { wrap, ok, pageOf, pageData, queryOf, errParam } = require('../helpers');
+const { wrap, ok, pageOf, pageData, queryOf, errParam, applyTaskScope: applyTypeScope } = require('../helpers');
 const { sendXlsx, text, dateTime } = require('../exporter');
 const { groupEsignRowsByVin } = require('../services/esignVin');
 
@@ -35,7 +35,7 @@ function esignQuery(req) {
 }
 
 /** 列表与导出共用筛选：esign_id/task_no/vin/order_no/apply_no/sign_status（CRM 原文透传等值匹配）/委托方/承运商/客户 */
-function esignWhere(q) {
+function esignWhere(q, req) {
   const { esign_id = '', task_no = '', vin = '', order_no = '', apply_no = '', sign_status = '', task_status = '', handover = '', consignor = '', carrier = '', signer_customer = '' } = q;
   const where = ['e.deleted = 0'];
   const params = [];
@@ -58,6 +58,7 @@ function esignWhere(q) {
   }
   if (sign_status) where.push('e.sign_status = ?'), params.push(sign_status);
   if (task_status) where.push('t.status = ?'), params.push(String(task_status).trim());
+  applyTypeScope(req, where, params, 't');
   where.push(`e.sign_status NOT LIKE '深向-客户:%'`);
   where.push(`e.sign_status NOT LIKE '深向-客户-%'`);
   where.push(`(
@@ -103,9 +104,9 @@ function isUngrouped(q) {
   return value === '1' || value === 1 || value === true || value === 'true';
 }
 
-async function recordsForVins(vins) {
+async function recordsForVins(vins, req) {
   if (!vins.length) return [];
-  const { whereSql, params } = esignWhere({});
+  const { whereSql, params } = esignWhere({}, req);
   const placeholders = vins.map(() => '?').join(',');
   return query(
     `${ESIGN_SELECT}
@@ -117,9 +118,9 @@ async function recordsForVins(vins) {
 }
 
 /** 列表/导出共用：先按 VIN 收成一行，再按列表「签署状态」列筛（客户现态，否则物流现态） */
-async function groupedVinRows(q) {
+async function groupedVinRows(q, req) {
   const statusFilter = String(q.sign_status || '').trim();
-  const { whereSql, params } = esignWhere({ ...q, sign_status: '' });
+  const { whereSql, params } = esignWhere({ ...q, sign_status: '' }, req);
   const vinRows = await query(
     `SELECT e.vin FROM esign_record e LEFT JOIN shipping_task t ON t.id = e.task_id
      ${whereSql}
@@ -128,7 +129,7 @@ async function groupedVinRows(q) {
      LIMIT 50000`,
     params
   );
-  const records = await recordsForVins(vinRows.map((row) => row.vin));
+  const records = await recordsForVins(vinRows.map((row) => row.vin), req);
   const rows = groupEsignRowsByVin(records);
   if (!statusFilter) return rows;
   return rows.filter((row) => row.sign_status === statusFilter);
@@ -138,7 +139,7 @@ async function groupedVinRows(q) {
 const listEsigns = wrap(async (req, res) => {
   const q = esignQuery(req);
   const { page, size, offset } = pageOf(q);
-  const { whereSql, params } = esignWhere(q);
+  const { whereSql, params } = esignWhere(q, req);
 
   if (isUngrouped(q)) {
     const totalRows = await query(
@@ -156,19 +157,19 @@ const listEsigns = wrap(async (req, res) => {
     return;
   }
 
-  const byVin = await groupedVinRows(q);
+  const byVin = await groupedVinRows(q, req);
   ok(res, pageData(byVin.slice(offset, offset + size), byVin.length, page, size));
 });
 
 /** 导出：按当前筛选条件导出全部（不分页），行口径与列表同一套 VIN 聚合 */
 const exportEsigns = wrap(async (req, res) => {
-  const rows = await groupedVinRows(esignQuery(req));
+  const rows = await groupedVinRows(esignQuery(req), req);
   sendXlsx(res, { prefix: '电子签台账', sheetName: '电子签', columns: ESIGN_EXPORT_COLUMNS, rows });
 });
 
 /** 当前台账可见电子签里的承运商名称（去重，不含空值），给筛选下拉 */
-router.get('/party-carriers', wrap(async (_req, res) => {
-  const { whereSql, params } = esignWhere({});
+router.get('/party-carriers', wrap(async (req, res) => {
+  const { whereSql, params } = esignWhere({}, req);
   const rows = await query(
     `SELECT DISTINCT e.party_carrier AS name
        FROM esign_record e

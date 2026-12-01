@@ -14,7 +14,7 @@ import DetailSection from '@/components/DetailSection.vue'
 import {
   createRole, fetchMe, getProfile, getRole, listRoles, roleCatalog, saveRoleDataScope, saveRolePermissions, updateProfile, updateRole,
 } from '@/services/portal'
-import type { PermModule, RoleRow } from '@/services/portal'
+import type { PermModule, RoleRow, StoredDataScope } from '@/services/portal'
 import { datetime } from '@/utils/format'
 import { useSessionStore } from '@/stores/session'
 
@@ -68,6 +68,7 @@ const carrierOptions = ref<Array<{ label: string; value: number }>>([])
 const checked = ref<string[]>([])
 const carrierAll = ref(true)
 const carrierIds = ref<number[]>([])
+const taskScope = ref<StoredDataScope>('ALL')
 const permSaving = ref(false)
 const dataOpen = ref(false)
 const dataRole = ref<RoleRow | null>(null)
@@ -95,6 +96,13 @@ const detailCarrierText = computed(() => {
   const names = new Map(detailCarriers.value.map((item) => [item.id, item.carrier_name]))
   const selected = (detailRole.value?.carrier_ids ?? []).map((id) => names.get(id) || `承运商 ${id}`)
   return selected.length ? selected.join('、') : '-'
+})
+
+const detailTaskScopeText = computed(() => {
+  const scope = detailRole.value?.task_scope || 'ALL'
+  if (scope === 'TRIAL_ONLY') return '仅试用车'
+  if (scope === 'DELIVERY_ONLY') return '仅整车交付'
+  return '全部业务'
 })
 
 /** 资源树分组（对齐侧栏菜单结构），承运商端 / 司机端单独成组 */
@@ -308,6 +316,7 @@ async function openDataPerm(row: RoleRow) {
     carrierOptions.value = catalog.carriers.map((item) => ({ label: item.carrier_name, value: item.id }))
     carrierAll.value = Boolean(detail.carrier_all)
     carrierIds.value = detail.carrier_ids || []
+    taskScope.value = detail.task_scope || 'ALL'
   } catch (e) {
     message.error(e instanceof Error ? e.message : '数据权限加载失败')
   }
@@ -320,6 +329,7 @@ async function saveDataPerm() {
     await saveRoleDataScope(dataRole.value.id, {
       carrier_all: carrierAll.value,
       carrier_ids: carrierIds.value,
+      task_scope: taskScope.value,
     })
     if (getProfile()?.role_id === dataRole.value.id) {
       const profile = await fetchMe()
@@ -458,6 +468,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
             </DetailSection>
             <DetailSection title="数据权限" :column="1">
               <n-descriptions-item label="承运商运单">{{ detailCarrierText }}</n-descriptions-item>
+              <n-descriptions-item label="业务类型">{{ detailTaskScopeText }}</n-descriptions-item>
             </DetailSection>
           </template>
         </n-spin>
@@ -555,7 +566,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
       <div class="perm-section">
           <div class="perm-section__head">
             <span class="perm-section__title">可见数据范围</span>
-            <span class="perm-section__hint">控制该角色可见的承运商运单范围</span>
+            <span class="perm-section__hint">控制该角色可见的承运商运单与业务类型范围</span>
           </div>
           <div class="perm-row">
             <div class="perm-row__label">承运商运单</div>
@@ -573,6 +584,16 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
                 placeholder="选择可查看运单的承运商"
                 class="perm-row__select"
               />
+            </div>
+          </div>
+          <div class="perm-row">
+            <div class="perm-row__label">业务类型</div>
+            <div class="perm-row__body">
+              <n-radio-group v-model:value="taskScope">
+                <n-radio value="ALL">全部业务</n-radio>
+                <n-radio value="TRIAL_ONLY">仅试用车</n-radio>
+                <n-radio value="DELIVERY_ONLY">仅整车交付</n-radio>
+              </n-radio-group>
             </div>
           </div>
         </div>

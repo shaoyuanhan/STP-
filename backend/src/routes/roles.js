@@ -6,7 +6,7 @@ const { Router } = require('express');
 const { query } = require('../db');
 const { wrap, ok, pageOf, pageData, errParam, errBiz, errNotFound } = require('../helpers');
 const { requireAuth } = require('../services/security');
-const { MODULES, ALL_CODES, accountTypeOf, loadAccess } = require('../services/access');
+const { MODULES, ALL_CODES, accountTypeOf, loadAccess, normalizeTaskScope } = require('../services/access');
 
 const router = Router();
 router.use(requireAuth(['ADMIN']));
@@ -66,11 +66,13 @@ router.get('/:id', wrap(async (req, res) => {
   if (!rows.length) throw errNotFound('角色不存在');
   const perms = await query('SELECT perm_code FROM sys_role_perm WHERE role_id = ?', [id]);
   const data = await query('SELECT data_type, data_value FROM sys_role_data WHERE role_id = ?', [id]);
+  const taskRow = data.find((row) => row.data_type === 'TASK_TYPE');
   ok(res, {
     ...rows[0],
     permissions: perms.map((row) => row.perm_code),
     carrier_ids: data.filter((row) => row.data_type === 'CARRIER' && row.data_value !== '*').map((row) => Number(row.data_value)),
     carrier_all: data.some((row) => row.data_type === 'CARRIER' && row.data_value === '*'),
+    task_scope: normalizeTaskScope(taskRow?.data_value),
   });
 }));
 
@@ -163,6 +165,11 @@ router.put('/:id/data-scope', wrap(async (req, res) => {
     throw errParam('请选择承运商，或勾选全部承运商');
   }
 
+  const taskScopeRaw = req.body.task_scope;
+  const taskScope = taskScopeRaw === undefined || taskScopeRaw === null || taskScopeRaw === ''
+    ? 'ALL'
+    : normalizeTaskScope(taskScopeRaw);
+
   await query('DELETE FROM sys_role_data WHERE role_id = ?', [id]);
   if (carrierAll || !scopeAll) {
     await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'CARRIER\', \'*\')', [id]);
@@ -171,7 +178,8 @@ router.put('/:id/data-scope', wrap(async (req, res) => {
       await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'CARRIER\', ?)', [id, String(carrierId)]);
     }
   }
-  ok(res, { id }, '数据权限已保存');
+  await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'TASK_TYPE\', ?)', [id, taskScope]);
+  ok(res, { id, task_scope: taskScope }, '数据权限已保存');
 }));
 
 module.exports = router;

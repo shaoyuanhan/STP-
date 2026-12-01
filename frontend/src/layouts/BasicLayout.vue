@@ -203,6 +203,22 @@ function moduleNode(key: string, title: string, icon: string, children: MenuNode
   return { kind: 'branch', key, title, icon, children }
 }
 
+const vehicleGroups = computed(() => {
+  if (session.dataScope !== 'TRIAL_ONLY') return VEHICLE_GROUPS
+  return VEHICLE_GROUPS
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => item.path !== '/esigns'),
+    }))
+    .filter((section) => section.items.length)
+})
+
+function onDataScope(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value !== 'ALL' && value !== 'TRIAL_ONLY') return
+  session.setDataScope(value)
+}
+
 const menu = computed(() => {
   const granted = session.permissions
   if (isCarrierAccount.value) return groupNodes(CARRIER_MENU, granted)
@@ -210,7 +226,7 @@ const menu = computed(() => {
   if (allowed(HOME_ITEM, granted)) {
     nodes.push({ kind: 'link', key: HOME_ITEM.path, title: HOME_ITEM.title, icon: HOME_ITEM.icon, path: HOME_ITEM.path })
   }
-  const vehicle = moduleNode('vehicle', '整车运输', TRUCK_ICON, groupNodes(VEHICLE_GROUPS, granted, 'vehicle'))
+  const vehicle = moduleNode('vehicle', '整车运输', TRUCK_ICON, groupNodes(vehicleGroups.value, granted, 'vehicle'))
   if (vehicle) nodes.push(vehicle)
   nodes.push({
     kind: 'branch',
@@ -373,6 +389,13 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => session.dataScope,
+  (scope) => {
+    if (scope === 'TRIAL_ONLY' && route.path === '/esigns') router.replace('/dashboard')
+  },
+)
+
 function logout() {
   clearSession()
   session.clearSession()
@@ -466,6 +489,12 @@ function itemActive(path: string) {
           </template>
         </div>
         <div class="topbar__right">
+          <label class="topbar__scope">
+            <select :value="session.dataScope" aria-label="数据权限" @change="onDataScope">
+              <option value="ALL">系统管理员</option>
+              <option value="TRIAL_ONLY">试用车专员</option>
+            </select>
+          </label>
           <span class="topbar__user">{{ session.userName }} · {{ session.userRoleLabel }}</span>
           <button type="button" class="topbar__logout" @click="logout">退出</button>
           <span class="topbar__avatar">{{ avatarText }}</span>
@@ -496,7 +525,7 @@ function itemActive(path: string) {
       <main class="content">
         <router-view v-slot="{ Component }">
           <keep-alive>
-            <component :is="Component as Component" />
+            <component :is="Component as Component" :key="`${session.dataScope}:${route.fullPath}`" />
           </keep-alive>
         </router-view>
       </main>
@@ -747,6 +776,16 @@ function itemActive(path: string) {
   align-items: center;
   gap: 10px;
   flex: none;
+}
+
+.topbar__scope select {
+  height: 28px;
+  border: 1px solid #e6e6e6;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #2d3033;
+  font-size: 13px;
+  padding: 0 8px;
 }
 
 .topbar__user {

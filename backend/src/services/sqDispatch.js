@@ -16,6 +16,8 @@ function buildSQDispatchPayload(task, carrier) {
     receiverPhone: task.receiver_phone,
     endLongitude: task.end_longitude,
     endLatitude: task.end_latitude,
+    taskType: task.task_type || 'DELIVERY',
+    systemEstimatedArriveTime: task.system_estimated_arrive_time ?? null,
   };
 }
 

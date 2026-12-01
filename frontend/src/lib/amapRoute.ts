@@ -88,7 +88,8 @@ async function amapGet<T extends AmapEnvelope>(
 export interface RemainingRouteInput {
   status?: string | null
   task_source?: string | null
-  /** 出库时间：未出库不计算剩余时间；手工单用提车时间表示已经发运 */
+  task_type?: string | null
+  /** 出库时间：未出库不计算剩余时间；手工单和试用车用提车时间表示已经发运 */
   outbound_date?: string | null
   ship_time?: string | null
   start_longitude?: number | string | null
@@ -199,16 +200,16 @@ async function drivingDistanceKm(origin: string, destination: string): Promise<n
 
 /**
  * 起点：最近一次上报点位；尚无上报点位时用发运起点。
- * 手工单没有出库时间，提车后的 ship_time 视为已经发运。
+ * 手工单和试用车没有出库时间，提车后的 ship_time 视为已经发运。
  */
 async function resolveOrigin(input: RemainingRouteInput): Promise<string | null> {
   const track = toCoordinate(input.lastTrack?.longitude, input.lastTrack?.latitude)
   if (track) return track.join(',')
 
-  const manualDeparted = input.task_source === 'MANUAL'
+  const directDeparted = (input.task_source === 'MANUAL' || input.task_type === 'TRIAL')
     && Boolean(input.ship_time)
     && ['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(input.status || '')
-  if (!input.outbound_date && !manualDeparted) return null
+  if (!input.outbound_date && !directDeparted) return null
 
   const start = toCoordinate(input.start_longitude, input.start_latitude)
   if (start) return start.join(',')

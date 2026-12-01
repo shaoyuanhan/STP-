@@ -30,6 +30,7 @@ const {
 const { ensureDriverAccount } = require('../services/driverAccount');
 const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require('../services/taskEstimate');
 const { applyManualPickup } = require('../services/manualTaskPickup');
+const { applyTrialPickup } = require('../services/trialTaskPickup');
 const { pushEsignCreate } = require('../services/esignCreate');
 const { buildArrivalActuals } = require('../services/taskActuals');
 const { planTrackRoute } = require('../services/trackRoute');
@@ -186,11 +187,22 @@ function cancelRule(status) {
 }
 
 /* ======================= ① CRM：发运申请任务接收 ======================= */
+function incomingTaskType(req) {
+  const body = req.body || {};
+  const raw = String(body.taskType ?? body.task_type ?? '').trim().toUpperCase();
+  const trialPath = String(req.path || '').includes('trial-tasks');
+  if (!raw) return trialPath ? 'TRIAL' : 'DELIVERY';
+  if (raw !== 'DELIVERY' && raw !== 'TRIAL') throw errParam('业务类型 taskType 仅支持 DELIVERY 或 TRIAL');
+  return raw;
+}
+
 // POST /api/external/shipping-tasks/receive
 // 同时挂载 /api/external/crm/shipping-tasks/receive
+// 兼容 /trial-tasks/receive：未传 taskType 时按试用车。taskType 与 task_source 正交，缺省 DELIVERY。
 // 一个申请可含多个订单，每个订单一台车、一条任务。orderNo 全局幂等：同申请同 VIN 重复下发返回原任务。
-router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(async (req, res) => {
+router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-tasks/receive', '/crm/trial-tasks/receive'], wrap(async (req, res) => {
   const b = req.body || {};
+  const taskType = incomingTaskType(req);
   const applyNo = String(b.applyNo ?? '').trim();
   if (!applyNo) throw errParam('发运申请号 applyNo 必填');
   const customerName = String(b.customerName ?? '').trim();
@@ -334,15 +346,15 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
         const routeMileage = chooseRouteMileage(drivenKm, plannedMileage);
         const [inserted] = await conn.query(
           `INSERT INTO shipping_task
-            (task_no, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
+            (task_no, task_type, apply_no, order_no, customer_name, region, sales_person, sales_phone, delivery_area, delivery_address,
              receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
              ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
-             plan_freight, mileage, route_mileage, status, remark, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,
+             plan_freight, mileage, route_mileage, need_esign, status, remark, create_name, update_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
-          [taskNo, applyNo, vehicle.orderNo, cutStr(customerName, 128),
+                   ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
+          [taskNo, taskType, applyNo, vehicle.orderNo, cutStr(customerName, 128),
             cutStr(String(b.region ?? '').trim(), 64) || null,
             cutStr(String(b.salesPerson ?? '').trim(), 64) || null,
             salesPhone,
@@ -352,7 +364,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive'], wrap(asy
             cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车',
             vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
             startPoint?.[0] ?? null, startPoint?.[1] ?? null, endPoint?.[0] ?? null, endPoint?.[1] ?? null, customerExpectedPickupTime,
-            planFreight, plannedMileage, routeMileage, cutStr(String(b.remark ?? '').trim(), 500) || null]
+            planFreight, plannedMileage, routeMileage, taskType === 'TRIAL' ? 0 : 1, cutStr(String(b.remark ?? '').trim(), 500) || null]
         );
         const taskId = inserted.insertId;
         await conn.query(
@@ -455,7 +467,7 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
 
       // 按 VIN + 订单号/发运申请号匹配任务：vin 查 shipping_task_vehicle 明细表（既有需求 8）
       const [vrows] = await conn.query(
-        `SELECT v.task_id, v.task_no, t.apply_no, t.status, t.task_source, t.need_esign
+        `SELECT v.task_id, v.task_no, t.apply_no, t.status, t.task_source, t.task_type, t.need_esign
            FROM shipping_task_vehicle v
           JOIN shipping_task t ON t.id = v.task_id AND t.deleted = 0
          WHERE v.vin = ? AND v.deleted = 0
@@ -466,7 +478,8 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
       );
       if (!vrows.length) throw errNotFound(`VIN ${vin} 未匹配到对应任务，请核对 VIN、订单号、发运申请号或任务单号`);
       if (vrows.length > 1) throw errParam(`VIN ${vin} 对应多个订单任务，请提供订单号 orderNo`);
-      const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo, status: taskStatus, task_source: taskSource, need_esign: needEsign } = vrows[0];
+      const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo, status: taskStatus, task_source: taskSource, task_type: taskType, need_esign: needEsign } = vrows[0];
+      if (taskType === 'TRIAL') throw errState('试用车任务无需电子签');
       if (taskSource === 'MANUAL' && Number(needEsign) === 0) {
         throw errBiz('手工单无 WMS 库存，不允许创建电子签');
       }
@@ -648,6 +661,7 @@ router.post('/wms/outbound-status', wrap(async (req, res) => {
   const result = await withTransaction(async (conn) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
     refreshTaskId = task.id;
+    if (task.task_type === 'TRIAL') throw errState('试用车任务无 WMS 出库交互');
     if (task.task_source === 'MANUAL') {
       throw errBiz('手工创建任务不与 WMS 对接出库');
     }
@@ -1241,6 +1255,13 @@ async function runStatusAction(req, action) {
         }
       }
       const photoNote = photos ? `，${photos.length} 张提车照片已同步` : '';
+
+      // 试用车：先记 PICKED，再同事务进入在途，不走 WMS、不建电子签
+      if (task.status === 'CARRIER_ACCEPTED' && task.task_type === 'TRIAL') {
+        return applyTrialPickup(conn, {
+          task, shipTime, operator: operatorName, source: logSource, photos,
+        });
+      }
 
       // 手工单：提车后同一事务进入在途，不写出库时间
       if (task.status === 'CARRIER_ACCEPTED' && task.task_source === 'MANUAL') {

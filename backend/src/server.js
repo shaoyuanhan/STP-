@@ -8,7 +8,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-const { errorHandler, wrap, ok } = require('./helpers');
+const { errorHandler, wrap, ok, attachDataScope } = require('./helpers');
 const { query } = require('./db');
 const statsRoutes = require('./routes/stats');
 const reportRoutes = require('./routes/reports');
@@ -40,6 +40,7 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(cors());
 // 门户图片以 base64 上传，放宽请求体上限（单张 ≤8MB）
 app.use(express.json({ limit: '25mb' }));
+app.use(attachDataScope);
 
 // 提车照片等静态资源（演示环境；生产由 OSS 承载）
 app.use('/static', express.static(path.join(__dirname, '../public')));
@@ -78,6 +79,10 @@ const ALL_ENUMS = {
     reconcileStatus: [
       { value: 0, label: '待对账' },
       { value: 1, label: '已对账' },
+    ],
+    taskType: [
+      { value: 'DELIVERY', label: '整车交付' },
+      { value: 'TRIAL', label: '试用车' },
     ],
     esignStatus: [
       { value: '深向-物流:待物流签署', label: '深向-物流:待物流签署' },
@@ -118,6 +123,22 @@ app.use('/api/portal/roles', roleRoutes);
 app.use('/api/portal/carrier', portalCarrierRoutes);
 app.use('/api/portal/driver', portalDriverRoutes);
 app.use('/api/portal', portalCommonRoutes);
+
+// Swagger API 文档（加载 docs/openapi.json）
+try {
+  const fs = require('fs');
+  const swaggerUi = require('swagger-ui-express');
+  const openapiPath = path.resolve(__dirname, '../../docs/openapi.json');
+  if (fs.existsSync(openapiPath)) {
+    const openapiSpec = JSON.parse(fs.readFileSync(openapiPath, 'utf8'));
+    openapiSpec.servers = [{ url: '/', description: '当前服务' }];
+    app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openapiSpec, {
+      customSiteTitle: 'STP 智能运输管理平台 · API 文档',
+    }));
+  }
+} catch (err) {
+  console.warn('[STP] Swagger UI 加载跳过:', err.message);
+}
 
 // 404：未匹配到任何接口
 app.use((req, res) => res.status(404).json({ code: 'D0002', message: '接口不存在', data: null }));

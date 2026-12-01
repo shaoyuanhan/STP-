@@ -158,7 +158,10 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="WMS 库存">
               {{ task.wms_stock_status === 'IN_STOCK' ? '在库' : task.wms_stock_status === 'NO_STOCK' ? '无库存' : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="电子签策略">
+            <n-descriptions-item label="业务类型">
+              {{ task.task_type === 'TRIAL' ? '试用车' : '整车交付' }}
+            </n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="电子签策略">
               {{ Number(task.need_esign) === 0 ? '无库存免建签' : '提车触发 CRM 建签' }}
             </n-descriptions-item>
             <n-descriptions-item label="发运申请单号">{{ task.apply_no || '-' }}</n-descriptions-item>
@@ -269,6 +272,12 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="承运单号">{{ task.transport_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="司机计划提车日期">
               {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="系统预计到达时间">
+              {{ task.system_estimated_arrive_time ? datetime(task.system_estimated_arrive_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="司机预计到达时间（选填）">
+              {{ task.estimated_arrive_time ? datetime(task.estimated_arrive_time) : '-' }}
             </n-descriptions-item>
           </DetailSection>
 

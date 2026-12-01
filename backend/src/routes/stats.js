@@ -4,7 +4,7 @@
  */
 const { Router } = require('express');
 const { query } = require('../db');
-const { wrap, ok } = require('../helpers');
+const { wrap, ok, applyTaskScope, dataScopeOf } = require('../helpers');
 
 const router = Router();
 
@@ -15,14 +15,42 @@ const TASK_STATUSES = [
 ];
 
 router.get('/', wrap(async (req, res) => {
+  const taskWhere = ['deleted = 0'];
+  const taskParams = [];
+  applyTaskScope(req, taskWhere, taskParams, '');
+  const taskSql = taskWhere.join(' AND ');
+
+  const billWhere = ['f.deleted = 0', 'f.reconcile_status = 0'];
+  const billParams = [];
+  applyTaskScope(req, billWhere, billParams, 't');
+
+  const trialOnly = dataScopeOf(req) === 'TRIAL_ONLY';
+  const esignWhere = [
+    'e.deleted = 0',
+    "e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已过期/已废弃')",
+    "(t.id IS NULL OR t.status <> 'CANCELLED')",
+  ];
+  const esignParams = [];
+  if (!trialOnly) applyTaskScope(req, esignWhere, esignParams, 't');
+
   const [statusRows, todayRows, billRows, esignRows, carrierRows, driverRows] = await Promise.all([
-    query('SELECT status, COUNT(*) AS n FROM shipping_task WHERE deleted = 0 GROUP BY status'),
-    query('SELECT COUNT(*) AS n FROM shipping_task WHERE deleted = 0 AND create_time >= CURDATE()'),
-    query("SELECT COUNT(*) AS n, COALESCE(SUM(actual_freight), 0) AS amount FROM freight_bill WHERE deleted = 0 AND reconcile_status = 0"),
-    query(`SELECT COUNT(DISTINCT e.esign_id) AS n FROM esign_record e
-             LEFT JOIN shipping_task t ON t.id = e.task_id
-            WHERE e.deleted = 0 AND e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已过期/已废弃')
-              AND (t.id IS NULL OR t.status <> 'CANCELLED')`),
+    query(`SELECT status, COUNT(*) AS n FROM shipping_task WHERE ${taskSql} GROUP BY status`, taskParams),
+    query(`SELECT COUNT(*) AS n FROM shipping_task WHERE ${taskSql} AND create_time >= CURDATE()`, taskParams),
+    query(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(f.actual_freight), 0) AS amount
+         FROM freight_bill f
+         LEFT JOIN shipping_task t ON t.id = f.task_id
+        WHERE ${billWhere.join(' AND ')}`,
+      billParams,
+    ),
+    trialOnly
+      ? Promise.resolve([{ n: 0 }])
+      : query(
+        `SELECT COUNT(DISTINCT e.esign_id) AS n FROM esign_record e
+           LEFT JOIN shipping_task t ON t.id = e.task_id
+          WHERE ${esignWhere.join(' AND ')}`,
+        esignParams,
+      ),
     query('SELECT COUNT(*) AS n FROM carrier WHERE deleted = 0 AND status = 1'),
     query('SELECT COUNT(*) AS n FROM driver WHERE deleted = 0 AND status = 1'),
   ]);

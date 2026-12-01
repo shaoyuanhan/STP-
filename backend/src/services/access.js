@@ -296,6 +296,15 @@ async function ensureAccess() {
   }
 }
 
+const TASK_SCOPES = new Set(['ALL', 'TRIAL_ONLY', 'DELIVERY_ONLY']);
+
+function normalizeTaskScope(value) {
+  const raw = String(value ?? '').trim().toUpperCase();
+  if (raw === 'TRIAL') return 'TRIAL_ONLY';
+  if (raw === 'DELIVERY') return 'DELIVERY_ONLY';
+  return TASK_SCOPES.has(raw) ? raw : 'ALL';
+}
+
 async function loadAccess(accountId) {
   const rows = await query(
     `SELECT a.id, a.account_type, a.carrier_id, a.role_id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
@@ -313,6 +322,7 @@ async function loadAccess(accountId) {
       roleKind: null,
       permissions: [],
       carriers: [],
+      taskScope: 'ALL',
     };
   }
   const perms = await query('SELECT perm_code FROM sys_role_perm WHERE role_id = ?', [account.role_id]);
@@ -326,6 +336,8 @@ async function loadAccess(accountId) {
     else carriers = carriers.filter((id) => id === own);
   }
   if (account.role_kind === 'DRIVER') carriers = [];
+  const taskRow = data.find((row) => row.data_type === 'TASK_TYPE');
+  const taskScope = normalizeTaskScope(taskRow?.data_value);
   return {
     roleId: account.role_id,
     roleCode: account.role_code,
@@ -333,6 +345,7 @@ async function loadAccess(accountId) {
     roleKind: account.role_kind,
     permissions: account.role_kind === 'SUPER' ? codesOf('SUPER') : perms.map((row) => row.perm_code),
     carriers,
+    taskScope,
   };
 }
 
@@ -356,4 +369,5 @@ module.exports = {
   ensureAccess,
   loadAccess,
   applyTaskScope,
+  normalizeTaskScope,
 };

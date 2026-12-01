@@ -107,10 +107,11 @@ async function fetchDrivingPath(origin, destination) {
   return { path: points, distance, duration };
 }
 
-/** 已发运：有出库时间，或手工单已提车（无 WMS 出库时间，用 ship_time）。 */
+/** 已发运：有出库时间，或手工单/试用车已提车（无 WMS 出库时间，用 ship_time）。 */
 function departedForRoute(input) {
   if (input.outbound_date) return true;
-  return input.task_source === 'MANUAL'
+  const directTransit = input.task_source === 'MANUAL' || input.task_type === 'TRIAL';
+  return directTransit
     && input.ship_time
     && ['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(input.status);
 }

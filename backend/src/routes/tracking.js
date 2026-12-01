@@ -6,7 +6,7 @@
  */
 const { Router } = require('express');
 const { query } = require('../db');
-const { wrap, ok, errNotFound, errParam, errBiz, pageOf, pageData, queryOf } = require('../helpers');
+const { wrap, ok, errNotFound, errParam, errBiz, pageOf, pageData, queryOf, applyTaskScope: applyTypeScope } = require('../helpers');
 const { pullTrackingOnce } = require('../services/trackingSync');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 const { timelinessSnapshot } = require('../services/timelinessSnapshot');
@@ -25,6 +25,7 @@ const TRACKING_QUERY_ALIASES = {
   transportNo: 'transport_no',
   customerName: 'customer_name',
   carrierId: 'carrier_id',
+  taskType: 'task_type',
 };
 
 /**
@@ -47,7 +48,7 @@ const LATEST_TRACK_JOIN = `LEFT JOIN (
 
 /** 列表公共 SELECT 片段（一台任务可挂多 VIN，与电子签一签多 VIN 同口径） */
 const LIST_FIELDS = `t.id, t.task_no, t.order_no, t.apply_no, t.customer_name, t.status,
-            t.task_source, t.ship_location, t.delivery_address, t.plan_freight, t.mileage, t.route_mileage, t.endpoints_changed,
+            t.task_source, t.task_type, t.ship_location, t.delivery_address, t.plan_freight, t.mileage, t.route_mileage, t.endpoints_changed,
             t.plan_pickup_date, t.ship_time,
             t.outbound_date, t.arrive_time, t.finish_time, t.create_time, t.version,
             (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
@@ -72,12 +73,17 @@ function withLatestTrack(row) {
 }
 
 /** 列表与 counts 共用的筛选条件，保证角标与列表同口径 */
-function taskFiltersOf(q) {
+function taskFiltersOf(q, req) {
   const {
-    task_no = '', transport_no = '', apply_no = '', order_no = '', customer_name = '', carrier_id = '', vin = '',
+    task_no = '', transport_no = '', apply_no = '', order_no = '', customer_name = '', carrier_id = '', vin = '', task_type = '',
   } = q;
   const where = [];
   const params = [];
+  if (task_type) {
+    if (!['DELIVERY', 'TRIAL'].includes(task_type)) throw errParam('业务类型筛选值不正确');
+    where.push('t.task_type = ?');
+    params.push(task_type);
+  }
   if (task_no) where.push('t.task_no LIKE ?'), params.push(`%${task_no}%`);
   if (apply_no) where.push('t.apply_no LIKE ?'), params.push(`%${apply_no}%`);
   if (order_no) where.push('t.order_no LIKE ?'), params.push(`%${order_no}%`);
@@ -91,6 +97,7 @@ function taskFiltersOf(q) {
     where.push('EXISTS (SELECT 1 FROM transport_track tr WHERE tr.task_id = t.id AND tr.deleted = 0 AND tr.transport_no LIKE ?)');
     params.push(`%${transport_no}%`);
   }
+  applyTypeScope(req, where, params, 't');
   return { where, params };
 }
 
@@ -102,7 +109,7 @@ const listTrackingTasks = wrap(async (req, res) => {
   const statuses = SCOPE_STATUSES[scope];
   if (!statuses) throw errParam('scope 仅支持 transit（在途）或 history（运输完成）');
 
-  const filters = taskFiltersOf(q);
+  const filters = taskFiltersOf(q, req);
   const where = [`t.deleted = 0`, `t.status IN (${statuses.map(() => '?').join(',')})`, ...filters.where];
   const params = [...statuses, ...filters.params];
   const whereSql = `WHERE ${where.join(' AND ')}`;
@@ -140,7 +147,7 @@ router.get('/timeliness', wrap(async (_req, res) => {
 /** 各视角运单数（随筛选联动，与列表共用筛选口径），页签角标展示用 */
 router.get('/counts', wrap(async (req, res) => {
   const q = queryOf(req, TRACKING_QUERY_ALIASES);
-  const filters = taskFiltersOf(q);
+  const filters = taskFiltersOf(q, req);
   const statuses = [...new Set([...SCOPE_STATUSES.transit, ...SCOPE_STATUSES.history])];
   const rows = await query(
     `SELECT t.status, COUNT(*) AS n FROM shipping_task t
@@ -184,16 +191,19 @@ router.get('/overview', wrap(async (req, res) => {
     ? 'ORDER BY COALESCE(t.finish_time, t.arrive_time) DESC, t.id DESC'
     : 'ORDER BY t.create_time DESC, t.id DESC';
 
+  const overviewWhere = ['t.deleted = 0', `t.status IN (${statuses.map(() => '?').join(',')})`];
+  const overviewParams = [...statuses];
+  applyTypeScope(req, overviewWhere, overviewParams, 't');
   const rows = await query(
     `SELECT ${listFields(shanghaiNowText())}
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
      LEFT JOIN driver d ON d.id = t.driver_id
      ${LATEST_TRACK_JOIN}
-     WHERE t.deleted = 0 AND t.status IN (${statuses.map(() => '?').join(',')})
+     WHERE ${overviewWhere.join(' AND ')}
      ${orderSql}
      LIMIT 300`,
-    statuses
+    overviewParams
   );
 
   if (!rows.length) return ok(res, { scope, tasks: [] });
@@ -227,6 +237,9 @@ router.get('/overview', wrap(async (req, res) => {
 router.get('/tasks/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const nowText = shanghaiNowText();
+  const detailWhere = ['t.id = ?', 't.deleted = 0'];
+  const detailParams = [id];
+  applyTypeScope(req, detailWhere, detailParams, 't');
   const [task] = await query(
     `SELECT t.*, c.carrier_name, d.driver_name, d.phone AS driver_phone,
             (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
@@ -235,8 +248,8 @@ router.get('/tasks/:id', wrap(async (req, res) => {
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
      LEFT JOIN driver d ON d.id = t.driver_id
-     WHERE t.id = ? AND t.deleted = 0`,
-    [id]
+     WHERE ${detailWhere.join(' AND ')}`,
+    detailParams
   );
   if (!task) throw errNotFound('运单不存在');
 

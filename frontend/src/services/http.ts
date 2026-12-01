@@ -14,7 +14,7 @@
 import axios from 'axios'
 import type { AxiosRequestConfig } from 'axios'
 import type { ApiEnvelope } from '@/types/api'
-import { getToken } from './portal'
+import { getDataScope, getToken } from './portal'
 
 /** 统一业务错误（含契约错误码） */
 export class ApiError extends Error {
@@ -52,6 +52,7 @@ declare module 'axios' {
 http.interceptors.request.use((config) => {
   const token = getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
+  config.headers['X-Data-Scope'] = getDataScope()
   if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
     config.headers.delete?.('Content-Type')
     delete config.headers['Content-Type']
