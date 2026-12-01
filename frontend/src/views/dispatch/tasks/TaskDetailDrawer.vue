@@ -187,6 +187,7 @@ function formatDelay(value: unknown): string | null {
             v-for="(vehicle, index) in vehicles"
             :key="vehicle.id ?? vehicle.vin"
             :title="vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细'"
+            :column="task.task_type === 'TRIAL' ? 2 : 3"
           >
             <n-descriptions-item label="VIN">{{ vehicle.vin || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type === 'TRIAL' || vehicle.plate_no" label="车牌号">{{ vehicle.plate_no || '-' }}</n-descriptions-item>
@@ -195,7 +196,7 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发运地点">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发运地点" :span="3">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
           </DetailSection>
           <DetailSection v-if="!vehicles.length" title="物料明细">
             <n-descriptions-item label="物料信息" :span="3">
@@ -265,7 +266,7 @@ function formatDelay(value: unknown): string | null {
           </DetailSection>
 
           <!-- 承运信息 -->
-          <DetailSection title="承运信息">
+          <DetailSection title="承运信息" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
             <n-descriptions-item label="承运商">
               <span v-if="task.carrier_name">
                 {{ task.carrier_name }}<template v-if="task.carrier_code">（{{ task.carrier_code }}）</template>
@@ -277,7 +278,7 @@ function formatDelay(value: unknown): string | null {
               {{ task.driver_phone ? formatPhone(task.driver_phone) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="承运单号">{{ task.transport_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="司机计划提车日期">
+            <n-descriptions-item label="司机计划提车日期" :span="2">
               {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
             </n-descriptions-item>
           </DetailSection>
