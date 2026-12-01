@@ -567,6 +567,7 @@ export interface ShippingTaskVehicle {
   task_id?: number
   task_no?: string
   vin: string
+  plate_no?: string | null
   order_no?: string | null
   report_no?: string | null
   plan_freight?: MoneyValue

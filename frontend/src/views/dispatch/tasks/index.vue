@@ -518,6 +518,18 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     render: (row) => (row.arrive_time ? datetime(row.arrive_time) : '-'),
   },
   {
+    title: '准晚点情况',
+    key: 'timeliness',
+    width: 100,
+    render: (row) => h(StatusTag, { type: 'timeliness', value: row.timeliness }),
+  },
+  {
+    title: '完结时间',
+    key: 'finish_time',
+    width: 180,
+    render: (row) => (row.finish_time ? datetime(row.finish_time) : '-'),
+  },
+  {
     title: '操作',
     key: 'actions',
     width: 180,

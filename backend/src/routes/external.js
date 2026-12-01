@@ -369,10 +369,12 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         const taskId = inserted.insertId;
         await conn.query(
           `INSERT INTO shipping_task_vehicle
-            (task_id, task_no, vin, order_no, report_no, plan_freight, actual_freight, ship_location,
+            (task_id, task_no, vin, plate_no, order_no, report_no, plan_freight, actual_freight, ship_location,
              vehicle_model, engine_config, cabin_type, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'CRM 系统', 'CRM 系统')`,
-          [taskId, taskNo, vehicle.vin, vehicle.orderNo,
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'CRM 系统', 'CRM 系统')`,
+          [taskId, taskNo, vehicle.vin,
+            vehicle.plateNo || vehicle.plate_no ? cutStr(String(vehicle.plateNo ?? vehicle.plate_no).trim(), 24) : null,
+            vehicle.orderNo,
             vehicle.reportNo ? cutStr(String(vehicle.reportNo).trim(), 64) : null,
             planFreight, shipLocation,
             vehicle.vehicleModel ? cutStr(String(vehicle.vehicleModel).trim(), 64) : null,

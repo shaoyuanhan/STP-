@@ -189,12 +189,13 @@ function formatDelay(value: unknown): string | null {
             :title="vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细'"
           >
             <n-descriptions-item label="VIN">{{ vehicle.vin || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type === 'TRIAL' || vehicle.plate_no" label="车牌号">{{ vehicle.plate_no || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="车型">{{ vehicle.vehicle_model || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="发运地点">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发运地点">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
           </DetailSection>
           <DetailSection v-if="!vehicles.length" title="物料明细">
             <n-descriptions-item label="物料信息" :span="3">
@@ -229,7 +230,7 @@ function formatDelay(value: unknown): string | null {
               <StatusTag type="timeliness" :value="task.timeliness" />
             </n-descriptions-item>
             <n-descriptions-item label="预计剩余时间">
-              {{ formatRemaining(task.remaining_minutes) || '-' }}
+              {{ task.status === 'ARRIVED' || task.status === 'FINISHED' ? '已到达' : (formatRemaining(task.remaining_minutes) || '-') }}
             </n-descriptions-item>
             <n-descriptions-item label="司机提车时间">
               {{ task.ship_time ? datetime(task.ship_time) : '-' }}
