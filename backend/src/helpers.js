@@ -155,9 +155,9 @@ const PRE_ARRIVAL_TASK_STATUSES = Object.freeze([
 const DATA_SCOPES = new Set(['ALL', 'TRIAL_ONLY', 'DELIVERY_ONLY']);
 
 /**
- * 解析当前请求的业务类型数据范围：
- * 1. 若携带有效登录 Token 且所属角色配置了 TRIAL_ONLY / DELIVERY_ONLY，强制以角色数据权限为准；
- * 2. 否则兼容请求头 X-Data-Scope（测试/演示环境切换），缺省或非法值按 ALL。
+ * 解析当前请求的数据权限上下文：
+ * 1. 若携带有效登录 Token，从角色数据规则（dataRules）加载所有维度；
+ * 2. 若未登录或角色未限制 task_type，兼容请求头 X-Data-Scope（测试/演示环境切换）。
  */
 async function attachDataScope(req, _res, next) {
   const raw = String(req.headers['x-data-scope'] || '').trim().toUpperCase();
@@ -171,6 +171,8 @@ async function attachDataScope(req, _res, next) {
       if (payload?.sub) {
         const { loadAccess } = require('./services/access');
         const access = await loadAccess(payload.sub);
+        req.dataRules = access?.dataRules || null;
+        req.authUserName = access?.accountName || payload.name || '';
         if (access?.taskScope && access.taskScope !== 'ALL') {
           scope = access.taskScope;
         }
@@ -189,26 +191,17 @@ function dataScopeOf(req) {
 }
 
 /**
- * 按数据权限追加 task_type 条件。
- * TRIAL_ONLY 只留试用车，DELIVERY_ONLY 只留整车交付，ALL 不加条件。
+ * 统一数据权限过滤入口：编译所有已注册维度（业务类型、承运商、大区、工厂、销售归属等）。
  */
 function applyTaskScope(req, where, params, alias = 't') {
-  const scope = dataScopeOf(req);
-  if (scope !== 'TRIAL_ONLY' && scope !== 'DELIVERY_ONLY') return;
-  const name = alias === '' ? 'task_type' : `${alias}.task_type`;
-  if (alias && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) {
-    throw new Error('task_type 过滤别名不正确');
-  }
-  where.push(`${name} = ?`);
-  params.push(scope === 'TRIAL_ONLY' ? 'TRIAL' : 'DELIVERY');
+  const { compileDataScope } = require('./services/dataDimensions');
+  compileDataScope({ req, where, params, alias });
 }
 
-/** TRIAL_ONLY 操作非试用车、DELIVERY_ONLY 操作非整车交付时拒绝。 */
+/** 写操作统一越权校验（覆盖所有已注册维度）。 */
 function assertTaskInScope(req, task) {
-  const scope = dataScopeOf(req);
-  const type = task?.task_type || 'DELIVERY';
-  if (scope === 'TRIAL_ONLY' && type !== 'TRIAL') throw errBiz('无权限操作非试用车任务');
-  if (scope === 'DELIVERY_ONLY' && type !== 'DELIVERY') throw errBiz('无权限操作非整车交付任务');
+  const { assertTaskInDataScope } = require('./services/dataDimensions');
+  assertTaskInDataScope(req, task);
 }
 
 /** 字符串截断保护（防止超出数据库字段长度） */

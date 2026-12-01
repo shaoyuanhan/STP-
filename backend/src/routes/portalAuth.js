@@ -61,7 +61,7 @@ async function loadProfile(account) {
     role_id: access.roleId,
     role_name: access.roleName,
     permissions: access.permissions,
-    data_scope: { carriers: access.carriers, task_scope: access.taskScope },
+    data_scope: { carriers: access.carriers, task_scope: access.taskScope, rules: access.dataRules },
   }, carrierName, driverName);
 }
 

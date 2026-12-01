@@ -632,6 +632,30 @@ export function updateAccount(id: number, payload: Record<string, unknown>): Pro
   return http.put(`/portal/accounts/${id}`, payload) as Promise<{ id: number }>
 }
 
+export type DataOperator = 'ALL' | 'IN' | 'SELF'
+
+export interface DataRule {
+  operator: DataOperator
+  values: Array<string | number>
+}
+
+export type DataRuleMap = Record<string, DataRule>
+
+export interface DataDimension {
+  key: string
+  label: string
+  desc: string
+  type: 'ENUM' | 'ENTITY' | 'STRING' | 'SELF'
+  operators: DataOperator[]
+  allLabel: string
+  allDesc: string
+  inLabel?: string
+  inDesc?: string
+  selfLabel?: string
+  selfDesc?: string
+  options: Array<{ value: string | number; label: string }>
+}
+
 export interface RoleRow {
   id: number
   role_code: string
@@ -648,6 +672,7 @@ export interface RoleRow {
   carrier_ids?: number[]
   carrier_all?: boolean
   task_scope?: StoredDataScope
+  data_rules?: DataRuleMap
 }
 
 export interface PermModule {
@@ -676,6 +701,7 @@ export function getRole(id: number): Promise<RoleRow> {
 export function roleCatalog(): Promise<{
   modules: PermModule[]
   carriers: Array<{ id: number; carrier_name: string }>
+  dimensions?: DataDimension[]
 }> {
   return get('/portal/roles/catalog')
 }

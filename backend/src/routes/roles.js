@@ -6,7 +6,14 @@ const { Router } = require('express');
 const { query } = require('../db');
 const { wrap, ok, pageOf, pageData, errParam, errBiz, errNotFound } = require('../helpers');
 const { requireAuth } = require('../services/security');
-const { MODULES, ALL_CODES, accountTypeOf, loadAccess, normalizeTaskScope } = require('../services/access');
+const { MODULES, ALL_CODES, accountTypeOf, loadAccess } = require('../services/access');
+const {
+  loadDimensionCatalog,
+  parseRoleDataRows,
+  legacyFromRules,
+  normalizeSaveRules,
+  rulesToRows,
+} = require('../services/dataDimensions');
 
 const router = Router();
 router.use(requireAuth(['ADMIN']));
@@ -19,11 +26,9 @@ async function assertPerm(req, code) {
 
 router.get('/catalog', wrap(async (req, res) => {
   await assertPerm(req, 'roles:view');
-  const carriers = await query(
-    'SELECT id, carrier_name FROM carrier WHERE deleted = 0 AND status = 1 ORDER BY id'
-  );
+  const { carriers, dimensions } = await loadDimensionCatalog();
   const modules = MODULES;
-  ok(res, { modules, carriers });
+  ok(res, { modules, carriers, dimensions });
 }));
 
 router.get('/', wrap(async (req, res) => {
@@ -66,13 +71,15 @@ router.get('/:id', wrap(async (req, res) => {
   if (!rows.length) throw errNotFound('角色不存在');
   const perms = await query('SELECT perm_code FROM sys_role_perm WHERE role_id = ?', [id]);
   const data = await query('SELECT data_type, data_value FROM sys_role_data WHERE role_id = ?', [id]);
-  const taskRow = data.find((row) => row.data_type === 'TASK_TYPE');
+  const dataRules = parseRoleDataRows(data);
+  const legacy = legacyFromRules(dataRules);
   ok(res, {
     ...rows[0],
     permissions: perms.map((row) => row.perm_code),
-    carrier_ids: data.filter((row) => row.data_type === 'CARRIER' && row.data_value !== '*').map((row) => Number(row.data_value)),
-    carrier_all: data.some((row) => row.data_type === 'CARRIER' && row.data_value === '*'),
-    task_scope: normalizeTaskScope(taskRow?.data_value),
+    carrier_ids: legacy.carriers === 'ALL' ? [] : legacy.carriers,
+    carrier_all: legacy.carriers === 'ALL',
+    task_scope: legacy.taskScope,
+    data_rules: dataRules,
   });
 }));
 
@@ -158,28 +165,18 @@ router.put('/:id/data-scope', wrap(async (req, res) => {
   const rows = await query('SELECT * FROM sys_role WHERE id = ? AND deleted = 0', [id]);
   if (!rows.length) throw errNotFound('角色不存在');
   const role = rows[0];
-  const carrierAll = Boolean(req.body.carrier_all);
-  const carrierIds = [...new Set((req.body.carrier_ids || []).map((value) => Number(value)).filter((value) => value > 0))];
   const scopeAll = role.role_kind === 'SUPER' || role.role_kind === 'PLATFORM';
-  if (!carrierAll && scopeAll && !carrierIds.length) {
-    throw errParam('请选择承运商，或勾选全部承运商');
+  const rules = normalizeSaveRules(req.body);
+  if (!scopeAll) {
+    rules.carrier_id = { operator: 'ALL', values: [] };
   }
-
-  const taskScopeRaw = req.body.task_scope;
-  const taskScope = taskScopeRaw === undefined || taskScopeRaw === null || taskScopeRaw === ''
-    ? 'ALL'
-    : normalizeTaskScope(taskScopeRaw);
-
+  const dbRows = rulesToRows(rules);
   await query('DELETE FROM sys_role_data WHERE role_id = ?', [id]);
-  if (carrierAll || !scopeAll) {
-    await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'CARRIER\', \'*\')', [id]);
-  } else {
-    for (const carrierId of carrierIds) {
-      await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'CARRIER\', ?)', [id, String(carrierId)]);
-    }
+  for (const [dataType, dataValue] of dbRows) {
+    await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, ?, ?)', [id, dataType, dataValue]);
   }
-  await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'TASK_TYPE\', ?)', [id, taskScope]);
-  ok(res, { id, task_scope: taskScope }, '数据权限已保存');
+  const legacy = legacyFromRules(rules);
+  ok(res, { id, task_scope: legacy.taskScope, data_rules: rules }, '数据权限已保存');
 }));
 
 module.exports = router;

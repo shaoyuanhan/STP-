@@ -196,11 +196,12 @@ async function ensureAccess() {
   await query(`CREATE TABLE IF NOT EXISTS sys_role_data (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     role_id BIGINT UNSIGNED NOT NULL,
-    data_type VARCHAR(16) NOT NULL COMMENT 'CARRIER',
-    data_value VARCHAR(32) NOT NULL COMMENT '承运商ID、*',
+    data_type VARCHAR(32) NOT NULL COMMENT '维度标识:CARRIER/TASK_TYPE/REGION/FACTORY/SALES_PERSON',
+    data_value VARCHAR(128) NOT NULL COMMENT '维度值、* 或 SELF',
     PRIMARY KEY (id),
     UNIQUE KEY uk_role_data (role_id, data_type, data_value)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色数据权限'`);
+  await query("ALTER TABLE sys_role_data MODIFY COLUMN data_type VARCHAR(32) NOT NULL, MODIFY COLUMN data_value VARCHAR(128) NOT NULL");
 
   if (!(await columnExists('sys_account', 'role_id'))) {
     await query('ALTER TABLE sys_account ADD COLUMN role_id BIGINT UNSIGNED DEFAULT NULL COMMENT \'角色ID\' AFTER role');
@@ -296,18 +297,16 @@ async function ensureAccess() {
   }
 }
 
-const TASK_SCOPES = new Set(['ALL', 'TRIAL_ONLY', 'DELIVERY_ONLY']);
-
-function normalizeTaskScope(value) {
-  const raw = String(value ?? '').trim().toUpperCase();
-  if (raw === 'TRIAL') return 'TRIAL_ONLY';
-  if (raw === 'DELIVERY') return 'DELIVERY_ONLY';
-  return TASK_SCOPES.has(raw) ? raw : 'ALL';
-}
+const {
+  normalizeTaskScope,
+  parseRoleDataRows,
+  legacyFromRules,
+  defaultRules,
+} = require('./dataDimensions');
 
 async function loadAccess(accountId) {
   const rows = await query(
-    `SELECT a.id, a.account_type, a.carrier_id, a.role_id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
+    `SELECT a.id, a.name, a.account_type, a.carrier_id, a.role_id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
      FROM sys_account a
      LEFT JOIN sys_role r ON r.id = a.role_id AND r.deleted = 0
      WHERE a.id = ? AND a.deleted = 0`,
@@ -320,32 +319,39 @@ async function loadAccess(accountId) {
       roleCode: account?.role_code ?? null,
       roleName: account?.role_name ?? null,
       roleKind: null,
+      accountName: account?.name ?? '',
       permissions: [],
       carriers: [],
       taskScope: 'ALL',
+      dataRules: defaultRules(),
     };
   }
   const perms = await query('SELECT perm_code FROM sys_role_perm WHERE role_id = ?', [account.role_id]);
   const data = await query('SELECT data_type, data_value FROM sys_role_data WHERE role_id = ?', [account.role_id]);
-  const carrierValues = data.filter((row) => row.data_type === 'CARRIER').map((row) => row.data_value);
-  let carriers = carrierValues.includes('*') ? 'ALL' : carrierValues.map((value) => Number(value)).filter((id) => id > 0);
+  const dataRules = parseRoleDataRows(data);
+  const legacy = legacyFromRules(dataRules);
+  let carriers = legacy.carriers;
   if (account.role_kind === 'CARRIER') {
     const own = Number(account.carrier_id);
     if (!own) carriers = [];
     else if (carriers === 'ALL') carriers = [own];
     else carriers = carriers.filter((id) => id === own);
+    dataRules.carrier_id = carriers.length ? { operator: 'IN', values: carriers } : { operator: 'IN', values: [-1] };
   }
-  if (account.role_kind === 'DRIVER') carriers = [];
-  const taskRow = data.find((row) => row.data_type === 'TASK_TYPE');
-  const taskScope = normalizeTaskScope(taskRow?.data_value);
+  if (account.role_kind === 'DRIVER') {
+    carriers = [];
+    dataRules.carrier_id = { operator: 'IN', values: [-1] };
+  }
   return {
     roleId: account.role_id,
     roleCode: account.role_code,
     roleName: account.role_name,
     roleKind: account.role_kind,
+    accountName: account.name || '',
     permissions: account.role_kind === 'SUPER' ? codesOf('SUPER') : perms.map((row) => row.perm_code),
     carriers,
-    taskScope,
+    taskScope: legacy.taskScope,
+    dataRules,
   };
 }
 

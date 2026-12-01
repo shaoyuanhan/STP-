@@ -14,7 +14,7 @@ import DetailSection from '@/components/DetailSection.vue'
 import {
   createRole, fetchMe, getProfile, getRole, listRoles, roleCatalog, saveRoleDataScope, saveRolePermissions, updateProfile, updateRole,
 } from '@/services/portal'
-import type { PermModule, RoleRow, StoredDataScope } from '@/services/portal'
+import type { DataDimension, DataOperator, DataRuleMap, PermModule, RoleRow } from '@/services/portal'
 import { datetime } from '@/utils/format'
 import { useSessionStore } from '@/stores/session'
 
@@ -66,26 +66,19 @@ const permRole = ref<RoleRow | null>(null)
 const modules = ref<PermModule[]>([])
 const carrierOptions = ref<Array<{ label: string; value: number }>>([])
 const checked = ref<string[]>([])
-const carrierAll = ref(true)
-const carrierIds = ref<number[]>([])
-const taskScope = ref<StoredDataScope>('ALL')
+const dimensions = ref<DataDimension[]>([])
+const dataRules = ref<DataRuleMap>({})
 const permSaving = ref(false)
 const permLoading = ref(false)
 const dataOpen = ref(false)
 const dataRole = ref<RoleRow | null>(null)
 const dataSaving = ref(false)
 const dataLoading = ref(false)
-
-const TASK_SCOPE_OPTIONS: Array<{ value: StoredDataScope; title: string; desc: string }> = [
-  { value: 'ALL', title: '全部业务', desc: '可查看并操作整车交付与试用车全部数据' },
-  { value: 'TRIAL_ONLY', title: '仅试用车', desc: '仅查看试用车任务、监控、运费与统计，隐藏电子签' },
-  { value: 'DELIVERY_ONLY', title: '仅整车交付', desc: '仅查看整车交付业务数据，不显示试用车任务' },
-]
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detailRole = ref<RoleRow | null>(null)
 const detailModules = ref<PermModule[]>([])
-const detailCarriers = ref<Array<{ id: number; carrier_name: string }>>([])
+const detailDimensions = ref<DataDimension[]>([])
 const statusOpen = ref(false)
 const statusTarget = ref<RoleRow | null>(null)
 const statusSaving = ref(false)
@@ -99,18 +92,20 @@ const detailPermissions = computed(() => {
   return (detailRole.value?.permissions ?? []).map((code) => labels.get(code) || code)
 })
 
-const detailCarrierText = computed(() => {
-  if (detailRole.value?.carrier_all) return '全部承运商'
-  const names = new Map(detailCarriers.value.map((item) => [item.id, item.carrier_name]))
-  const selected = (detailRole.value?.carrier_ids ?? []).map((id) => names.get(id) || `承运商 ${id}`)
-  return selected.length ? selected.join('、') : '-'
-})
-
-const detailTaskScopeText = computed(() => {
-  const scope = detailRole.value?.task_scope || 'ALL'
-  if (scope === 'TRIAL_ONLY') return '仅试用车'
-  if (scope === 'DELIVERY_ONLY') return '仅整车交付'
-  return '全部业务'
+const detailDataItems = computed(() => {
+  const rules = detailRole.value?.data_rules ?? {}
+  return detailDimensions.value.map((dim) => {
+    const rule = rules[dim.key]
+    if (!rule || rule.operator === 'ALL') {
+      return { key: dim.key, label: dim.label, text: dim.allLabel || '全部' }
+    }
+    if (rule.operator === 'SELF') {
+      return { key: dim.key, label: dim.label, text: dim.selfLabel || '仅本人' }
+    }
+    const labelMap = new Map(dim.options.map((opt) => [String(opt.value), opt.label]))
+    const names = (rule.values || []).map((val) => labelMap.get(String(val)) || String(val))
+    return { key: dim.key, label: dim.label, text: names.length ? names.join('、') : '-' }
+  })
 })
 
 /** 资源树分组（对齐侧栏菜单结构），承运商端 / 司机端单独成组 */
@@ -233,7 +228,7 @@ async function openDetail(row: RoleRow) {
   try {
     const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
     detailModules.value = catalog.modules
-    detailCarriers.value = catalog.carriers
+    detailDimensions.value = catalog.dimensions || []
     detailRole.value = detail
   } catch (e) {
     message.error(e instanceof Error ? e.message : '角色详情加载失败')
@@ -327,16 +322,37 @@ async function savePerm() {
   }
 }
 
+function setRuleOperator(key: string, operator: DataOperator) {
+  const cur = dataRules.value[key] || { operator: 'ALL', values: [] }
+  dataRules.value = {
+    ...dataRules.value,
+    [key]: { operator, values: operator === 'IN' ? cur.values : [] },
+  }
+}
+
+function setRuleValues(key: string, values: Array<string | number>) {
+  const cur = dataRules.value[key] || { operator: 'IN', values: [] }
+  dataRules.value = {
+    ...dataRules.value,
+    [key]: { ...cur, values },
+  }
+}
+
 async function openDataPerm(row: RoleRow) {
   dataRole.value = row
   dataOpen.value = true
   dataLoading.value = true
   try {
     const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
-    carrierOptions.value = catalog.carriers.map((item) => ({ label: item.carrier_name, value: item.id }))
-    carrierAll.value = Boolean(detail.carrier_all)
-    carrierIds.value = detail.carrier_ids || []
-    taskScope.value = detail.task_scope || 'ALL'
+    dimensions.value = catalog.dimensions || []
+    const nextRules: DataRuleMap = {}
+    for (const dim of dimensions.value) {
+      const existing = detail.data_rules?.[dim.key]
+      nextRules[dim.key] = existing
+        ? { operator: existing.operator, values: [...(existing.values || [])] }
+        : { operator: 'ALL', values: [] }
+    }
+    dataRules.value = nextRules
   } catch (e) {
     message.error(e instanceof Error ? e.message : '数据权限加载失败')
   } finally {
@@ -346,13 +362,16 @@ async function openDataPerm(row: RoleRow) {
 
 async function saveDataPerm() {
   if (!dataRole.value) return
+  for (const dim of dimensions.value) {
+    const rule = dataRules.value[dim.key]
+    if (rule?.operator === 'IN' && !rule.values.length) {
+      message.warning(`请选择${dim.label}范围`)
+      return
+    }
+  }
   dataSaving.value = true
   try {
-    await saveRoleDataScope(dataRole.value.id, {
-      carrier_all: carrierAll.value,
-      carrier_ids: carrierIds.value,
-      task_scope: taskScope.value,
-    })
+    await saveRoleDataScope(dataRole.value.id, { data_rules: dataRules.value })
     if (getProfile()?.role_id === dataRole.value.id) {
       const profile = await fetchMe()
       updateProfile(profile)
@@ -489,8 +508,9 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
               </n-descriptions-item>
             </DetailSection>
             <DetailSection title="数据权限" :column="1">
-              <n-descriptions-item label="承运商运单">{{ detailCarrierText }}</n-descriptions-item>
-              <n-descriptions-item label="业务类型">{{ detailTaskScopeText }}</n-descriptions-item>
+              <n-descriptions-item v-for="item in detailDataItems" :key="item.key" :label="item.label">
+                {{ item.text }}
+              </n-descriptions-item>
             </DetailSection>
           </template>
         </n-spin>
@@ -587,71 +607,61 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
 
       <n-spin :show="dataLoading">
         <div class="data-scope-stack">
-          <div class="data-card">
+          <div v-for="dim in dimensions" :key="dim.key" class="data-card">
             <div class="data-card__head">
               <div>
-                <div class="data-card__title">业务类型范围</div>
-                <div class="data-card__desc">按运输业务类型隔离可见数据（任务、监控、运费对账、工作台统计）</div>
-              </div>
-            </div>
-            <div class="scope-cards scope-cards--3">
-              <button
-                v-for="opt in TASK_SCOPE_OPTIONS"
-                :key="opt.value"
-                type="button"
-                class="scope-card"
-                :class="{ 'is-active': taskScope === opt.value }"
-                @click="taskScope = opt.value"
-              >
-                <div class="scope-card__top">
-                  <span class="scope-card__title">{{ opt.title }}</span>
-                  <span class="scope-card__dot" />
-                </div>
-                <div class="scope-card__desc">{{ opt.desc }}</div>
-              </button>
-            </div>
-          </div>
-
-          <div class="data-card">
-            <div class="data-card__head">
-              <div>
-                <div class="data-card__title">承运商运单范围</div>
-                <div class="data-card__desc">控制该角色可查看与调度的承运商运单范围</div>
+                <div class="data-card__title">{{ dim.label }}</div>
+                <div class="data-card__desc">{{ dim.desc }}</div>
               </div>
             </div>
             <div class="scope-cards scope-cards--2">
               <button
                 type="button"
                 class="scope-card"
-                :class="{ 'is-active': carrierAll }"
-                @click="carrierAll = true"
+                :class="{ 'is-active': (dataRules[dim.key]?.operator || 'ALL') === 'ALL' }"
+                @click="setRuleOperator(dim.key, 'ALL')"
               >
                 <div class="scope-card__top">
-                  <span class="scope-card__title">全部承运商</span>
+                  <span class="scope-card__title">{{ dim.allLabel }}</span>
                   <span class="scope-card__dot" />
                 </div>
-                <div class="scope-card__desc">不限制承运商，可查看全部承运商下的运单</div>
+                <div class="scope-card__desc">{{ dim.allDesc }}</div>
               </button>
               <button
+                v-if="dim.operators.includes('IN')"
                 type="button"
                 class="scope-card"
-                :class="{ 'is-active': !carrierAll }"
-                @click="carrierAll = false"
+                :class="{ 'is-active': dataRules[dim.key]?.operator === 'IN' }"
+                @click="setRuleOperator(dim.key, 'IN')"
               >
                 <div class="scope-card__top">
-                  <span class="scope-card__title">指定承运商</span>
+                  <span class="scope-card__title">{{ dim.inLabel }}</span>
                   <span class="scope-card__dot" />
                 </div>
-                <div class="scope-card__desc">仅限查看下方所选承运商关联的运单数据</div>
+                <div class="scope-card__desc">{{ dim.inDesc }}</div>
+              </button>
+              <button
+                v-if="dim.operators.includes('SELF')"
+                type="button"
+                class="scope-card"
+                :class="{ 'is-active': dataRules[dim.key]?.operator === 'SELF' }"
+                @click="setRuleOperator(dim.key, 'SELF')"
+              >
+                <div class="scope-card__top">
+                  <span class="scope-card__title">{{ dim.selfLabel }}</span>
+                  <span class="scope-card__dot" />
+                </div>
+                <div class="scope-card__desc">{{ dim.selfDesc }}</div>
               </button>
             </div>
-            <div v-if="!carrierAll" class="data-card__extra">
+            <div v-if="dataRules[dim.key]?.operator === 'IN'" class="data-card__extra">
               <n-select
-                v-model:value="carrierIds"
+                :value="dataRules[dim.key]?.values || []"
                 multiple
                 filterable
-                :options="carrierOptions"
-                placeholder="请选择可查看运单的承运商（支持多选搜索）"
+                :options="dim.options"
+                :placeholder="`请选择${dim.label}（支持多选）`"
+                @update:value="(vals) => setRuleValues(dim.key, vals)"
               />
             </div>
           </div>
