@@ -473,6 +473,7 @@ export interface ShippingTaskListItem extends AuditFields {
   vins?: string
   vehicle_models?: string | null
   ship_location?: string | null
+  pickup_address?: string | null
   delivery_address?: string | null
   carrier_name?: string | null
   driver_name?: string | null
@@ -785,6 +786,7 @@ export interface TrackingTask {
   driver_name?: string | null
   driver_phone?: string | null
   ship_location?: string | null
+  pickup_address?: string | null
   delivery_address?: string | null
   plan_freight?: MoneyValue
   /** 里程 km（CRM 发运申请下发；手工单为空） */

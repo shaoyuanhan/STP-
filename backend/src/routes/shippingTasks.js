@@ -203,7 +203,7 @@ function taskSelect(nowText) {
   SELECT t.id, t.task_no, t.apply_no, t.order_no, t.transport_no, t.customer_name,
          (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
          (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
-         t.ship_location, t.start_longitude, t.start_latitude, t.end_longitude, t.end_latitude,
+         t.ship_location, t.pickup_address, t.start_longitude, t.start_latitude, t.end_longitude, t.end_latitude,
          t.delivery_address, t.plan_freight, t.mileage, t.route_mileage, t.actual_mileage, c.carrier_name, d.driver_name,
          t.plan_pickup_date, t.estimated_arrive_time, t.system_estimated_arrive_time, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time, t.cancel_time,
          t.predicted_arrive_time, t.remaining_minutes, t.delay_minutes,

@@ -240,6 +240,12 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="到达时间">
               {{ task.arrive_time ? datetime(task.arrive_time) : '-' }}
             </n-descriptions-item>
+            <n-descriptions-item label="完结时间">
+              {{ task.finish_time ? datetime(task.finish_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item label="取消时间">
+              {{ task.cancel_time ? datetime(task.cancel_time) : '-' }}
+            </n-descriptions-item>
             <n-descriptions-item label="延期时间">
               {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
