@@ -155,7 +155,7 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="任务来源">
               {{ task.task_source === 'MANUAL' ? '手工创建' : 'CRM 下发' }}
             </n-descriptions-item>
-            <n-descriptions-item label="WMS 库存">
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="WMS 库存">
               {{ task.wms_stock_status === 'IN_STOCK' ? '在库' : task.wms_stock_status === 'NO_STOCK' ? '无库存' : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="业务类型">
@@ -165,16 +165,16 @@ function formatDelay(value: unknown): string | null {
               {{ Number(task.need_esign) === 0 ? '无库存免建签' : '提车触发 CRM 建签' }}
             </n-descriptions-item>
             <n-descriptions-item label="发运申请单号">{{ task.apply_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="客户名称（合同主体）">{{ task.customer_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="大区">{{ task.region || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="销售人员姓名">{{ task.sales_person || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="销售人员联系方式">
+            <n-descriptions-item :label="task.task_type === 'TRIAL' ? '试用客户' : '客户名称（合同主体）'">{{ task.customer_name || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="大区">{{ task.region || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="销售人员姓名">{{ task.sales_person || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="销售人员联系方式">
               {{ task.sales_phone ? formatPhone(task.sales_phone) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="创建时间">
               {{ task.create_time ? datetime(task.create_time) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="客户预计提车时间">
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="客户预计提车时间">
               {{ task.customer_expected_pickup_time ? dateOnly(task.customer_expected_pickup_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="备注" :span="3">
@@ -189,11 +189,11 @@ function formatDelay(value: unknown): string | null {
             :title="vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细'"
           >
             <n-descriptions-item label="VIN">{{ vehicle.vin || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="车型">{{ vehicle.vehicle_model || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="车型">{{ vehicle.vehicle_model || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
             <n-descriptions-item label="发运地点">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
           </DetailSection>
           <DetailSection v-if="!vehicles.length" title="物料明细">
@@ -204,11 +204,11 @@ function formatDelay(value: unknown): string | null {
 
           <!-- 发运信息 -->
           <DetailSection title="发运信息">
-            <n-descriptions-item label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
             <n-descriptions-item label="提车地区">{{ task.pickup_area || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="提车联系人">{{ task.pickup_contact || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="提车联系电话">
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL' || task.pickup_contact" label="提车联系人">{{ task.pickup_contact || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL' || task.pickup_phone" label="提车联系电话">
               {{ task.pickup_phone ? formatPhone(task.pickup_phone) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="提车详细地址" :span="3">
@@ -234,7 +234,7 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="司机提车时间">
               {{ task.ship_time ? datetime(task.ship_time) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="出库时间">
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="出库时间">
               {{ task.outbound_date ? datetime(task.outbound_date) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="到达时间">
@@ -249,7 +249,7 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="延期时间">
               {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="CRM 计划里程">
+            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="CRM 计划里程">
               {{ task.task_source === 'MANUAL' || !hasValue(task.mileage) ? '-' : `${task.mileage} km` }}
             </n-descriptions-item>
             <n-descriptions-item label="路线预算里程">
