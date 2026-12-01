@@ -70,9 +70,17 @@ const carrierAll = ref(true)
 const carrierIds = ref<number[]>([])
 const taskScope = ref<StoredDataScope>('ALL')
 const permSaving = ref(false)
+const permLoading = ref(false)
 const dataOpen = ref(false)
 const dataRole = ref<RoleRow | null>(null)
 const dataSaving = ref(false)
+const dataLoading = ref(false)
+
+const TASK_SCOPE_OPTIONS: Array<{ value: StoredDataScope; title: string; desc: string }> = [
+  { value: 'ALL', title: '全部业务', desc: '可查看并操作整车交付与试用车全部数据' },
+  { value: 'TRIAL_ONLY', title: '仅试用车', desc: '仅查看试用车任务、监控、运费与统计，隐藏电子签' },
+  { value: 'DELIVERY_ONLY', title: '仅整车交付', desc: '仅查看整车交付业务数据，不显示试用车任务' },
+]
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detailRole = ref<RoleRow | null>(null)
@@ -272,20 +280,31 @@ async function confirmStatusChange() {
   }
 }
 
+function expandAll(expand: boolean) {
+  if (!expand) {
+    expandedKeys.value = []
+    return
+  }
+  expandedKeys.value = treeData.value.flatMap((group) => [
+    String(group.key),
+    ...(group.children ?? []).map((mod) => String(mod.key)),
+  ])
+}
+
 async function openPerm(row: RoleRow) {
   permRole.value = row
   permOpen.value = true
+  permLoading.value = true
   try {
     const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
     modules.value = catalog.modules
     const allowedCodes = new Set(catalog.modules.flatMap((module) => module.actions.map((action) => action.code)))
     checked.value = (detail.permissions || []).filter((code) => allowedCodes.has(code))
-    expandedKeys.value = treeData.value.flatMap((group) => [
-      String(group.key),
-      ...(group.children ?? []).map((mod) => String(mod.key)),
-    ])
+    expandAll(true)
   } catch (e) {
     message.error(e instanceof Error ? e.message : '权限加载失败')
+  } finally {
+    permLoading.value = false
   }
 }
 
@@ -311,6 +330,7 @@ async function savePerm() {
 async function openDataPerm(row: RoleRow) {
   dataRole.value = row
   dataOpen.value = true
+  dataLoading.value = true
   try {
     const [catalog, detail] = await Promise.all([roleCatalog(), getRole(row.id)])
     carrierOptions.value = catalog.carriers.map((item) => ({ label: item.carrier_name, value: item.id }))
@@ -319,6 +339,8 @@ async function openDataPerm(row: RoleRow) {
     taskScope.value = detail.task_scope || 'ALL'
   } catch (e) {
     message.error(e instanceof Error ? e.message : '数据权限加载失败')
+  } finally {
+    dataLoading.value = false
   }
 }
 
@@ -495,25 +517,27 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
     <n-modal
       v-model:show="permOpen"
       preset="card"
-      style="width: min(760px, 94vw)"
+      style="width: min(780px, 94vw)"
       :mask-closable="!permSaving"
     >
       <template #header>
         <div class="perm-head">
-          <span class="perm-head__title">功能权限</span>
-          <template v-if="permRole">
-            <n-divider vertical />
-            <span class="perm-head__role">{{ permRole.role_name }}</span>
-          </template>
+          <span class="perm-head__title">功能权限配置</span>
+          <n-tag v-if="permRole" size="small" type="info" :bordered="false">{{ permRole.role_name }}</n-tag>
         </div>
       </template>
 
-      <div class="perm-panel">
+      <n-spin :show="permLoading">
+        <div class="perm-panel">
           <div class="perm-panel__bar">
             <span class="perm-panel__summary">
-              已选 <b>{{ checked.length }}</b> / {{ totalActions }} 项
+              已选 <b>{{ checked.length }}</b> / {{ totalActions }} 项操作权限
             </span>
-            <n-space :size="2" align="center">
+            <n-space :size="4" align="center">
+              <n-button text size="small" @click="expandAll(true)">展开全部</n-button>
+              <n-divider vertical />
+              <n-button text size="small" @click="expandAll(false)">收起</n-button>
+              <n-divider vertical />
               <n-button text type="primary" size="small" @click="checkAll(true)">全选</n-button>
               <n-divider vertical />
               <n-button text size="small" @click="checkAll(false)">清空</n-button>
@@ -528,11 +552,12 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
             :selectable="false"
             block-line
             expand-on-click
-            :indent="20"
+            :indent="22"
             class="perm-panel__tree"
             @update:checked-keys="onTreeChecked"
           />
         </div>
+      </n-spin>
 
       <template #footer>
         <div class="perm-footer">
@@ -550,57 +575,92 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
     <n-modal
       v-model:show="dataOpen"
       preset="card"
-      style="width: min(600px, 94vw)"
+      style="width: min(680px, 94vw)"
       :mask-closable="!dataSaving"
     >
       <template #header>
         <div class="perm-head">
-          <span class="perm-head__title">数据权限</span>
-          <template v-if="dataRole">
-            <n-divider vertical />
-            <span class="perm-head__role">{{ dataRole.role_name }}</span>
-          </template>
+          <span class="perm-head__title">数据权限配置</span>
+          <n-tag v-if="dataRole" size="small" type="info" :bordered="false">{{ dataRole.role_name }}</n-tag>
         </div>
       </template>
 
-      <div class="perm-section">
-          <div class="perm-section__head">
-            <span class="perm-section__title">可见数据范围</span>
-            <span class="perm-section__hint">控制该角色可见的承运商运单与业务类型范围</span>
+      <n-spin :show="dataLoading">
+        <div class="data-scope-stack">
+          <div class="data-card">
+            <div class="data-card__head">
+              <div>
+                <div class="data-card__title">业务类型范围</div>
+                <div class="data-card__desc">按运输业务类型隔离可见数据（任务、监控、运费对账、工作台统计）</div>
+              </div>
+            </div>
+            <div class="scope-cards scope-cards--3">
+              <button
+                v-for="opt in TASK_SCOPE_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="scope-card"
+                :class="{ 'is-active': taskScope === opt.value }"
+                @click="taskScope = opt.value"
+              >
+                <div class="scope-card__top">
+                  <span class="scope-card__title">{{ opt.title }}</span>
+                  <span class="scope-card__dot" />
+                </div>
+                <div class="scope-card__desc">{{ opt.desc }}</div>
+              </button>
+            </div>
           </div>
-          <div class="perm-row">
-            <div class="perm-row__label">承运商运单</div>
-            <div class="perm-row__body">
-              <n-radio-group v-model:value="carrierAll">
-                <n-radio :value="true">全部承运商</n-radio>
-                <n-radio :value="false">指定承运商</n-radio>
-              </n-radio-group>
+
+          <div class="data-card">
+            <div class="data-card__head">
+              <div>
+                <div class="data-card__title">承运商运单范围</div>
+                <div class="data-card__desc">控制该角色可查看与调度的承运商运单范围</div>
+              </div>
+            </div>
+            <div class="scope-cards scope-cards--2">
+              <button
+                type="button"
+                class="scope-card"
+                :class="{ 'is-active': carrierAll }"
+                @click="carrierAll = true"
+              >
+                <div class="scope-card__top">
+                  <span class="scope-card__title">全部承运商</span>
+                  <span class="scope-card__dot" />
+                </div>
+                <div class="scope-card__desc">不限制承运商，可查看全部承运商下的运单</div>
+              </button>
+              <button
+                type="button"
+                class="scope-card"
+                :class="{ 'is-active': !carrierAll }"
+                @click="carrierAll = false"
+              >
+                <div class="scope-card__top">
+                  <span class="scope-card__title">指定承运商</span>
+                  <span class="scope-card__dot" />
+                </div>
+                <div class="scope-card__desc">仅限查看下方所选承运商关联的运单数据</div>
+              </button>
+            </div>
+            <div v-if="!carrierAll" class="data-card__extra">
               <n-select
-                v-if="!carrierAll"
                 v-model:value="carrierIds"
                 multiple
                 filterable
                 :options="carrierOptions"
-                placeholder="选择可查看运单的承运商"
-                class="perm-row__select"
+                placeholder="请选择可查看运单的承运商（支持多选搜索）"
               />
             </div>
           </div>
-          <div class="perm-row">
-            <div class="perm-row__label">业务类型</div>
-            <div class="perm-row__body">
-              <n-radio-group v-model:value="taskScope">
-                <n-radio value="ALL">全部业务</n-radio>
-                <n-radio value="TRIAL_ONLY">仅试用车</n-radio>
-                <n-radio value="DELIVERY_ONLY">仅整车交付</n-radio>
-              </n-radio-group>
-            </div>
-          </div>
         </div>
+      </n-spin>
 
       <template #footer>
         <div class="perm-footer">
-          <span class="perm-footer__count">仅更新数据权限，不影响功能权限</span>
+          <span class="perm-footer__count">仅更新数据权限，不影响功能权限；保存后当前账号立即生效</span>
           <n-space :size="8">
             <n-button @click="dataOpen = false">取消</n-button>
             <n-button type="primary" :loading="dataSaving" @click="saveDataPerm">保存数据权限</n-button>
@@ -649,21 +709,22 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
   font-size: 13px;
 }
 .perm-panel {
-  border: 1px solid #eeeeee;
-  border-radius: 4px;
+  border: 1px solid #e8ecf2;
+  border-radius: 8px;
   overflow: hidden;
+  background: #ffffff;
 }
 .perm-panel__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 44px;
-  padding: 0 14px;
-  background: #f5f6fb;
-  border-bottom: 1px solid #eeeeee;
+  height: 46px;
+  padding: 0 16px;
+  background: #f7f9fc;
+  border-bottom: 1px solid #e8ecf2;
 }
 .perm-panel__summary {
-  color: #666666;
+  color: #596069;
   font-size: 13px;
 }
 .perm-panel__summary b {
@@ -672,60 +733,109 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
 }
 .perm-panel__tree {
   height: 52vh;
-  padding: 6px 2px;
+  padding: 8px 10px;
   overflow: auto;
   box-sizing: border-box;
 }
-.perm-section {
-  margin-top: 0;
-  border: 1px solid #eeeeee;
-  border-radius: 4px;
-}
-.perm-section__head {
+.data-scope-stack {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 11px 14px;
-  background: #f5f6fb;
-  border-bottom: 1px solid #eeeeee;
+  flex-direction: column;
+  gap: 14px;
 }
-.perm-section__title {
-  color: #2d3033;
+.data-card {
+  border: 1px solid #e8ecf2;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #fafbfd;
+}
+.data-card__head {
+  margin-bottom: 12px;
+}
+.data-card__title {
+  color: #1f2329;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.data-card__desc {
+  margin-top: 2px;
+  color: #86909c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.scope-cards {
+  display: grid;
+  gap: 10px;
+}
+.scope-cards--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.scope-cards--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 640px) {
+  .scope-cards--3,
+  .scope-cards--2 {
+    grid-template-columns: 1fr;
+  }
+}
+.scope-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  padding: 11px 12px;
+  border: 1px solid #e5e8ef;
+  border-radius: 8px;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+.scope-card:hover {
+  border-color: #91caff;
+}
+.scope-card.is-active {
+  border-color: #1890ff;
+  background: #f0f7ff;
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.1);
+}
+.scope-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-bottom: 5px;
+}
+.scope-card__title {
+  color: #1f2329;
   font-size: 13px;
   font-weight: 600;
 }
-.perm-section__hint {
-  color: #999999;
-  font-size: 12px;
+.scope-card.is-active .scope-card__title {
+  color: #0958d9;
 }
-.perm-row {
-  display: flex;
-  gap: 16px;
-  padding: 12px 14px;
-  border-bottom: 1px solid #eeeeee;
-}
-.perm-row:last-child {
-  border-bottom: 0;
-}
-.perm-row__label {
+.scope-card__dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid #cbd2dc;
+  background: #ffffff;
+  box-sizing: border-box;
   flex: none;
-  width: 78px;
-  padding-top: 2px;
-  color: #666666;
-  font-size: 13px;
+  position: relative;
 }
-.perm-row__body {
-  flex: 1;
-  min-width: 0;
+.scope-card.is-active .scope-card__dot {
+  border-color: #1890ff;
+  background: #1890ff;
+  box-shadow: inset 0 0 0 3px #ffffff;
 }
-.perm-row__select {
-  margin-top: 10px;
-}
-.perm-row__hint {
-  margin: 8px 0 0;
-  color: #999999;
+.scope-card__desc {
+  color: #6e7681;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.45;
+}
+.data-card__extra {
+  margin-top: 12px;
 }
 .perm-footer {
   display: flex;
