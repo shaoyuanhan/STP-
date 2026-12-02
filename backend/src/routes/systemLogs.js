@@ -6,10 +6,11 @@
  */
 const { Router } = require('express');
 const { query } = require('../db');
-const { wrap, ok, errBiz, pageOf, pageData } = require('../helpers');
+const { wrap, ok, errBiz, errNotFound, pageOf, pageData } = require('../helpers');
 const { requireAuth } = require('../services/security');
 const { loadAccess } = require('../services/access');
 const { manualRetryAvailability } = require('../services/outboundRetry');
+const { ensureOperationLogTable } = require('../services/operationLogger');
 
 const router = Router();
 const permission = 'outboundRecords:view';
@@ -25,7 +26,7 @@ function requireRecordPermission() {
 router.use(requireAuth(['ADMIN']));
 router.use(requireRecordPermission());
 
-const DIRECTION_LABELS = { OUTBOUND: '外呼', INBOUND: '入站' };
+const DIRECTION_LABELS = { OUTBOUND: '外呼', INBOUND: '入站', INTERNAL: '平台操作' };
 
 const OUTBOUND_BIZ_TYPES = {
   TASK_PUSH_SQ: '发运任务推送狮桥',
@@ -40,14 +41,29 @@ const INBOUND_BIZ_TYPES = {
   ESIGN_SYNC: '电子签同步', RECEIPT_SYNC: '回单同步', DRIVER_SYNC: '司机信息同步',
   TRACKING_REPORT: '在途点位上报', DRIVER_ARRIVE: '司机到达上报', TASK_ACCEPT: '承运商接单上报',
   TASK_CANCEL_ACCEPT: '承运商取消接单上报', TASK_PICKUP: '提车上报', TASK_EXCEPTION: '运输异常上报',
+  TASK_FINISH: '司机完结上报',
   OUTBOUND_STATUS: '出库状态推送',
 };
-const BIZ_TYPE_LABELS = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES };
+const INTERNAL_BIZ_TYPES = {
+  MANUAL_TASK_CREATE: '手工创建发运任务',
+  MANUAL_TASK_EDIT: '编辑手工任务',
+  TASK_ROUTE_EDIT: '编辑起终点',
+  MANUAL_TASK_CANCEL: '取消手工任务',
+  TASK_DISPATCH: '派单',
+  TASK_BATCH_DISPATCH: '批量派单',
+  TASK_REASSIGN: '改派',
+  TASK_CANCEL_DISPATCH: '取消派单',
+  TASK_EXCEPTION_REVIEW: '异常审批',
+  CARRIER_FREIGHT_RULE_SAVE: '承运商计费标准变更',
+  DEFAULT_FREIGHT_RULE_SAVE: '默认计费标准变更',
+};
+const BIZ_TYPE_LABELS = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES, ...INTERNAL_BIZ_TYPES };
 
 const SYSTEM_LABELS = { STP: 'STP', CRM: 'CRM', SQ: '狮桥 TMS', SHIQIAO: '狮桥 TMS', WMS: 'WMS' };
 const FILTER_SYSTEMS = new Set(['STP', 'CRM', 'SHIQIAO', 'WMS']);
 const OUTBOUND_RESULT_LABELS = { WAIT: '待重试', SUCCESS: '调用成功', FAIL: '调用失败' };
 const INBOUND_RESULT_LABELS = { SUCCESS: '处理成功', FAIL: '处理失败' };
+const INTERNAL_RESULT_LABELS = { SUCCESS: '操作成功', FAIL: '操作失败' };
 
 function normalizeSystem(value) {
   const code = String(value).trim().toUpperCase();
@@ -146,11 +162,36 @@ function inboundWhere(q) {
   return { whereSql: where.join(' AND '), params };
 }
 
-/** 合并两侧子查询；direction 指定时只取一侧 */
+/** 平台操作侧筛选条件（作用于 operation_log） */
+function operationWhere(q) {
+  const where = ['deleted = 0'];
+  const params = [];
+  if (hasValue(q.biz_no)) { where.push('biz_no LIKE ?'); params.push(`%${String(q.biz_no).trim()}%`); }
+  if (hasValue(q.biz_type)) { where.push('biz_type = ?'); params.push(String(q.biz_type).trim()); }
+  if (hasValue(q.source_system)) {
+    const sourceSystem = normalizeSystem(q.source_system);
+    if (!FILTER_SYSTEMS.has(sourceSystem) || sourceSystem !== 'STP') where.push('1 = 0');
+  }
+  if (hasValue(q.target_system)) {
+    const targetSystem = normalizeSystem(q.target_system);
+    if (!FILTER_SYSTEMS.has(targetSystem) || targetSystem !== 'STP') where.push('1 = 0');
+  }
+  if (hasValue(q.result)) { where.push('result_status = ?'); params.push(String(q.result).trim()); }
+  if (hasValue(q.keyword)) {
+    where.push('(biz_no LIKE ? OR biz_name LIKE ? OR operator LIKE ? OR error_message LIKE ?)');
+    const kw = `%${String(q.keyword).trim()}%`;
+    params.push(kw, kw, kw, kw);
+  }
+  if (hasValue(q.start_time)) { where.push('create_at >= ?'); params.push(timeValue(q.start_time)); }
+  if (hasValue(q.end_time)) { where.push('create_at <= ?'); params.push(timeValue(q.end_time, true)); }
+  return { whereSql: where.join(' AND '), params };
+}
+
+/** 合并三侧子查询；direction 指定时只取对应一侧 */
 function unionSql(q) {
   const direction = String(q.direction || '').toUpperCase();
   const parts = [];
-  if (direction !== 'INBOUND') {
+  if (!direction || direction === 'OUTBOUND') {
     const f = outboundWhere(q);
     parts.push({
       sql: `SELECT id, 'OUTBOUND' AS direction, biz_type, biz_no,
@@ -162,7 +203,7 @@ function unionSql(q) {
       params: f.params,
     });
   }
-  if (direction !== 'OUTBOUND') {
+  if (!direction || direction === 'INBOUND') {
     const f = inboundWhere(q);
     parts.push({
       sql: `SELECT id, 'INBOUND' AS direction, biz_type, biz_no,
@@ -172,6 +213,19 @@ function unionSql(q) {
                    NULL AS request_url, NULL AS create_name,
                    api_path, api_name, duration, source_ip
             FROM inbound_call_log WHERE ${f.whereSql}`,
+      params: f.params,
+    });
+  }
+  if (!direction || direction === 'INTERNAL') {
+    const f = operationWhere(q);
+    parts.push({
+      sql: `SELECT id, 'INTERNAL' AS direction, biz_type, biz_no,
+                   'STP' AS source_system, 'STP' AS target_system,
+                   result_status, error_message AS error_text, create_at,
+                   NULL AS retry_count, NULL AS max_retry_count, NULL AS next_retry_time,
+                   NULL AS request_url, operator AS create_name,
+                   NULL AS api_path, biz_name AS api_name, duration, source_ip
+            FROM operation_log WHERE ${f.whereSql}`,
       params: f.params,
     });
   }
@@ -202,6 +256,9 @@ function decorate(row) {
     });
     record.canRetry = gate.canRetry;
     record.retryDisabledReason = gate.reason;
+  } else if (record.direction === 'INTERNAL') {
+    record.canRetry = false;
+    record.retryDisabledReason = '平台内部操作记录仅用于全链路追踪，不支持重放';
   } else {
     record.canRetry = false;
     record.retryDisabledReason = '入站调用由来源系统发起，重试责任在来源系统，STP 侧不重放报文';
@@ -212,11 +269,14 @@ function decorate(row) {
   record.targetSystemLabel = systemLabel(record.targetSystem);
   record.resultStatusLabel = outbound
     ? (OUTBOUND_RESULT_LABELS[record.resultStatus] || record.resultStatus)
-    : (INBOUND_RESULT_LABELS[record.resultStatus] || record.resultStatus);
+    : record.direction === 'INTERNAL'
+      ? (INTERNAL_RESULT_LABELS[record.resultStatus] || record.resultStatus)
+      : (INBOUND_RESULT_LABELS[record.resultStatus] || record.resultStatus);
   return record;
 }
 
 async function listSystemLogs(req, res) {
+  await ensureOperationLogTable();
   const input = inputOf(req);
   const { page, size, offset } = pageOf(input);
   const { sql, params } = unionSql(input);
@@ -231,5 +291,19 @@ async function listSystemLogs(req, res) {
 
 router.get('/', wrap(listSystemLogs));
 router.post('/queryPage', wrap(listSystemLogs));
+
+/** 平台操作日志详情 */
+router.get('/operations/:id', wrap(async (req, res) => {
+  await ensureOperationLogTable();
+  const id = Number(req.params.id);
+  const [row] = await query('SELECT * FROM operation_log WHERE deleted = 0 AND id = ?', [id]);
+  if (!row) throw errNotFound('平台操作日志不存在');
+  const record = withCamelKeys(row);
+  record.direction = 'INTERNAL';
+  record.directionLabel = DIRECTION_LABELS.INTERNAL;
+  record.bizTypeLabel = BIZ_TYPE_LABELS[record.bizType] || record.bizName || record.bizType;
+  record.resultStatusLabel = INTERNAL_RESULT_LABELS[record.resultStatus] || record.resultStatus;
+  ok(res, record);
+}));
 
 module.exports = router;

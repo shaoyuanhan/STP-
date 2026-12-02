@@ -19,6 +19,7 @@ const MODULES = [
       { code: 'carriers:create', name: '新增' },
       { code: 'carriers:edit', name: '编辑' },
       { code: 'carriers:status', name: '启用/停用' },
+      { code: 'carriers:freight-rules', name: '计费标准配置' },
       { code: 'carriers:export', name: '导出' },
     ],
   },

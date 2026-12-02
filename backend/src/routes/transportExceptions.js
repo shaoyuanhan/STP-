@@ -8,6 +8,7 @@ const { requireAuth } = require('../services/security');
 const { loadAccess, applyTaskScope } = require('../services/access');
 const { createExceptionReviewOutbound } = require('../services/exceptionReviewOutbound');
 const { delayMinutes } = require('../services/taskEstimate');
+const { logRequestOperation } = require('../services/operationLogger');
 
 const router = Router();
 router.use(requireAuth(['ADMIN']));
@@ -175,6 +176,7 @@ router.get('/', wrap(listExceptions));
 router.post('/queryPage', wrap(listExceptions));
 
 router.post('/:id/review', wrap(async (req, res) => {
+  const startedAt = Date.now();
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) throw errParam('异常记录 ID 不正确');
   const access = await accessOf(req);
@@ -257,7 +259,18 @@ router.post('/:id/review', wrap(async (req, res) => {
     return { row: rows[0], idempotent: false };
   });
 
-  ok(res, { ...viewOf(reviewed.row), idempotent: reviewed.idempotent },
+  const responsePayload = { ...viewOf(reviewed.row), idempotent: reviewed.idempotent };
+  if (!reviewed.idempotent) {
+    void logRequestOperation(req, {
+      bizType: 'TASK_EXCEPTION_REVIEW',
+      bizName: '异常审批',
+      bizNo: reviewed.row?.task_no || reviewed.row?.report_no || String(id),
+      operator: cutStr(req.auth?.name || '系统管理员', 64),
+      responseBody: responsePayload,
+      startedAt,
+    });
+  }
+  ok(res, responsePayload,
     reviewed.idempotent ? '该异常已审批，返回已审批结果' : result === 'APPROVED' ? '审批通过' : '已驳回');
 }));
 

@@ -21,6 +21,7 @@ const { createManualTasks, parseExpected } = require('../services/manualTaskCrea
 const { checkWmsStock } = require('../services/wmsStock');
 const { batchDispatchSkipReason, shouldSyncDestination, chooseRouteMileage } = require('../services/taskOrigin');
 const { calcCarrierPlanFreight, calcDefaultPlanFreight } = require('../freightCalc');
+const { logRequestOperation } = require('../services/operationLogger');
 
 const router = Router();
 
@@ -584,7 +585,7 @@ router.put('/:id/route', wrap(async (req, res) => {
 
   for (const taskId of result.refreshIds) scheduleRemainingRefresh(taskId);
 
-  ok(res, {
+  const responsePayload = {
     task_id: result.task.id,
     task_no: result.task.task_no,
     status: 'WAIT_DISPATCH',
@@ -599,7 +600,15 @@ router.put('/:id/route', wrap(async (req, res) => {
     plan_freight: result.estimatedFreight,
     crm_plan_freight: result.task.crm_plan_freight,
     predicted_arrive_time: result.predicted,
-  }, `${sectionLabel}保存成功`);
+  };
+  void logRequestOperation(req, {
+    bizType: 'TASK_ROUTE_EDIT',
+    bizName: '编辑起终点',
+    bizNo: result.task.task_no,
+    operator,
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, `${sectionLabel}保存成功`);
 }));
 
 // ============ 手工单编辑（仅待派单；VIN 只读，换车走取消+重建） ============
@@ -738,14 +747,22 @@ router.put('/:id', wrap(async (req, res) => {
 
   for (const taskId of result.refreshIds) scheduleRemainingRefresh(taskId);
 
-  ok(res, {
+  const responsePayload = {
     task_id: id,
     task_no: result.taskNo,
     status: 'WAIT_DISPATCH',
     version: result.version,
     route_mileage: result.routeMileage,
     predicted_arrive_time: result.predicted,
-  }, '手工任务编辑成功');
+  };
+  void logRequestOperation(req, {
+    bizType: 'MANUAL_TASK_EDIT',
+    bizName: '编辑手工任务',
+    bizNo: result.taskNo,
+    operator,
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, '手工任务编辑成功');
 }));
 
 // ============ 手工建单：库存预检 / 创建 / 取消 ============
@@ -758,7 +775,19 @@ router.post('/wms-stock-check', wrap(async (req, res) => {
 
 router.post('/', wrap(async (req, res) => {
   await requirePerm(req, 'tasks:create');
-  const result = await createManualTasks(req.body, operatorNameOf(req));
+  const startedAt = Date.now();
+  const operator = operatorNameOf(req);
+  const result = await createManualTasks(req.body, operator);
+  for (const t of result.tasks || []) {
+    void logRequestOperation(req, {
+      bizType: 'MANUAL_TASK_CREATE',
+      bizName: '手工创建发运任务',
+      bizNo: t.task_no,
+      operator,
+      responseBody: t,
+      startedAt,
+    });
+  }
   ok(res, result, `已创建 ${result.tasks.length} 个发运任务`);
 }));
 
@@ -832,7 +861,7 @@ router.post('/dispatch', wrap(async (req, res) => {
     return { task, carrier, carrierId, planFreight: finalPlanFreight, calc, dispatchPayload, systemEta, version: Number(task.version) + 1 };
   });
 
-  ok(res, {
+  const responsePayload = {
     task_id: Number(task_id),
     task_no: result.task.task_no,
     status: 'DISPATCHED',
@@ -844,7 +873,15 @@ router.post('/dispatch', wrap(async (req, res) => {
     freight_calc: result.calc,
     system_estimated_arrive_time: result.systemEta,
     dispatch_payload: result.dispatchPayload,
-  }, dispatchSuccessText(result.task, result.carrier.carrier_name));
+  };
+  void logRequestOperation(req, {
+    bizType: 'TASK_DISPATCH',
+    bizName: '派单',
+    bizNo: result.task.task_no,
+    operator: operatorNameOf(req),
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, dispatchSuccessText(result.task, result.carrier.carrier_name));
 }));
 
 // ============ 批量派单（契约 5.4：batch_no 同批相同，返回 dispatched/total_freight/skipped） ============
@@ -925,14 +962,22 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
     }
   });
 
-  ok(res, {
+  const responsePayload = {
     dispatched,
     total_freight: Number(totalFreight.toFixed(2)), // 成功单计划运费（参考价）合计
     carrier_id: resolvedCarrier ? Number(resolvedCarrier.id) : null,
     external_carrier_id: resolvedCarrier?.external_carrier_id ?? null,
     dispatch_payloads: dispatchPayloads,
     skipped,
-  }, `批量派单完成：成功 ${dispatched} 单` + (skipped.length ? `，跳过 ${skipped.length} 单` : '') + (manualCount ? `，其中 ${manualCount} 单为手工单，已同步狮桥、不下发 WMS` : '') + (trialCount ? `，其中 ${trialCount} 单为试用车，已同步狮桥、不下发 WMS` : ''));
+  };
+  void logRequestOperation(req, {
+    bizType: 'TASK_BATCH_DISPATCH',
+    bizName: '批量派单',
+    bizNo: dispatchPayloads.map((p) => p.taskNo).filter(Boolean).join('、') || null,
+    operator: operatorNameOf(req),
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, `批量派单完成：成功 ${dispatched} 单` + (skipped.length ? `，跳过 ${skipped.length} 单` : '') + (manualCount ? `，其中 ${manualCount} 单为手工单，已同步狮桥、不下发 WMS` : '') + (trialCount ? `，其中 ${trialCount} 单为试用车，已同步狮桥、不下发 WMS` : ''));
 }));
 
 // ============ 取消派单（仅已派单即司机未接单 -> 待派单，契约 3.1/5.4） ============
@@ -970,12 +1015,20 @@ router.post('/dispatch/cancel', wrap(async (req, res) => {
     return { task, version: Number(task.version) + 1 };
   });
 
-  ok(res, {
+  const responsePayload = {
     task_id: Number(task_id),
     task_no: result.task.task_no,
     status: 'WAIT_DISPATCH',
     version: result.version,
-  }, '已取消派单，任务回退到「待派单」，并同步狮桥取消');
+  };
+  void logRequestOperation(req, {
+    bizType: 'TASK_CANCEL_DISPATCH',
+    bizName: '取消派单',
+    bizNo: result.task.task_no,
+    operator: operatorNameOf(req),
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, '已取消派单，任务回退到「待派单」，并同步狮桥取消');
 }));
 
 // ============ 改派（仅已派单，更换承运商，状态仍为已派单） ============
@@ -1025,7 +1078,7 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     return { task, carrier, carrierId, planFreight: finalPlanFreight, calc, dispatchPayload, systemEta, version: Number(task.version) + 1 };
   });
 
-  ok(res, {
+  const responsePayload = {
     task_id: Number(task_id),
     task_no: result.task.task_no,
     status: 'DISPATCHED',
@@ -1037,7 +1090,15 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     freight_calc: result.calc,
     system_estimated_arrive_time: result.systemEta,
     dispatch_payload: result.dispatchPayload,
-  }, `改派成功：${result.carrier.carrier_name}，原派单已同步狮桥取消`);
+  };
+  void logRequestOperation(req, {
+    bizType: 'TASK_REASSIGN',
+    bizName: '改派',
+    bizNo: result.task.task_no,
+    operator: operatorNameOf(req),
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, `改派成功：${result.carrier.carrier_name}，原派单已同步狮桥取消`);
 }));
 
 // 必须排在 /dispatch/cancel 之后，否则「dispatch」会被当成任务 id
@@ -1068,6 +1129,15 @@ router.post('/:id/cancel', wrap(async (req, res) => {
     });
     return { task_id: task.id, task_no: task.task_no, status: 'CANCELLED', version: Number(task.version) + 1, idempotent: false };
   });
+  if (!result.idempotent) {
+    void logRequestOperation(req, {
+      bizType: 'MANUAL_TASK_CANCEL',
+      bizName: '取消手工任务',
+      bizNo: result.task_no,
+      operator,
+      responseBody: result,
+    });
+  }
   ok(res, result, result.idempotent ? '该任务已取消' : '手工任务已取消');
 }));
 

@@ -20,6 +20,7 @@ import PhoneInput from '@/components/PhoneInput.vue'
 import DetailSection from '@/components/DetailSection.vue'
 import FreightRulesModal from './FreightRulesModal.vue'
 import { createCarrier, exportCarriers, getCarrier, listCarriers, updateCarrier, updateCarrierStatus } from '@/services/carriers'
+import { can } from '@/services/portal'
 import { dateOnly, datetime, formatPhone } from '@/utils/format'
 import type { Carrier, CarrierPayload, CarrierQuery, CarrierStatus } from '@/types/api'
 
@@ -204,11 +205,13 @@ const columns: DataTableColumns<Carrier> = [
           { size: 'small', quaternary: true, type: 'primary', onClick: () => openForm(row) },
           { default: () => '编辑' },
         ),
-        h(
-          NButton,
-          { size: 'small', quaternary: true, type: 'info', onClick: () => openFreightRules(row) },
-          { default: () => '计费标准' },
-        ),
+        can('carriers:freight-rules')
+          ? h(
+              NButton,
+              { size: 'small', quaternary: true, type: 'info', onClick: () => openFreightRules(row) },
+              { default: () => '计费标准' },
+            )
+          : null,
         h(
           NButton,
           {
@@ -433,7 +436,7 @@ async function confirmStatusChange() {
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <div class="table-toolbar__actions">
-          <n-button @click="openDefaultFreightRules">默认计费标准</n-button>
+          <n-button v-if="can('carriers:freight-rules')" @click="openDefaultFreightRules">默认计费标准</n-button>
           <n-button :loading="exporting" @click="handleExport">导出</n-button>
           <n-button type="primary" @click="openForm(null)">新增承运商</n-button>
         </div>

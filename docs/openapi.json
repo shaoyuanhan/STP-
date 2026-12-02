@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车为提车地合肥或临沂 1 天、其余 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
-    "version": "2.14.0"
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车为提车地合肥或临沂 1 天、其余 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
+    "version": "2.15.0"
   },
   "servers": [
     {
@@ -3561,6 +3561,144 @@
           }
         },
         "deprecated": true
+      }
+    },
+    "/api/external/shipping-tasks/exception": {
+      "post": {
+        "tags": [
+          "10 外部接口·狮桥物流"
+        ],
+        "summary": "⑬ 运输异常上报",
+        "description": "承运商上报运输异常，STP 记录后等待异常审批。orderNo、taskNo、applyNo 至少传一个，优先按 orderNo 定位任务；requestNo 为外部请求编号并作为幂等键，重复上报返回首次处理结果；reportNo 不由外部传入，由 STP 按 YC+yyyyMMdd+6 位每日序列号自动生成。仅 WAIT_DISPATCH、DISPATCHED、CARRIER_ACCEPTED、PICKED、OUTBOUND、IN_TRANSIT 状态允许上报，任务到达或结束后返回 D0001。同路径另挂 POST /api/external/sq/shipping-tasks/exception。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "requestNo",
+                  "exceptionType",
+                  "delayDays",
+                  "reason",
+                  "reportTime"
+                ],
+                "properties": {
+                  "orderNo": {
+                    "type": "string",
+                    "description": "订单号（推荐，一车一单唯一标识；orderNo、taskNo、applyNo 至少传一个）",
+                    "title": "订单号"
+                  },
+                  "taskNo": {
+                    "type": "string",
+                    "description": "任务单号（兼容定位方式）",
+                    "title": "任务单号"
+                  },
+                  "applyNo": {
+                    "type": "string",
+                    "description": "发运申请号（兼容定位方式；一车多单时须改用 orderNo）",
+                    "title": "发运申请号"
+                  },
+                  "exceptionType": {
+                    "type": "string",
+                    "enum": [
+                      "发运前异常",
+                      "在途异常",
+                      "签收异常"
+                    ],
+                    "description": "异常类型",
+                    "title": "异常类型"
+                  },
+                  "delayDays": {
+                    "type": "number",
+                    "minimum": 0,
+                    "multipleOf": 0.5,
+                    "description": "申报延期天数，须为大于或等于 0 的半天的整数倍",
+                    "title": "申报延期天数"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "异常原因",
+                    "title": "异常原因"
+                  },
+                  "reporter": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "上报人，选填",
+                    "title": "上报人"
+                  },
+                  "reportTime": {
+                    "type": "string",
+                    "description": "上报时间，YYYY-MM-DD HH:mm:ss，不得晚于当前时间",
+                    "title": "上报时间"
+                  },
+                  "attachments": {
+                    "type": "array",
+                    "description": "异常附件地址数组，仅支持 http(s) 或 /static/ 站内文件地址",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "异常附件"
+                  },
+                  "requestNo": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "外部请求编号，必填且作为幂等键",
+                    "title": "请求编号"
+                  }
+                }
+              },
+              "example": {
+                "orderNo": "ORD202612020001",
+                "exceptionType": "在途异常",
+                "delayDays": 1.5,
+                "reason": "运输途中车辆故障，预计延期 1.5 天",
+                "reporter": "狮桥物流",
+                "reportTime": "2026-12-02 10:00:00",
+                "attachments": [
+                  "/static/exception/SQ-REQ-20261202-001.jpg"
+                ],
+                "requestNo": "SQ-REQ-20261202-001"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "异常上报结果；重复 requestNo 时 idempotent=true 并返回首次处理结果，reportNo 为 STP 自动生成的异常编号",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "异常上报成功，等待 STP 审批",
+                  "data": {
+                    "id": 1001,
+                    "reportNo": "YC20261202000001",
+                    "taskId": 101,
+                    "taskNo": "FY202612020001",
+                    "exceptionType": "在途异常",
+                    "delayDays": 1.5,
+                    "status": "PENDING",
+                    "reportTime": "2026-12-02 10:00:00",
+                    "version": 0,
+                    "idempotent": false,
+                    "requestNo": "SQ-REQ-20261202-001"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A0001 requestNo 等必填项缺失、异常类型不支持、延期天数不是半天的整数倍、附件地址或时间格式错误"
+          },
+          "404": {
+            "description": "D0002 orderNo/taskNo/applyNo 对应任务不存在"
+          },
+          "409": {
+            "description": "D0001 任务已到达或已结束，不允许再上报运输异常"
+          }
+        }
       }
     },
     "/api/external/shipping-tasks/accept": {

@@ -15,6 +15,7 @@
  *   狮桥 ⑫ POST /shipping-tasks/pickup          司机提车（CARRIER_ACCEPTED→PICKED，含提车照片）
  *   狮桥 ⑫ POST /shipping-tasks/arrive          司机到达（IN_TRANSIT→ARRIVED，回填实际运费/里程）
  *   狮桥 ⑫ POST /shipping-tasks/finish          司机完结（ARRIVED→FINISHED）
+ *   狮桥 ⑬ POST /shipping-tasks/exception       运输异常上报（requestNo 幂等，STP 生成 YC 异常编号）
  *   CRM  ⑭ POST /esign/sign-status              电子签签署状态同步（全量透传 CRM 原文状态；一签多 VIN 推进活跃明细行，仅「已完成签署」回填 sign_time）
  *
  * 统一定位（契约第 6 节）：优先 applyNo（发运申请号，CRM 业务主键），兼容 taskNo；都无 → A0001。
@@ -993,12 +994,12 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
 
 router.post(['/shipping-tasks/exception', '/sq/shipping-tasks/exception'], wrap(async (req, res) => {
   const b = req.body || {};
-  const reportNo = String(b.reportNo || '').trim();
+  const requestNo = String(b.requestNo || '').trim();
   const exceptionType = String(b.exceptionType || '').trim();
   const reason = String(b.reason || '').trim();
   const reporter = cutStr(String(b.reporter || '').trim(), 64) || null;
-  if (!reportNo) throw errParam('异常编号 reportNo 必填');
-  if (reportNo.length > 64) throw errParam('异常编号 reportNo 不能超过 64 字');
+  if (!requestNo) throw errParam('请求编号 requestNo 必填');
+  if (requestNo.length > 64) throw errParam('请求编号 requestNo 不能超过 64 字');
   if (!exceptionType) throw errParam('异常类型 exceptionType 必填');
   if (exceptionType.length > 64) throw errParam('异常类型 exceptionType 不能超过 64 字');
   if (!EXCEPTION_TYPES.includes(exceptionType)) throw errParam(`异常类型仅支持${EXCEPTION_TYPES.join('、')}`);
@@ -1022,23 +1023,25 @@ router.post(['/shipping-tasks/exception', '/sq/shipping-tasks/exception'], wrap(
     const [existingRows] = await conn.query(
       `SELECT e.*, t.task_no FROM transport_exception e
        LEFT JOIN shipping_task t ON t.id = e.task_id
-       WHERE e.report_no = ? FOR UPDATE`,
-      [reportNo]
+       WHERE e.request_no = ? FOR UPDATE`,
+      [requestNo]
     );
     if (existingRows.length) return { ...existingRows[0], idempotent: true };
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
     if (!PRE_ARRIVAL_TASK_STATUSES.includes(task.status)) {
       throw errState('任务已到达或已结束，不允许再上报运输异常');
     }
+    const reportNo = await nextSeq('YC', conn);
     const [inserted] = await conn.query(
       `INSERT INTO transport_exception
-        (report_no, task_id, exception_type, delay_days, reason, reporter, report_time, attachments)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [reportNo, task.id, exceptionType, Number(b.delayDays), reason, reporter, reportTime, attachments.length ? JSON.stringify(attachments) : null]
+        (report_no, request_no, task_id, exception_type, delay_days, reason, reporter, report_time, attachments)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [reportNo, requestNo, task.id, exceptionType, Number(b.delayDays), reason, reporter, reportTime, attachments.length ? JSON.stringify(attachments) : null]
     );
     return {
       id: inserted.insertId,
       report_no: reportNo,
+      request_no: requestNo,
       task_id: task.id,
       task_no: task.task_no,
       exception_type: exceptionType,
@@ -1053,6 +1056,7 @@ router.post(['/shipping-tasks/exception', '/sq/shipping-tasks/exception'], wrap(
   ok(res, {
     id: result.id,
     reportNo: result.report_no,
+    requestNo: result.request_no,
     taskId: result.task_id,
     taskNo: result.task_no,
     exceptionType: result.exception_type,

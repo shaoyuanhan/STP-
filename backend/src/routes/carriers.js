@@ -8,6 +8,9 @@ const { query, withTransaction, nextSeq } = require('../db');
 const { wrap, ok, errParam, errBiz, errNotFound, pageOf, pageData, queryOf, assertPhone } = require('../helpers');
 const { sendXlsx, text, dateTime, phoneText } = require('../exporter');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
+const { logRequestOperation } = require('../services/operationLogger');
+const { requireAuth } = require('../services/security');
+const { loadAccess } = require('../services/access');
 const {
   DEFAULT_CARRIER_ID,
   formatRuleLabel,
@@ -18,6 +21,17 @@ const {
 } = require('../freightCalc');
 
 const router = Router();
+
+function requireFreightRulePerm() {
+  return wrap(async (req, res, next) => {
+    const access = await loadAccess(req.auth.sub);
+    if (!access.permissions.includes('carriers:freight-rules')) {
+      throw errBiz('当前角色没有计费标准配置权限');
+    }
+    req.access = access;
+    next();
+  });
+}
 
 /** 列表与导出共用的筛选条件（名称/编码/联系人/电话/第三方ID/状态） */
 function carrierWhere(q) {
@@ -169,7 +183,7 @@ router.get('/freight-rules/default', wrap(async (req, res) => {
 }));
 
 /** 保存默认阶梯计费模板（全量覆盖 carrier_id = 0） */
-router.put('/freight-rules/default', wrap(async (req, res) => {
+router.put('/freight-rules/default', requireAuth(['ADMIN']), requireFreightRulePerm(), wrap(async (req, res) => {
   const rules = normalizeFreightRules(req.body?.rules ?? []);
   if (!rules.length) throw errParam('默认阶梯计费标准至少保留一个区间');
 
@@ -185,7 +199,15 @@ router.put('/freight-rules/default', wrap(async (req, res) => {
   });
 
   const saved = await getDefaultFreightRules();
-  ok(res, saved.map(mapFreightRule), '默认计费标准保存成功');
+  const mapped = saved.map(mapFreightRule);
+  void logRequestOperation(req, {
+    bizType: 'DEFAULT_FREIGHT_RULE_SAVE',
+    bizName: '默认计费标准变更',
+    bizNo: 'DEFAULT',
+    operator: req.auth?.name || req.auth?.username || '系统管理员',
+    responseBody: mapped,
+  });
+  ok(res, mapped, '默认计费标准保存成功');
 }));
 
 /** 承运商详情：在途与到达的任务号分开列。在途晚点不进到达晚点、超时和准点率。 */
@@ -336,8 +358,11 @@ router.get('/:id/freight-rules', wrap(async (req, res) => {
 }));
 
 /** 保存承运商计费标准（全量覆盖） */
-router.put('/:id/freight-rules', wrap(async (req, res) => {
+router.put('/:id/freight-rules', requireAuth(['ADMIN']), requireFreightRulePerm(), wrap(async (req, res) => {
   const id = Number(req.params.id);
+  if (req.access?.carriers && req.access.carriers !== 'ALL' && !req.access.carriers.includes(id)) {
+    throw errBiz('无权配置该承运商的计费标准');
+  }
   const [carrier] = await query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [id]);
   if (!carrier) throw errNotFound('承运商不存在');
 
@@ -354,19 +379,19 @@ router.put('/:id/freight-rules', wrap(async (req, res) => {
   });
 
   const saved = await getCarrierFreightRules(id);
-  ok(res, {
+  const responsePayload = {
     carrier_id: carrier.id,
     carrier_name: carrier.carrier_name,
-    rules: saved.map((r) => ({
-      id: r.id,
-      carrier_id: r.carrier_id,
-      min_mileage: Number(r.min_mileage),
-      max_mileage: r.max_mileage == null ? null : Number(r.max_mileage),
-      unit_price: Number(r.unit_price),
-      sort_order: Number(r.sort_order),
-      rule_label: formatRuleLabel(r),
-    })),
-  }, '计费标准保存成功');
+    rules: saved.map(mapFreightRule),
+  };
+  void logRequestOperation(req, {
+    bizType: 'CARRIER_FREIGHT_RULE_SAVE',
+    bizName: '承运商计费标准变更',
+    bizNo: carrier.carrier_name,
+    operator: req.auth?.name || req.auth?.username || '系统管理员',
+    responseBody: responsePayload,
+  });
+  ok(res, responsePayload, '计费标准保存成功');
 }));
 
 /** 按承运商计费标准与里程试算计划运费 */

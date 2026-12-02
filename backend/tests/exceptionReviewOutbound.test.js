@@ -8,10 +8,11 @@ const {
   createExceptionReviewOutbound,
 } = require('../src/services/exceptionReviewOutbound');
 const { PRE_ARRIVAL_TASK_STATUSES } = require('../src/helpers');
+const { nextSeq } = require('../src/db');
 const { calculateApprovedTaskTiming } = require('../src/routes/transportExceptions');
 
 const exception = {
-  report_no: 'YC202611130001',
+  report_no: 'YC20261113000001',
   status: 'APPROVED',
   before_predicted_arrive_time: '2026-11-15 18:00:00',
   approved_arrive_time: '2026-11-16 12:00:00',
@@ -28,6 +29,19 @@ test('异常上报仅开放到实际到达前', () => {
   assert.equal(PRE_ARRIVAL_TASK_STATUSES.includes('ARRIVED'), false);
   assert.equal(PRE_ARRIVAL_TASK_STATUSES.includes('FINISHED'), false);
   assert.equal(PRE_ARRIVAL_TASK_STATUSES.includes('CANCELLED'), false);
+});
+
+test('异常编号按日期和六位每日序列生成', async () => {
+  const conn = {
+    query: async (sql) => {
+      if (sql.startsWith('UPDATE sys_sequences')) return [{ affectedRows: 1 }];
+      if (sql === 'SELECT LAST_INSERT_ID() AS v') return [[{ v: 7 }]];
+      throw new Error(`未预期的 SQL：${sql}`);
+    },
+  };
+  const reportNo = await nextSeq('YC', conn);
+  assert.match(reportNo, /^YC\d{14}$/);
+  assert.equal(reportNo.slice(-6), '000007');
 });
 
 test('已到达任务审批通过后按核准预测时间重算延期分钟', () => {
@@ -54,7 +68,7 @@ test('核准预测时间不早于实际到达时清空延期分钟', () => {
 
 test('审批回传报文保留审批前后预测时间与审批信息', () => {
   assert.deepEqual(buildExceptionReviewPayload(exception, task), {
-    reportNo: 'YC202611130001',
+    reportNo: 'YC20261113000001',
     taskNo: 'FY202611130001',
     result: 'APPROVED',
     beforePredictedArriveTime: '2026-11-15 18:00:00',

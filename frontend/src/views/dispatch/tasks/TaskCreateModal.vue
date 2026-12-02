@@ -29,6 +29,8 @@ interface VehicleRow {
   engineConfig: string
   cabinType: string
   planFreight: string
+  /** 计划运费是否为按默认阶梯自动填入的值（自动值随里程重算更新，手动输入后不覆盖） */
+  freightAuto?: boolean
   mileage: string
   mileageStatus: '' | 'loading' | 'ready' | 'failed'
   mileageToken: number
@@ -397,6 +399,10 @@ let mileageTimer: number | undefined
 function blankMileage(row: VehicleRow) {
   row.mileage = ''
   row.mileageStatus = ''
+  if (row.freightAuto) {
+    row.planFreight = ''
+    row.freightAuto = false
+  }
 }
 
 function restoreStoredMileage(row: VehicleRow) {
@@ -441,6 +447,7 @@ async function fillAllMileages() {
         }
         row.mileage = String(km)
         row.mileageStatus = 'ready'
+        autoFillPlanFreight(row)
       }
     }),
   )
@@ -483,6 +490,18 @@ function predictedArriveText(row: VehicleRow): string {
   return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:${pad(arrival.getMinutes())}`
 }
 
+/** 新建任务：里程测算完成后按默认阶梯单价自动填入计划运费；手动修改过的值不覆盖，自动值随里程重算更新 */
+function autoFillPlanFreight(row: VehicleRow) {
+  if (isEdit.value) return
+  if (row.planFreight.trim() !== '' && !row.freightAuto) return
+  const km = Number(row.mileage)
+  if (!Number.isFinite(km) || km <= 0) return
+  const calc = calcDefaultFreight(km)
+  if (!calc) return
+  row.planFreight = String(calc.freight)
+  row.freightAuto = true
+}
+
 /** 默认阶梯模板：起终点编辑后、或 CRM 未传计划运费时，按预计里程计算预计运费 */
 const defaultFreightRules = ref<CarrierFreightRule[]>([])
 
@@ -493,6 +512,8 @@ async function loadDefaultFreightRules() {
   } catch {
     defaultFreightRules.value = []
   }
+  // 模板晚于里程测算返回时，补填新建行尚未计算的自动运费
+  if (!isEdit.value) vehicles.value.forEach(autoFillPlanFreight)
 }
 
 function calcDefaultFreight(km: number): { freight: number; unitPrice: number } | null {
@@ -752,12 +773,14 @@ watch(() => props.show, (visible) => {
   resetForm()
   if (!visible) return
   void loadRegions()
+  void loadDefaultFreightRules()
   if (isEdit.value) void loadEditDetail()
 })
 
 onMounted(() => {
   if (!props.show) return
   void loadRegions()
+  void loadDefaultFreightRules()
   if (isEdit.value) void loadEditDetail()
 })
 
@@ -921,12 +944,22 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
     title: '计划运费',
     key: 'planFreight',
     width: 112,
-    render: (row) => h(NInput, {
-      value: row.planFreight,
-      placeholder: '元',
-      disabled: crm,
-      onUpdateValue: (value: string) => { row.planFreight = value },
-    }),
+    render: (row) => {
+      const input = h(NInput, {
+        value: row.planFreight,
+        placeholder: '元',
+        disabled: crm,
+        onUpdateValue: (value: string) => {
+          row.planFreight = value
+          row.freightAuto = false
+        },
+      })
+      if (crm || edit) return input
+      return h(NTooltip, { trigger: 'hover' }, {
+        trigger: () => input,
+        default: () => '按系统测算里程×默认阶梯单价自动填入，可手动修改；指派承运商后按承运商计费标准重算',
+      })
+    },
   },
   ...(edit ? [{
     title: '系统测算运费',

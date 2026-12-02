@@ -12,17 +12,19 @@ const MAX_BODY_LENGTH = 8000;
 
 const ENDPOINT_META = [
   { match: /^\/(crm\/)?shipping-tasks\/receive$/, biz_type: 'TASK_RECEIVE', api_name: '发运任务下发', source: 'CRM' },
+  { match: /^\/trial-tasks\/receive$/, biz_type: 'TASK_RECEIVE', api_name: '试用车任务下发', source: 'CRM' },
   { match: /^\/(crm\/)?shipping-tasks\/cancel-check$/, biz_type: 'TASK_CANCEL_CHECK', api_name: '取消校验', source: 'CRM' },
   { match: /^\/(crm\/)?shipping-tasks\/cancel$/, biz_type: 'TASK_CANCEL', api_name: '发运任务取消', source: 'CRM' },
   { match: /^\/(crm\/)?esign\/sync$/, biz_type: 'ESIGN_SYNC', api_name: '电子签同步', source: 'CRM' },
-  { match: /^\/sq\/esign\/receipt-sync$/, biz_type: 'RECEIPT_SYNC', api_name: '回单同步', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?esign\/receipt-sync$/, biz_type: 'RECEIPT_SYNC', api_name: '回单同步', source: 'SHIQIAO' },
   { match: /^\/(sq\/)?drivers\/(sync|batch-sync)$/, biz_type: 'DRIVER_SYNC', api_name: '司机信息同步', source: 'SHIQIAO' },
   { match: /^\/(sq\/)?tracking\/report$/, biz_type: 'TRACKING_REPORT', api_name: '在途点位上报', source: 'SHIQIAO' },
-  { match: /^\/sq\/shipping-tasks\/accept$/, biz_type: 'TASK_ACCEPT', api_name: '承运商接单上报', source: 'SHIQIAO' },
-  { match: /^\/sq\/shipping-tasks\/cancel-accept$/, biz_type: 'TASK_CANCEL_ACCEPT', api_name: '承运商取消接单上报', source: 'SHIQIAO' },
-  { match: /^\/sq\/shipping-tasks\/pickup$/, biz_type: 'TASK_PICKUP', api_name: '提车上报', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?shipping-tasks\/accept$/, biz_type: 'TASK_ACCEPT', api_name: '承运商接单上报', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?shipping-tasks\/cancel-accept$/, biz_type: 'TASK_CANCEL_ACCEPT', api_name: '承运商取消接单上报', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?shipping-tasks\/pickup$/, biz_type: 'TASK_PICKUP', api_name: '提车上报', source: 'SHIQIAO' },
   { match: /^\/(sq\/)?shipping-tasks\/exception$/, biz_type: 'TASK_EXCEPTION', api_name: '运输异常上报', source: 'SHIQIAO' },
-  { match: /^\/sq\/shipping-tasks\/arrive$/, biz_type: 'DRIVER_ARRIVE', api_name: '司机到达上报', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?shipping-tasks\/arrive$/, biz_type: 'DRIVER_ARRIVE', api_name: '司机到达上报', source: 'SHIQIAO' },
+  { match: /^\/(sq\/)?shipping-tasks\/finish$/, biz_type: 'TASK_FINISH', api_name: '司机完结上报', source: 'SHIQIAO' },
   { match: /^\/wms\/outbound-status$/, biz_type: 'OUTBOUND_STATUS', api_name: '出库状态推送', source: 'WMS' },
 ];
 

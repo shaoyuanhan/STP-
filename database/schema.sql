@@ -333,8 +333,8 @@ CREATE TABLE `freight_bill` (
 
 CREATE TABLE `transport_exception` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `report_no` VARCHAR(64) NOT NULL COMMENT '异常编号,全局唯一;司机端按YC+年月日+4位每日流水生成',
-  `request_no` VARCHAR(64) DEFAULT NULL COMMENT '司机端请求编号,重复提交幂等键',
+  `report_no` VARCHAR(64) NOT NULL COMMENT '异常编号,全局唯一;按YC+年月日+6位每日流水生成',
+  `request_no` VARCHAR(64) DEFAULT NULL COMMENT '外部系统/司机端请求编号,重复提交幂等键',
   `task_id` BIGINT UNSIGNED NOT NULL COMMENT '发运任务ID',
   `exception_type` VARCHAR(64) NOT NULL COMMENT '异常类型:发运前异常/在途异常/签收异常',
   `delay_days` DECIMAL(5,1) NOT NULL DEFAULT 0 COMMENT '申报延期天数，0.5 表示半天',
@@ -638,5 +638,28 @@ CREATE TABLE `inbound_call_log` (
   KEY `idx_icl_biz_no` (`biz_no`),
   KEY `idx_icl_status` (`result_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='入站调用日志表';
+
+-- ---------------------------------------------------------------------
+-- 19. operation_log 平台内部操作日志表
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `operation_log` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `biz_type` VARCHAR(64) NOT NULL COMMENT '业务类型编码',
+  `biz_name` VARCHAR(64) NOT NULL COMMENT '业务操作名称',
+  `biz_no` VARCHAR(128) DEFAULT NULL COMMENT '业务单号(任务单号/批次号等)',
+  `operator` VARCHAR(64) DEFAULT NULL COMMENT '操作人',
+  `request_body` MEDIUMTEXT DEFAULT NULL COMMENT '请求参数/变更摘要JSON',
+  `response_body` MEDIUMTEXT DEFAULT NULL COMMENT '返回结果JSON',
+  `result_status` VARCHAR(16) NOT NULL DEFAULT 'SUCCESS' COMMENT '操作结果:SUCCESS-成功,FAIL-失败',
+  `error_message` VARCHAR(500) DEFAULT NULL COMMENT '失败原因',
+  `duration` INT DEFAULT NULL COMMENT '处理耗时,毫秒',
+  `source_ip` VARCHAR(64) DEFAULT NULL COMMENT '来源IP',
+  `create_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作时间',
+  `deleted` TINYINT NOT NULL DEFAULT 0 COMMENT '是否删除:0-未删除,1-已删除',
+  PRIMARY KEY (`id`),
+  KEY `idx_ol_biz_no` (`biz_no`),
+  KEY `idx_ol_biz_type` (`biz_type`),
+  KEY `idx_ol_create_at` (`create_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台内部操作日志表';
 
 SET FOREIGN_KEY_CHECKS = 1;

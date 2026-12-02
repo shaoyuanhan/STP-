@@ -6,10 +6,10 @@ import PageTable from '@/components/PageTable.vue'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import DetailSection from '@/components/DetailSection.vue'
-import { listSystemLogs } from '@/services/systemLogs'
+import { getOperationLog, listSystemLogs } from '@/services/systemLogs'
 import { getOutboundRecord, retryOutboundRecord } from '@/services/outboundRecords'
 import { getInboundCall } from '@/services/inboundLogs'
-import type { InboundCallLog, OutboundRetryRecord, SystemLogEntry, SystemLogQuery } from '@/types/api'
+import type { InboundCallLog, OperationLogDetail, OutboundRetryRecord, SystemLogEntry, SystemLogQuery } from '@/types/api'
 import { datetime } from '@/utils/format'
 
 interface PageTableHandle {
@@ -50,9 +50,23 @@ const INBOUND_BIZ_TYPES: Record<string, string> = {
   TASK_CANCEL_ACCEPT: '承运商取消接单上报',
   TASK_PICKUP: '提车上报',
   TASK_EXCEPTION: '运输异常上报',
+  TASK_FINISH: '司机完结上报',
   OUTBOUND_STATUS: '出库状态推送',
 }
-const BIZ_TYPE_LABELS: Record<string, string> = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES }
+const INTERNAL_BIZ_TYPES: Record<string, string> = {
+  MANUAL_TASK_CREATE: '手工创建发运任务',
+  MANUAL_TASK_EDIT: '编辑手工任务',
+  TASK_ROUTE_EDIT: '编辑起终点',
+  MANUAL_TASK_CANCEL: '取消手工任务',
+  TASK_DISPATCH: '派单',
+  TASK_BATCH_DISPATCH: '批量派单',
+  TASK_REASSIGN: '改派',
+  TASK_CANCEL_DISPATCH: '取消派单',
+  TASK_EXCEPTION_REVIEW: '异常审批',
+  CARRIER_FREIGHT_RULE_SAVE: '承运商计费标准变更',
+  DEFAULT_FREIGHT_RULE_SAVE: '默认计费标准变更',
+}
+const BIZ_TYPE_LABELS: Record<string, string> = { ...OUTBOUND_BIZ_TYPES, ...INBOUND_BIZ_TYPES, ...INTERNAL_BIZ_TYPES }
 // 筛选下拉展示接口名称：外呼＝请求地址，入站＝接口中文名
 const API_NAME_LABELS: Record<string, string> = { ...OUTBOUND_API_NAMES, ...INBOUND_BIZ_TYPES }
 
@@ -78,10 +92,15 @@ const INBOUND_RESULT_META = {
   SUCCESS: { label: '处理成功', type: 'success' },
   FAIL: { label: '处理失败', type: 'error' },
 } as const
+const INTERNAL_RESULT_META = {
+  SUCCESS: { label: '操作成功', type: 'success' },
+  FAIL: { label: '操作失败', type: 'error' },
+} as const
 
 const directionOptions = [
   { value: 'OUTBOUND', label: '外呼' },
   { value: 'INBOUND', label: '入站' },
+  { value: 'INTERNAL', label: '平台操作' },
 ]
 const bizTypeOptions: SelectOption[] = [
   {
@@ -95,6 +114,12 @@ const bizTypeOptions: SelectOption[] = [
     label: '入站',
     key: 'group-inbound',
     children: Object.entries(INBOUND_BIZ_TYPES).map(([value, label]) => ({ value, label })),
+  },
+  {
+    type: 'group',
+    label: '平台操作',
+    key: 'group-internal',
+    children: Object.entries(INTERNAL_BIZ_TYPES).map(([value, label]) => ({ value, label })),
   },
 ]
 const resultOptions = [
@@ -117,9 +142,10 @@ const applied = ref<AppliedQuery>({ _t: 0 })
 
 const detailOpen = ref(false)
 const detailLoading = ref(false)
-const detailDirection = ref<'OUTBOUND' | 'INBOUND'>('OUTBOUND')
+const detailDirection = ref<'OUTBOUND' | 'INBOUND' | 'INTERNAL'>('OUTBOUND')
 const outboundDetail = ref<OutboundRetryRecord | null>(null)
 const inboundDetail = ref<InboundCallLog | null>(null)
+const operationDetail = ref<OperationLogDetail | null>(null)
 const retrying = ref(false)
 
 function bizTypeLabel(value?: string | null) {
@@ -131,15 +157,22 @@ function systemLabel(value?: string | null) {
 }
 
 function directionTag(value: string) {
-  const isOutbound = value === 'OUTBOUND'
-  return h(NTag, { size: 'small', type: isOutbound ? 'info' : 'default', bordered: false }, {
-    default: () => (isOutbound ? '外呼' : '入站'),
-  })
+  if (value === 'OUTBOUND') {
+    return h(NTag, { size: 'small', type: 'info', bordered: false }, { default: () => '外呼' })
+  }
+  if (value === 'INTERNAL') {
+    return h(NTag, { size: 'small', type: 'success', bordered: false }, { default: () => '平台操作' })
+  }
+  return h(NTag, { size: 'small', type: 'default', bordered: false }, { default: () => '入站' })
 }
 
 function resultMeta(row: SystemLogEntry) {
   if (row.direction === 'OUTBOUND') {
     return OUTBOUND_STATUS_META[(row.resultStatus || '') as keyof typeof OUTBOUND_STATUS_META]
+      || { label: row.resultStatus || '-', type: 'default' as const }
+  }
+  if (row.direction === 'INTERNAL') {
+    return INTERNAL_RESULT_META[(row.resultStatus || '') as keyof typeof INTERNAL_RESULT_META]
       || { label: row.resultStatus || '-', type: 'default' as const }
   }
   return INBOUND_RESULT_META[(row.resultStatus || '') as keyof typeof INBOUND_RESULT_META]
@@ -167,7 +200,7 @@ function nextRetryCell(row: SystemLogEntry) {
 }
 
 function durationCell(row: SystemLogEntry) {
-  if (row.direction !== 'INBOUND') return '-'
+  if (row.direction === 'OUTBOUND') return '-'
   return row.duration != null ? `${row.duration} ms` : '-'
 }
 
@@ -217,9 +250,12 @@ async function openDetail(row: SystemLogEntry) {
   detailDirection.value = row.direction
   outboundDetail.value = null
   inboundDetail.value = null
+  operationDetail.value = null
   try {
     if (row.direction === 'OUTBOUND') {
       outboundDetail.value = await getOutboundRecord(row.id)
+    } else if (row.direction === 'INTERNAL') {
+      operationDetail.value = await getOperationLog(row.id)
     } else {
       inboundDetail.value = await getInboundCall(row.id)
     }
@@ -309,6 +345,13 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
     key: 'targetSystemLabel',
     width: 110,
     render: (row) => row.targetSystemLabel || systemLabel(row.targetSystem),
+  },
+  {
+    title: '操作人',
+    key: 'createName',
+    width: 100,
+    ellipsis: { tooltip: true },
+    render: (row) => row.createName || '-',
   },
   {
     title: '接口/地址',
@@ -525,6 +568,39 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
             <section v-if="inboundDetail.responseBody" class="payload-section">
               <h3>响应报文</h3>
               <pre>{{ prettyJson(inboundDetail.responseBody) }}</pre>
+            </section>
+          </template>
+
+          <template v-else-if="detailDirection === 'INTERNAL' && operationDetail">
+            <DetailSection title="操作信息" :column="2">
+              <n-descriptions-item label="方向">平台操作</n-descriptions-item>
+              <n-descriptions-item label="操作人">{{ operationDetail.operator || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="业务类型">{{ operationDetail.bizTypeLabel || bizTypeLabel(operationDetail.bizType) }}</n-descriptions-item>
+              <n-descriptions-item label="业务单号">{{ operationDetail.bizNo || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="结果">
+                <n-tag :type="INTERNAL_RESULT_META[operationDetail.resultStatus].type" size="small" :bordered="false">
+                  {{ INTERNAL_RESULT_META[operationDetail.resultStatus].label }}
+                </n-tag>
+              </n-descriptions-item>
+              <n-descriptions-item label="耗时">{{ operationDetail.duration != null ? `${operationDetail.duration} ms` : '-' }}</n-descriptions-item>
+              <n-descriptions-item label="来源IP">{{ operationDetail.sourceIp || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="操作时间">{{ datetime(operationDetail.createAt) }}</n-descriptions-item>
+              <n-descriptions-item
+                v-if="operationDetail.errorMessage"
+                label="失败原因"
+                :span="2"
+              >
+                <span class="error-text">{{ operationDetail.errorMessage }}</span>
+              </n-descriptions-item>
+            </DetailSection>
+
+            <section v-if="operationDetail.requestBody" class="payload-section">
+              <h3>请求参数</h3>
+              <pre>{{ prettyJson(operationDetail.requestBody) }}</pre>
+            </section>
+            <section v-if="operationDetail.responseBody" class="payload-section">
+              <h3>返回结果</h3>
+              <pre>{{ prettyJson(operationDetail.responseBody) }}</pre>
             </section>
           </template>
         </n-spin>

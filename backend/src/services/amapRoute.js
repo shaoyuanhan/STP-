@@ -157,8 +157,15 @@ async function geocodeAddress(address) {
   if (!value) return null;
   const cached = geocodeCache.get(value);
   if (cached && cached.expireAt > Date.now()) return cached.coordinate;
-  const data = await amapGet('/v3/geocode/geo', { address: value });
-  const location = data?.geocodes?.[0]?.location;
+  let data = await amapGet('/v3/geocode/geo', { address: value });
+  let location = data?.geocodes?.[0]?.location;
+  if (!location) {
+    const cleaned = stripAddressModifiers(value);
+    if (cleaned && cleaned !== value && cleaned.length >= 4) {
+      data = await amapGet('/v3/geocode/geo', { address: cleaned });
+      location = data?.geocodes?.[0]?.location;
+    }
+  }
   if (!location) return null;
   const [lng, lat] = String(location).split(',');
   const coordinate = toCoordinate(lng, lat);
@@ -197,14 +204,90 @@ function containsCharsInOrder(text, keyword) {
   return true;
 }
 
-function isRelevantAddressTip(tip, keyword) {
+function addressTipTexts(tip) {
   const district = amapText(tip?.district);
   const address = amapText(tip?.address);
   const name = amapText(tip?.name);
   return [
     `${district}${address}${name}`,
     `${name}${district}${address}`,
-  ].some((text) => containsCharsInOrder(normalizeSearchText(text), keyword));
+  ].map(normalizeSearchText);
+}
+
+/** 字序覆盖率：关键词中有多大比例的字符能按顺序在文本中命中 */
+function charsInOrderScore(text, keyword) {
+  if (!keyword.length) return 0;
+  let offset = 0;
+  let matched = 0;
+  for (const char of keyword) {
+    const index = text.indexOf(char, offset);
+    if (index < 0) continue;
+    matched += 1;
+    offset = index + 1;
+  }
+  return matched / keyword.length;
+}
+
+/** 口头描述与微信/地图定位中的相对方位、距离修饰词 */
+const ADDRESS_FILLER_WORDS = /(往东走|往西走|往南走|往北走|往东|往西|往南|往北|向东|向西|向南|向北|朝东|朝西|朝南|朝北|路东|路西|路南|路北|东侧|西侧|南侧|北侧|东面|西面|南面|北面|附近|旁边|对面)/g;
+const ADDRESS_PAREN_DISTANCE = /[(（][^()（）]*(?:步行|距离?|约?\d+(?:\.\d+)?\s*(?:米|m)|[东南西北][侧方向角面边])[^()（）]*[)）]/gi;
+const ADDRESS_DIRECTION_DISTANCE = /(?:交叉口|路口)?(?:正|偏)?(?:东南|东北|西南|西北|东|西|南|北)(?:方向|侧|面|角|边)?(?:约|大概)?\d+(?:\.\d+)?\s*(?:米|m)(?:左右|上下|处|以内)?/gi;
+const ADDRESS_TAIL_DISTANCE = /(?:约|大概)?\d+(?:\.\d+)?\s*(?:米|m)(?:左右|上下|处|以内)?(?=$|[，,、\s])/gi;
+
+/** 剥离地址中的相对方位与米数修饰（如“东50米”“（步行110米）”），保留主体地址 */
+function stripAddressModifiers(value) {
+  return String(value || '')
+    .replace(ADDRESS_PAREN_DISTANCE, '')
+    .replace(ADDRESS_DIRECTION_DISTANCE, '')
+    .replace(ADDRESS_TAIL_DISTANCE, '')
+    .replace(ADDRESS_FILLER_WORDS, '')
+    .replace(/[，,、\s]+$/g, '')
+    .trim();
+}
+
+/** 降级关键词序列：完整关键词 → 去方位/米数修饰词 → 剥离省市区前缀（适合整段粘贴的地址）→ 尾部逐步截短 */
+function fallbackAddressKeywords(keyword) {
+  const attempts = [];
+  const push = (value) => {
+    const text = String(value || '').trim();
+    if (text.length >= 2 && !attempts.includes(text)) attempts.push(text);
+  };
+  push(keyword);
+  const cleaned = stripAddressModifiers(keyword);
+  push(cleaned);
+  const base = cleaned || String(keyword || '').trim();
+  const withoutRegion = base.replace(/^[^省市区县]{1,8}省(?:[^市区县]{1,8}市)?(?:[^区县]{1,8}[区县旗])?/, '').trim()
+    || base.replace(/^[^市区县]{1,8}市(?:[^区县]{1,8}[区县旗])?/, '').trim();
+  if (withoutRegion && withoutRegion !== base) {
+    push(withoutRegion);
+    const poiTail = withoutRegion.replace(/^.*?(?:大道|大街|路|街|巷|号)/, '').trim();
+    if (poiTail.length >= 3) push(poiTail);
+  }
+  for (let length = base.length - 2; length >= 4 && attempts.length < 5; length -= 2) {
+    push(base.slice(0, length));
+  }
+  return attempts.slice(0, 5);
+}
+
+/** 过滤并规范化高德提示；minScore < 1 时按字序覆盖率宽松匹配并按相关度排序 */
+function filterAddressTips(tips, normalizedKeyword, { limit, minScore = 1 } = {}) {
+  const seen = new Set();
+  const list = [];
+  for (const tip of tips) {
+    const texts = addressTipTexts(tip);
+    const score = minScore >= 1
+      ? (texts.some((text) => containsCharsInOrder(text, normalizedKeyword)) ? 1 : 0)
+      : Math.max(0, ...texts.map((text) => charsInOrderScore(text, normalizedKeyword)));
+    if (score < minScore) continue;
+    const item = normalizeAddressTip(tip);
+    if (!item) continue;
+    const key = `${item.formatted_address}|${item.longitude},${item.latitude}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ item, score });
+  }
+  if (minScore < 1) list.sort((a, b) => b.score - a.score);
+  return list.slice(0, limit).map(({ item }) => item);
 }
 
 function normalizeAddressTip(tip) {
@@ -241,28 +324,89 @@ function normalizeAddressTip(tip) {
 async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
   const normalizedKeyword = normalizeSearchText(keyword);
   if (!normalizedKeyword) return [];
-  const params = { keywords: String(keyword || '').trim() };
   const cityValue = String(city || '').trim();
-  if (cityValue) {
-    params.city = cityValue;
-    params.citylimit = 'true';
-  }
-  const data = await amapGet('/v3/assistant/inputtips', params);
-  if (!data) return null;
+  const attempts = fallbackAddressKeywords(keyword);
 
-  const seen = new Set();
-  const list = [];
-  for (const tip of Array.isArray(data.tips) ? data.tips : []) {
-    if (!isRelevantAddressTip(tip, normalizedKeyword)) continue;
-    const item = normalizeAddressTip(tip);
-    if (!item) continue;
-    const key = `${item.formatted_address}|${item.longitude},${item.latitude}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    list.push(item);
-    if (list.length >= limit) break;
+  const requestTips = async (kw) => {
+    const params = { keywords: kw };
+    if (cityValue) {
+      params.city = cityValue;
+      params.citylimit = 'true';
+    }
+    const data = await amapGet('/v3/assistant/inputtips', params);
+    if (!data) return null;
+    return Array.isArray(data.tips) ? data.tips : [];
+  };
+
+  // 完整关键词严格匹配，命中直接返回，精准场景行为不变。
+  const firstTips = await requestTips(attempts[0]);
+  if (firstTips === null) return null;
+  const strict = filterAddressTips(firstTips, normalizedKeyword, { limit });
+  if (strict.length) return strict;
+
+  // 降级：聚合「完整关键词覆盖率 ≥60% 的宽松候选」与「去方位词/截短关键词的严格命中」，
+  // 统一按对完整关键词的字序覆盖率排序，让最接近输入描述的候选排在前面。
+  const collected = new Map();
+  const collect = (items) => {
+    for (const item of items) {
+      const key = `${item.formatted_address}|${item.longitude},${item.latitude}`;
+      if (collected.has(key)) continue;
+      const score = charsInOrderScore(normalizeSearchText(item.formatted_address), normalizedKeyword);
+      collected.set(key, { item, score });
+    }
+  };
+  collect(filterAddressTips(firstTips, normalizedKeyword, { limit, minScore: 0.6 }));
+
+  for (const attemptKeyword of attempts.slice(1)) {
+    const tips = await requestTips(attemptKeyword);
+    if (tips === null) return null;
+    collect(filterAddressTips(tips, normalizeSearchText(attemptKeyword), { limit }));
   }
-  return list;
+
+  if (collected.size > 0) {
+    return [...collected.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(({ item }) => item);
+  }
+
+  // 兜底：完整粘贴的“省市区+路名+门店（+方位米数）”在输入提示里经常无结果，改用地理编码接口解析行政区与坐标
+  const rawKeyword = String(keyword || '').trim();
+  const cleanedKeyword = stripAddressModifiers(rawKeyword);
+  let geoData = await amapGet('/v3/geocode/geo', cityValue ? { address: rawKeyword, city: cityValue } : { address: rawKeyword });
+  let geocodes = Array.isArray(geoData?.geocodes) ? geoData.geocodes : [];
+  if (!geocodes.length && cleanedKeyword && cleanedKeyword !== rawKeyword && cleanedKeyword.length >= 4) {
+    geoData = await amapGet('/v3/geocode/geo', cityValue ? { address: cleanedKeyword, city: cityValue } : { address: cleanedKeyword });
+    geocodes = Array.isArray(geoData?.geocodes) ? geoData.geocodes : [];
+  }
+  const fallbackList = [];
+  for (const geo of geocodes.slice(0, limit)) {
+    const region = resolveRegionByAdcode(amapText(geo?.adcode));
+    const [lng, lat] = amapText(geo?.location).split(',');
+    const coordinate = toCoordinate(lng, lat);
+    if (!region || !coordinate) continue;
+    const formatted = amapText(geo.formatted_address) || String(keyword || '').trim();
+    // 地理编码对无意义输入会模糊返回无关行政区，按关键词字序覆盖率过滤，避免误导性候选
+    if (charsInOrderScore(normalizeSearchText(formatted), normalizedKeyword) < 0.5) continue;
+    const prefix = `${region.province_name}${region.city_name}${region.district_name}`;
+    const stripped = formatted.startsWith(prefix) ? formatted.slice(prefix.length) : formatted;
+    const detail = stripped || amapText(geo.street) || formatted;
+    fallbackList.push({
+      id: null,
+      name: detail,
+      detail_address: detail,
+      formatted_address: formatted,
+      area: `${region.province_name}|${region.city_name}|${region.district_name}`,
+      region_codes: [region.province_code, region.city_code, region.district_code],
+      province: region.province_name,
+      city: region.city_name,
+      district: region.district_name,
+      adcode: region.district_code,
+      longitude: coordinate[0],
+      latitude: coordinate[1],
+    });
+  }
+  return fallbackList;
 }
 
 function fullAddress(area, address, fallback = '') {

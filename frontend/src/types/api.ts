@@ -319,11 +319,32 @@ export interface InboundCallLog {
   createAt: string
 }
 
-// 系统日志统一列表（外呼记录＋入站调用合并，一个业务单号可检索两个方向的全部接口调用）
+// 系统日志 · 平台内部操作（/api/systemLogs/operations/:id，只查不可重试）
+
+export interface OperationLogDetail {
+  id: number
+  direction: 'INTERNAL'
+  directionLabel: string
+  bizType: string
+  bizTypeLabel: string
+  bizName: string
+  bizNo?: string | null
+  operator?: string | null
+  requestBody?: string | null
+  responseBody?: string | null
+  resultStatus: 'SUCCESS' | 'FAIL'
+  resultStatusLabel: string
+  errorMessage?: string | null
+  duration?: number | null
+  sourceIp?: string | null
+  createAt: string
+}
+
+// 系统日志统一列表（外呼记录＋入站调用＋平台操作合并，一个业务单号可检索全链路）
 
 export interface SystemLogEntry {
   id: number
-  direction: 'OUTBOUND' | 'INBOUND'
+  direction: 'OUTBOUND' | 'INBOUND' | 'INTERNAL'
   directionLabel: string
   bizType: string
   bizTypeLabel: string

@@ -123,16 +123,26 @@ function handleAddressInput(value: string | null) {
   }, 300)
 }
 
+const TRAILING_MODIFIER_RE = /(?:[(（][^()（）]*(?:步行|距离?|约?\d+(?:\.\d+)?\s*(?:米|m)|[东南西北][侧方向角面边])[^()（）]*[)）]|(?:交叉口|路口)?(?:正|偏)?(?:东南|东北|西南|西北|东|西|南|北)(?:方向|侧|面|角|边)?(?:约|大概)?\d+(?:\.\d+)?\s*(?:米|m)(?:左右|上下|处|以内)?|(?:往|向|朝)[东南西北](?:走)?|路[东南西北]|[东南西北][侧面]|附近|旁边|对面)+$/i
+
+function extractTrailingModifier(raw: string): string {
+  const match = raw.trim().match(TRAILING_MODIFIER_RE)
+  return match ? match[0].trim() : ''
+}
+
 function handleAddressSelect(value: string) {
   const suggestion = addressSuggestions.value.find((item) => item.formatted_address === value)
   if (!suggestion) return
+  const suffix = extractTrailingModifier(props.model.address)
   suppressAddressSearch = true
   addressRequestId += 1
   if (addressTimer) clearTimeout(addressTimer)
   addressLoading.value = false
   addressSearched.value = false
   addressError.value = ''
-  props.model.address = suggestion.detail_address
+  props.model.address = suffix && !suggestion.detail_address.endsWith(suffix)
+    ? `${suggestion.detail_address}${suffix}`
+    : suggestion.detail_address
   props.model.region = suggestion.adcode
   addressSuggestions.value = []
   setTimeout(() => {
