@@ -5,8 +5,17 @@
  * 页面优先用后端 message 作为成功提示，message 为空或占位（'success'）时才用前端兜底文案。
  */
 
-import { download, get, postEnvelope, request } from './http'
-import type { ApiEnvelope, Carrier, CarrierPayload, CarrierQuery, PageResult } from '@/types/api'
+import { download, get, post, postEnvelope, request } from './http'
+import type {
+  ApiEnvelope,
+  Carrier,
+  CarrierFreightCalcResult,
+  CarrierFreightRule,
+  CarrierFreightRulesResult,
+  CarrierPayload,
+  CarrierQuery,
+  PageResult,
+} from '@/types/api'
 
 /** 承运商分页列表（list 含 driver_count 关联启用司机数） */
 export function listCarriers(query: CarrierQuery = {}): Promise<PageResult<Carrier>> {
@@ -73,4 +82,47 @@ export function updateCarrierStatus(id: number, status: 1 | 0): Promise<ApiEnvel
     data: { status },
     envelope: true,
   })
+}
+
+/** 获取默认阶梯计费模板 */
+export function getDefaultFreightRules(): Promise<CarrierFreightRule[]> {
+  return get<CarrierFreightRule[]>('/carriers/freight-rules/default')
+}
+
+/** 保存默认阶梯计费模板 */
+export function saveDefaultFreightRules(
+  rules: CarrierFreightRule[],
+): Promise<ApiEnvelope<CarrierFreightRule[]>> {
+  return request<ApiEnvelope<CarrierFreightRule[]>>({
+    url: '/carriers/freight-rules/default',
+    method: 'PUT',
+    data: { rules },
+    envelope: true,
+  })
+}
+
+/** 获取承运商计费标准 */
+export function getCarrierFreightRules(id: number): Promise<CarrierFreightRulesResult> {
+  return get<CarrierFreightRulesResult>(`/carriers/${id}/freight-rules`)
+}
+
+/** 保存承运商计费标准 */
+export function saveCarrierFreightRules(
+  id: number,
+  rules: CarrierFreightRule[],
+): Promise<ApiEnvelope<CarrierFreightRulesResult>> {
+  return request<ApiEnvelope<CarrierFreightRulesResult>>({
+    url: `/carriers/${id}/freight-rules`,
+    method: 'PUT',
+    data: { rules },
+    envelope: true,
+  })
+}
+
+/** 按承运商计费标准与里程试算计划运费 */
+export function calculateCarrierFreight(
+  id: number,
+  payload: { mileage?: number | string; task_id?: number; rules?: CarrierFreightRule[] },
+): Promise<CarrierFreightCalcResult> {
+  return post<CarrierFreightCalcResult>(`/carriers/${id}/calculate-freight`, payload)
 }

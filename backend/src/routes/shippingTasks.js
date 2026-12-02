@@ -20,6 +20,7 @@ const { refreshRemainingMinutes, predictedArriveTime, systemEstimatedArriveTime,
 const { createManualTasks, parseExpected } = require('../services/manualTaskCreate');
 const { checkWmsStock } = require('../services/wmsStock');
 const { batchDispatchSkipReason, shouldSyncDestination, chooseRouteMileage } = require('../services/taskOrigin');
+const { calcCarrierPlanFreight, calcDefaultPlanFreight } = require('../freightCalc');
 
 const router = Router();
 
@@ -204,7 +205,7 @@ function taskSelect(nowText) {
          (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
          (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
          t.ship_location, t.pickup_address, t.start_longitude, t.start_latitude, t.end_longitude, t.end_latitude,
-         t.delivery_address, t.plan_freight, t.mileage, t.route_mileage, t.actual_mileage, c.carrier_name, d.driver_name,
+         t.delivery_address, t.plan_freight, t.crm_plan_freight, t.mileage, t.route_mileage, t.endpoints_changed, t.actual_mileage, c.carrier_name, d.driver_name,
          t.plan_pickup_date, t.estimated_arrive_time, t.system_estimated_arrive_time, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time, t.cancel_time,
          t.predicted_arrive_time, t.remaining_minutes, t.delay_minutes,
          t.status, t.task_source, t.task_type, t.wms_stock_status, t.need_esign, t.create_time, t.version,
@@ -440,17 +441,22 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
     const routeMileage = chooseRouteMileage(driven, sibling.mileage);
     if (routeMileage == null) throw errBiz(`暂时无法计算同申请任务 ${sibling.task_no} 的路线里程，终点未保存`);
     const predicted = predictedArriveTime(sibling.create_time, routeMileage, sibling.pickup_area, destination.deliveryArea);
+    const estimatedFreight = (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? sibling.plan_freight;
     await conn.query(
       `UPDATE shipping_task
           SET delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
-              end_longitude = ?, end_latitude = ?, route_mileage = ?, predicted_arrive_time = ?,
+              end_longitude = ?, end_latitude = ?, route_mileage = ?, predicted_arrive_time = ?, plan_freight = ?,
               endpoints_changed = 1, version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         destination.deliveryArea, destination.deliveryAddress, destination.receiverName, destination.receiverPhone,
-        destination.end[0], destination.end[1], routeMileage, predicted,
+        destination.end[0], destination.end[1], routeMileage, predicted, estimatedFreight,
         operator, sibling.id, sibling.version,
       ],
+    );
+    await conn.query(
+      'UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = ? WHERE task_id = ? AND deleted = 0',
+      [estimatedFreight, operator, sibling.id],
     );
     await writeStatusLog(conn, {
       taskId: sibling.id,
@@ -526,22 +532,32 @@ router.put('/:id/route', wrap(async (req, res) => {
     };
 
     const shipLocation = editPickup ? (pickupAddress || task.ship_location) : task.ship_location;
+    // 起终点变化后预计运费按新里程×默认阶梯单价重算；CRM 计划运费(crm_plan_freight)保持不变。
+    const estimatedFreight = pickupChanged || deliveryChanged
+      ? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? task.plan_freight
+      : task.plan_freight;
     await conn.query(
       `UPDATE shipping_task
           SET pickup_area = ?, pickup_address = ?, pickup_contact = ?, pickup_phone = ?,
               ship_location = ?,
               delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
               start_longitude = ?, start_latitude = ?, end_longitude = ?, end_latitude = ?,
-              route_mileage = ?, predicted_arrive_time = ?,
+              route_mileage = ?, predicted_arrive_time = ?, plan_freight = ?,
               endpoints_changed = IF(? = 1, 1, endpoints_changed), version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
       [
         pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
         start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
-        routeMileage, predicted, pickupChanged || deliveryChanged ? 1 : 0, operator, task.id, task.version,
+        routeMileage, predicted, estimatedFreight, pickupChanged || deliveryChanged ? 1 : 0, operator, task.id, task.version,
       ]
     );
+    if (pickupChanged || deliveryChanged) {
+      await conn.query(
+        'UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = ? WHERE task_id = ? AND deleted = 0',
+        [estimatedFreight, operator, task.id],
+      );
+    }
     if (editPickup) {
       await conn.query(
         'UPDATE shipping_task_vehicle SET ship_location = ? WHERE task_id = ? AND deleted = 0',
@@ -560,10 +576,10 @@ router.put('/:id/route', wrap(async (req, res) => {
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
       operator,
-      remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；路线预算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+      remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；系统测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；系统测算运费：${task.plan_freight ?? '—'} → ${estimatedFreight ?? '—'}；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     const refreshIds = pickupChanged || deliveryChanged ? [task.id, ...siblingIds] : [];
-    return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted, refreshIds };
+    return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted, estimatedFreight, refreshIds };
   });
 
   for (const taskId of result.refreshIds) scheduleRemainingRefresh(taskId);
@@ -580,6 +596,8 @@ router.put('/:id/route', wrap(async (req, res) => {
     end_latitude: result.end?.[1] ?? null,
     mileage: result.task.mileage,
     route_mileage: result.routeMileage,
+    plan_freight: result.estimatedFreight,
+    crm_plan_freight: result.task.crm_plan_freight,
     predicted_arrive_time: result.predicted,
   }, `${sectionLabel}保存成功`);
 }));
@@ -652,6 +670,8 @@ router.put('/:id', wrap(async (req, res) => {
       { pickupChanged, deliveryChanged },
     );
     const shipLocation = pickupAddress || task.ship_location;
+    // 手工单未填计划运费时，按里程×默认阶梯单价计算预计运费。
+    const estimatedFreight = planFreight ?? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? null;
 
     const before = {
       customerName: task.customer_name, applyNo: task.apply_no, orderNo: vehicle.order_no,
@@ -669,7 +689,7 @@ router.put('/:id', wrap(async (req, res) => {
       region, salesPerson, salesPhone, expectedPickup: expected, remark,
       factory, pickupArea, pickupAddress, pickupContact, pickupPhone,
       deliveryArea, deliveryAddress, receiverName, receiverPhone,
-      vehicleModel, engineConfig, cabinType, planFreight,
+      vehicleModel, engineConfig, cabinType, planFreight: estimatedFreight,
     };
 
     await conn.query(
@@ -688,7 +708,7 @@ router.put('/:id', wrap(async (req, res) => {
         pickupArea, pickupAddress, pickupContact, pickupPhone, shipLocation,
         deliveryArea, deliveryAddress, receiverName, receiverPhone,
         start?.[0] ?? null, start?.[1] ?? null, end?.[0] ?? null, end?.[1] ?? null,
-        routeMileage, predicted, planFreight, pickupChanged || deliveryChanged ? 1 : 0,
+        routeMileage, predicted, estimatedFreight, pickupChanged || deliveryChanged ? 1 : 0,
         operator, task.id, task.version,
       ],
     );
@@ -696,7 +716,7 @@ router.put('/:id', wrap(async (req, res) => {
       `UPDATE shipping_task_vehicle
           SET order_no = ?, vehicle_model = ?, engine_config = ?, cabin_type = ?, plan_freight = ?, ship_location = ?, update_name = ?
         WHERE task_id = ? AND deleted = 0`,
-      [orderNo, vehicleModel, engineConfig, cabinType, planFreight, shipLocation, operator, task.id],
+      [orderNo, vehicleModel, engineConfig, cabinType, estimatedFreight, shipLocation, operator, task.id],
     );
     await writeStatusLog(conn, {
       taskId: task.id,
@@ -705,7 +725,7 @@ router.put('/:id', wrap(async (req, res) => {
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
       operator,
-      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；路线预算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；系统测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     return {
       taskNo: task.task_no,
@@ -746,6 +766,17 @@ function dispatchEta(task, at) {
   return systemEstimatedArriveTime(at, task.mileage, task.route_mileage, task.pickup_area);
 }
 
+/** 派单/改派计算承运商运费时的有效里程：优先路线预算里程，其次 CRM 计划里程 */
+function effectiveTaskMileage(task) {
+  const routeKm = Number(task?.route_mileage);
+  return Number.isFinite(routeKm) && routeKm > 0 ? routeKm : task?.mileage;
+}
+
+/** 仅当无上游计划运费或已修改起终点时，派单/改派才按承运商阶梯规则重算计划运费 */
+function shouldRecalcFreightOnDispatch(task) {
+  return task?.crm_plan_freight == null || Number(task?.endpoints_changed) === 1;
+}
+
 function dispatchSuccessText(task, carrierName) {
   if (task.task_type === 'TRIAL') {
     return `派单成功，已同步狮桥发运系统（试用车不下发 WMS）（${carrierName}）`;
@@ -770,23 +801,35 @@ router.post('/dispatch', wrap(async (req, res) => {
     if (task.status !== 'WAIT_DISPATCH') throw errState(`仅「待派单」状态的任务可以派单，当前状态不允许该操作`);
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
+    const useCarrierCalc = shouldRecalcFreightOnDispatch(task);
+    const calc = useCarrierCalc ? await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn) : null;
+    const finalPlanFreight = useCarrierCalc ? (calc?.plan_freight ?? task.plan_freight) : task.crm_plan_freight;
     const dispatchedAt = shanghaiNowText();
     const systemEta = dispatchEta(task, dispatchedAt);
-    const dispatchPayload = buildSQDispatchPayload({ ...task, system_estimated_arrive_time: systemEta }, carrier);
+    const dispatchPayload = buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier);
 
     await conn.query(
-      `UPDATE shipping_task SET carrier_id = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
-      [carrierId, systemEta, task.id, task.version]
+      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
+      [carrierId, finalPlanFreight, systemEta, task.id, task.version]
     );
+    if (calc?.plan_freight != null) {
+      await conn.query(
+        `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = '系统管理员' WHERE task_id = ? AND deleted = 0`,
+        [calc.plan_freight, task.id]
+      );
+    }
     await writeDispatchRecord(conn, {
       taskId: task.id, taskNo: task.task_no, action: 'DISPATCH', carrierId,
       dispatchPerson: '系统管理员', remark: remark?.toString().trim() || null,
     });
     await writeStatusLog(conn, {
       taskId: task.id, taskNo: task.task_no, fromStatus: 'WAIT_DISPATCH', toStatus: 'DISPATCHED',
-      source: 'STP', operator: '系统管理员', remark: `派单至承运商：${carrier.carrier_name}`,
+      source: 'STP', operator: '系统管理员',
+      remark: calc
+        ? `派单至承运商：${carrier.carrier_name}（按里程 ${calc.mileage}km × ${calc.unit_price} 计算计划运费 ¥${calc.plan_freight}）`
+        : `派单至承运商：${carrier.carrier_name}`,
     });
-    return { task, carrier, carrierId, dispatchPayload, systemEta, version: Number(task.version) + 1 };
+    return { task, carrier, carrierId, planFreight: finalPlanFreight, calc, dispatchPayload, systemEta, version: Number(task.version) + 1 };
   });
 
   ok(res, {
@@ -797,7 +840,8 @@ router.post('/dispatch', wrap(async (req, res) => {
     carrier_id: result.carrierId,
     carrier_name: result.carrier.carrier_name,
     external_carrier_id: result.carrier.external_carrier_id ?? null,
-    plan_freight: result.task.plan_freight,
+    plan_freight: result.planFreight,
+    freight_calc: result.calc,
     system_estimated_arrive_time: result.systemEta,
     dispatch_payload: result.dispatchPayload,
   }, dispatchSuccessText(result.task, result.carrier.carrier_name));
@@ -850,13 +894,22 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
         continue;
       }
       if (!batchNo) batchNo = await nextSeq('PD', conn); // 批量派单批次号：PD+yyyyMMdd+4 位（同批相同）
+      const useCarrierCalc = shouldRecalcFreightOnDispatch(task);
+      const calc = useCarrierCalc ? await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn) : null;
+      const finalPlanFreight = useCarrierCalc ? (calc?.plan_freight ?? task.plan_freight) : task.crm_plan_freight;
       const systemEta = dispatchEta(task, shanghaiNowText());
-      dispatchPayloads.push(buildSQDispatchPayload({ ...task, system_estimated_arrive_time: systemEta }, carrier));
+      dispatchPayloads.push(buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier));
 
       await conn.query(
-        `UPDATE shipping_task SET carrier_id = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
-        [carrierId, systemEta, task.id, task.version]
+        `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
+        [carrierId, finalPlanFreight, systemEta, task.id, task.version]
       );
+      if (calc?.plan_freight != null) {
+        await conn.query(
+          `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = '系统管理员' WHERE task_id = ? AND deleted = 0`,
+          [calc.plan_freight, task.id]
+        );
+      }
       await writeDispatchRecord(conn, {
         taskId: task.id, taskNo: task.task_no, action: 'DISPATCH', carrierId,
         batchNo, dispatchPerson: '系统管理员', remark: remark?.toString().trim() || null,
@@ -868,7 +921,7 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
       dispatched += 1;
       if (task.task_source === 'MANUAL') manualCount += 1;
       if (task.task_type === 'TRIAL') trialCount += 1;
-      totalFreight += Number(task.plan_freight) || 0;
+      totalFreight += Number(finalPlanFreight) || 0;
     }
   });
 
@@ -940,17 +993,26 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
     if (task.carrier_id === carrierId) throw errBiz('新承运商与原承运商相同，无需改派');
+    const useCarrierCalc = shouldRecalcFreightOnDispatch(task);
+    const calc = useCarrierCalc ? await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn) : null;
+    const finalPlanFreight = useCarrierCalc ? (calc?.plan_freight ?? task.plan_freight) : task.crm_plan_freight;
     const systemEta = dispatchEta(task, shanghaiNowText());
-    const dispatchPayload = buildSQDispatchPayload({ ...task, system_estimated_arrive_time: systemEta }, carrier);
+    const dispatchPayload = buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier);
 
     // 原承运商名称（用于留痕文案）
     const [oldCarrierRows] = await conn.query('SELECT carrier_name FROM carrier WHERE id = ?', [task.carrier_id]);
     const oldName = oldCarrierRows.length ? oldCarrierRows[0].carrier_name : '原承运商';
 
     await conn.query(
-      `UPDATE shipping_task SET carrier_id = ?, system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
-      [carrierId, systemEta, task.id, task.version]
+      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
+      [carrierId, finalPlanFreight, systemEta, task.id, task.version]
     );
+    if (calc?.plan_freight != null) {
+      await conn.query(
+        `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = '系统管理员' WHERE task_id = ? AND deleted = 0`,
+        [calc.plan_freight, task.id]
+      );
+    }
     await writeDispatchRecord(conn, {
       taskId: task.id, taskNo: task.task_no, action: 'REASSIGN', carrierId,
       dispatchPerson: '系统管理员', remark: remark?.toString().trim() || null,
@@ -960,7 +1022,7 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
       source: 'STP', operator: '系统管理员',
       remark: `改派：${oldName} → ${carrier.carrier_name}，原派单已同步狮桥取消并重新下发`,
     });
-    return { task, carrier, carrierId, dispatchPayload, systemEta, version: Number(task.version) + 1 };
+    return { task, carrier, carrierId, planFreight: finalPlanFreight, calc, dispatchPayload, systemEta, version: Number(task.version) + 1 };
   });
 
   ok(res, {
@@ -971,6 +1033,8 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     carrier_id: result.carrierId,
     carrier_name: result.carrier.carrier_name,
     external_carrier_id: result.carrier.external_carrier_id ?? null,
+    plan_freight: result.planFreight,
+    freight_calc: result.calc,
     system_estimated_arrive_time: result.systemEta,
     dispatch_payload: result.dispatchPayload,
   }, `改派成功：${result.carrier.carrier_name}，原派单已同步狮桥取消`);

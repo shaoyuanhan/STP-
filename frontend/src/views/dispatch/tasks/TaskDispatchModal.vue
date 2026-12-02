@@ -14,9 +14,15 @@ import { computed, reactive, ref, watch } from 'vue'
 import type { FormInst, FormRules, SelectOption } from 'naive-ui'
 import { useMessage } from 'naive-ui'
 import MoneyText from '@/components/MoneyText.vue'
-import { listAllCarriers } from '@/services/carriers'
+import { calculateCarrierFreight, listAllCarriers } from '@/services/carriers'
 import { dispatchTask, getShippingTask, reassignDispatch } from '@/services/tasks'
-import type { Carrier, ShippingTask, ShippingTaskDetail, ShippingTaskListItem } from '@/types/api'
+import type {
+  Carrier,
+  CarrierFreightCalcResult,
+  ShippingTask,
+  ShippingTaskDetail,
+  ShippingTaskListItem,
+} from '@/types/api'
 import { buildCarrierOptions, describeApiError, type TaskRowExt } from './shared'
 
 const props = defineProps<{
@@ -101,10 +107,56 @@ const rules: FormRules = {
   },
 }
 
-/** 线路参考价：详情优先，列表行兜底（后端列表 SQL 实际返回 plan_freight） */
-const planFreight = computed(
-  () => detailTask.value?.plan_freight ?? (props.task as TaskRowExt | null)?.plan_freight ?? null,
+/** 上游运费：详情优先，列表行兜底 */
+const upstreamFreight = computed(
+  () => detailTask.value?.crm_plan_freight ?? props.task?.crm_plan_freight ?? null,
 )
+const endpointsChanged = computed(
+  () => Number(detailTask.value?.endpoints_changed ?? props.task?.endpoints_changed) === 1,
+)
+const shouldCalcCarrierFreight = computed(
+  () => upstreamFreight.value == null || endpointsChanged.value,
+)
+const selectedCarrier = computed(
+  () => carriers.value.find((c) => c.id === form.carrier_id) ?? null,
+)
+const taskMileage = computed<number | null>(() => {
+  const detail = detailTask.value
+  const row = props.task
+  const candidates = [detail?.route_mileage, row?.route_mileage, detail?.mileage, row?.mileage]
+  for (const raw of candidates) {
+    const n = Number(raw)
+    if (Number.isFinite(n) && n > 0) return n
+  }
+  return null
+})
+
+const freightCalc = ref<CarrierFreightCalcResult | null>(null)
+const freightCalcLoading = ref(false)
+let calcReqId = 0
+
+async function refreshFreightCalc() {
+  const carrierId = form.carrier_id
+  const mileage = taskMileage.value
+  if (!carrierId || !mileage || !shouldCalcCarrierFreight.value) {
+    freightCalc.value = null
+    return
+  }
+  const reqId = ++calcReqId
+  freightCalcLoading.value = true
+  try {
+    const res = await calculateCarrierFreight(carrierId, { mileage })
+    if (reqId === calcReqId) freightCalc.value = res
+  } catch {
+    if (reqId === calcReqId) freightCalc.value = null
+  } finally {
+    if (reqId === calcReqId) freightCalcLoading.value = false
+  }
+}
+
+watch([() => form.carrier_id, taskMileage, shouldCalcCarrierFreight], () => {
+  refreshFreightCalc()
+})
 
 /** 改派时排除的原承运商 ID：详情 carrier_id 优先，名称唯一兜底 */
 const originalCarrierId = computed<number | null>(() => {
@@ -139,6 +191,7 @@ watch(
     formRef.value?.restoreValidation()
     detailTask.value = null
     allowedActions.value = null
+    freightCalc.value = null
     carriers.value = []
     carrierOptions.value = []
     loadCarriers()
@@ -218,8 +271,12 @@ async function handleSubmit() {
         <n-form-item v-if="isReassign" label="当前承运商">
           <span>{{ task.carrier_name || '-' }}</span>
         </n-form-item>
-        <n-form-item label="线路参考价">
-          <MoneyText :value="planFreight" prefix="¥" bold />
+        <n-form-item label="上游运费">
+          <div class="dispatch-modal__price">
+            <MoneyText v-if="upstreamFreight != null" :value="upstreamFreight" prefix="¥" bold />
+            <span v-else class="dispatch-modal__empty">-</span>
+            <span v-if="taskMileage" class="dispatch-modal__price-note">里程 {{ taskMileage }} km</span>
+          </div>
         </n-form-item>
         <n-form-item label="承运商" path="carrier_id">
           <n-select
@@ -231,6 +288,37 @@ async function handleSubmit() {
             :placeholder="isReassign ? '请选择新的承运商' : '请选择承运商'"
           />
         </n-form-item>
+        <n-form-item v-if="form.carrier_id" label="运输线路">
+          <span class="dispatch-modal__text">{{ selectedCarrier?.cooperation_routes || '-' }}</span>
+        </n-form-item>
+        <template v-if="form.carrier_id && taskMileage">
+          <n-form-item v-if="!shouldCalcCarrierFreight" label="计费说明">
+            <span class="dispatch-modal__price-note">
+              已按上游运费执行，{{ isReassign ? '改派' : '派单' }}后不重新计算
+            </span>
+          </n-form-item>
+          <n-form-item v-else-if="freightCalcLoading" label="计算运费">
+            <span class="dispatch-modal__price-note">正在按承运商标准计算...</span>
+          </n-form-item>
+          <template v-else-if="freightCalc && freightCalc.configured">
+            <n-form-item label="计算运费">
+              <MoneyText :value="freightCalc.plan_freight" prefix="¥" bold class="dispatch-modal__price-amount" />
+            </n-form-item>
+            <n-form-item label="运费计算标准">
+              <n-tag size="small" type="info" :bordered="false">区间 {{ freightCalc.rule_label }}</n-tag>
+            </n-form-item>
+            <n-form-item label="计算公式">
+              <span class="dispatch-modal__price-note">
+                {{ freightCalc.mileage }} km × {{ freightCalc.unit_price }} 元/km，{{ isReassign ? '改派' : '派单' }}后将更新计划运费
+              </span>
+            </n-form-item>
+          </template>
+          <n-form-item v-else label="计算运费">
+            <span class="dispatch-modal__price-note">
+              该承运商未配置计费标准，{{ isReassign ? '改派' : '派单' }}后保留原计划运费
+            </span>
+          </n-form-item>
+        </template>
         <n-form-item label="派单备注">
           <n-input
             v-model:value="form.remark"
@@ -275,5 +363,40 @@ async function handleSubmit() {
 
 .dispatch-modal__select {
   width: 100%;
+}
+
+.dispatch-modal__price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.dispatch-modal__price-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #f7f9fc;
+  border: 1px solid #e6ecf5;
+}
+
+.dispatch-modal__price-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dispatch-modal__price-amount {
+  font-size: 16px;
+  color: #1677ff;
+}
+
+.dispatch-modal__price-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a9099;
 }
 </style>

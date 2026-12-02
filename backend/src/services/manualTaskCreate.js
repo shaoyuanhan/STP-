@@ -9,6 +9,7 @@ const { geocodeAddress, drivingDistanceKm, fullAddress } = require('./amapRoute'
 const { predictedArriveTime } = require('./taskEstimate');
 const { checkWmsStock } = require('./wmsStock');
 const { resolveVehicleOrigin } = require('./taskOrigin');
+const { calcDefaultPlanFreight } = require('../freightCalc');
 
 function text(value, max) {
   const raw = String(value ?? '').trim();
@@ -184,6 +185,8 @@ async function createManualTasks(body, operatorName) {
       }
       const km = Math.round(Number(drivenKm) * 10) / 10;
       // mileage 只留给 CRM 计划里程。手工单没有发运申请，导航结果只写入 route_mileage。
+      // 未填计划运费时按导航里程×默认阶梯单价计算预计运费。
+      const estimatedFreight = vehicle.planFreight ?? (await calcDefaultPlanFreight(km, conn))?.plan_freight ?? null;
       const shipLocation = text(origin.shipLocation, 128) || text(vehiclePickupAddress, 128);
       const storageLocation = text(origin.storageLocation, 128) || text(stock.storageLocation, 128);
       const taskFactory = text(origin.factory, 128) || text(stock.warehouseName, 128);
@@ -211,7 +214,7 @@ async function createManualTasks(body, operatorName) {
           deliveryArea, deliveryAddress, receiverName, receiverPhone, taskFactory, storageLocation,
           vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
           start ? start[0] : null, start ? start[1] : null, end ? end[0] : null, end ? end[1] : null, expected,
-          vehicle.planFreight, null, km, predicted, stock.stockStatus,
+          estimatedFreight, null, km, predicted, stock.stockStatus,
           stock.checkedAt, needEsign, remark, operator, operator,
         ],
       );
@@ -222,7 +225,7 @@ async function createManualTasks(body, operatorName) {
            vehicle_model, engine_config, cabin_type, create_name, update_name)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          taskId, taskNo, vehicle.vin, vehicle.orderNo, vehicle.reportNo, vehicle.planFreight, shipLocation,
+          taskId, taskNo, vehicle.vin, vehicle.orderNo, vehicle.reportNo, estimatedFreight, shipLocation,
           vehicle.vehicleModel, vehicle.engineConfig, vehicle.cabinType, operator, operator,
         ],
       );

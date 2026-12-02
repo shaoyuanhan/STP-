@@ -28,6 +28,7 @@ const {
   EXCEPTION_TYPES, PRE_ARRIVAL_TASK_STATUSES,
 } = require('../helpers');
 const { ensureDriverAccount } = require('../services/driverAccount');
+const { calcDefaultPlanFreight } = require('../freightCalc');
 const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require('../services/taskEstimate');
 const { applyManualPickup } = require('../services/manualTaskPickup');
 const { applyTrialPickup } = require('../services/trialTaskPickup');
@@ -345,16 +346,18 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
           drivenKm = await drivingDistanceKm(startPoint.join(','), endPoint.join(','));
         }
         const routeMileage = chooseRouteMileage(drivenKm, plannedMileage);
+        // CRM 未传计划运费时按里程×默认阶梯单价计算预计运费；crm_plan_freight 始终保留 CRM 原值。
+        const estimatedFreight = planFreight ?? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? null;
         const [inserted] = await conn.query(
           `INSERT INTO shipping_task
             (task_no, task_type, apply_no, order_no, customer_name, company_entity, region, sales_person, sales_phone, delivery_area, delivery_address,
              receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
              ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
-             plan_freight, mileage, route_mileage, need_esign, status, remark, create_name, update_name)
+             plan_freight, crm_plan_freight, mileage, route_mileage, need_esign, status, remark, create_name, update_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
+                   ?, ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
           [taskNo, taskType, applyNo, vehicle.orderNo, cutStr(customerName, 128), companyEntity,
             cutStr(String(b.region ?? '').trim(), 64) || null,
             cutStr(String(b.salesPerson ?? '').trim(), 64) || null,
@@ -365,7 +368,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
             cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车',
             vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
             startPoint?.[0] ?? null, startPoint?.[1] ?? null, endPoint?.[0] ?? null, endPoint?.[1] ?? null, customerExpectedPickupTime,
-            planFreight, plannedMileage, routeMileage, taskType === 'TRIAL' ? 0 : 1, cutStr(String(b.remark ?? '').trim(), 500) || null]
+            estimatedFreight, planFreight, plannedMileage, routeMileage, taskType === 'TRIAL' ? 0 : 1, cutStr(String(b.remark ?? '').trim(), 500) || null]
         );
         const taskId = inserted.insertId;
         await conn.query(
@@ -377,7 +380,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
             vehicle.plateNo || vehicle.plate_no ? cutStr(String(vehicle.plateNo ?? vehicle.plate_no).trim(), 24) : null,
             vehicle.orderNo,
             vehicle.reportNo ? cutStr(String(vehicle.reportNo).trim(), 64) : null,
-            planFreight, shipLocation,
+            estimatedFreight, shipLocation,
             vehicle.vehicleModel ? cutStr(String(vehicle.vehicleModel).trim(), 64) : null,
             vehicle.engineConfig ? cutStr(String(vehicle.engineConfig).trim(), 64) : null,
             vehicle.cabinType ? cutStr(String(vehicle.cabinType).trim(), 32) : null]

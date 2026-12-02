@@ -6,13 +6,14 @@ import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'v
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { NButton, NCheckbox, NForm, NInput, NTooltip, useMessage } from 'naive-ui'
 import { checkWmsStock, createShippingTasks, getShippingTask, updateManualTask, updateTaskRoute } from '@/services/tasks'
+import { getDefaultFreightRules } from '@/services/carriers'
 import { listPickupPointRegions } from '@/services/pickupPoints'
 import { previewRouteKm } from '@/lib/amapRoute'
 import { formatPhone } from '@/utils/format'
 import PhoneInput from '@/components/PhoneInput.vue'
 import RouteAddressFields from './RouteAddressFields.vue'
 import { describeApiError, VERSION_CONFLICT_TIP } from './shared'
-import type { RegionOption, ShippingTaskDetail } from '@/types/api'
+import type { CarrierFreightRule, RegionOption, ShippingTaskDetail } from '@/types/api'
 
 const props = defineProps<{ show: boolean; editTaskId?: number | null }>()
 const emit = defineEmits<{
@@ -320,6 +321,7 @@ let editRequest = 0
 async function loadEditDetail() {
   const taskId = props.editTaskId
   if (taskId == null) return
+  void loadDefaultFreightRules()
   const requestId = ++editRequest
   editLoading.value = true
   editError.value = ''
@@ -457,11 +459,11 @@ function mileageHint(row: VehicleRow): string {
   if (regionCleared.value || !row.mileage) return '省市区或地址不齐时不测算，补全起终点后自动重算'
   if (isEdit.value && endpointsChanged()) {
     return isCrmEdit.value
-      ? '已按新的起终点重算，保存后写入路线预算。CRM 计划里程不变，此处不可手改'
-      : '已按新的起终点重算，保存后写入路线预算。此处不可手改'
+      ? '已按新的起终点重算，保存后写入系统测算里程。上游计划里程不变，此处不可手改'
+      : '已按新的起终点重算，保存后写入系统测算里程。此处不可手改'
   }
   return isCrmEdit.value
-    ? '路线预算里程。修改提车或交付地址后按导航重算。CRM 计划里程不变，此处不可手改'
+    ? '系统测算里程。修改提车或交付地址后按导航重算。上游计划里程不变，此处不可手改'
     : '系统按起终点导航自动测算，不可手改'
 }
 
@@ -479,6 +481,62 @@ function predictedArriveText(row: VehicleRow): string {
   arrival.setSeconds(0, 0)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:${pad(arrival.getMinutes())}`
+}
+
+/** 默认阶梯模板：起终点编辑后、或 CRM 未传计划运费时，按预计里程计算预计运费 */
+const defaultFreightRules = ref<CarrierFreightRule[]>([])
+
+async function loadDefaultFreightRules() {
+  if (defaultFreightRules.value.length) return
+  try {
+    defaultFreightRules.value = await getDefaultFreightRules()
+  } catch {
+    defaultFreightRules.value = []
+  }
+}
+
+function calcDefaultFreight(km: number): { freight: number; unitPrice: number } | null {
+  const rules = defaultFreightRules.value
+  if (!rules.length || !Number.isFinite(km) || km <= 0) return null
+  const sorted = [...rules].sort((a, b) => Number(a.min_mileage) - Number(b.min_mileage))
+  const hit = sorted.find((r) => {
+    const min = Number(r.min_mileage)
+    const max = r.max_mileage == null ? null : Number(r.max_mileage)
+    return (min === 0 ? km >= 0 : km > min) && (max === null || km <= max)
+  })
+  if (!hit) return null
+  return { freight: Number((km * Number(hit.unit_price)).toFixed(2)), unitPrice: Number(hit.unit_price) }
+}
+
+/** 预计运费：未改起终点且已有计划运费时按原值（CRM 计划运费）展示；改了起终点或上游未传时按里程重算 */
+function expectedFreightOf(row: VehicleRow): { text: string; hint: string } {
+  const task = editDetail.value?.task
+  if (!task) return { text: '-', hint: '' }
+  if (task.task_source === 'MANUAL' && row.planFreight.trim() !== '') {
+    const manual = Number(row.planFreight)
+    if (Number.isFinite(manual) && manual >= 0) {
+      return { text: manual.toFixed(2), hint: '手工填写的计划运费' }
+    }
+  }
+  const saved = task.plan_freight === null || task.plan_freight === undefined ? null : Number(task.plan_freight)
+  const needCalc = endpointsChanged() || saved === null
+  if (!needCalc && saved !== null) {
+    return {
+      text: saved.toFixed(2),
+      hint: '上游计划运费。修改提车或交付地址后按新里程与默认阶梯单价重算',
+    }
+  }
+  if (row.mileageStatus === 'loading') return { text: '测算中…', hint: '正在按起终点测算导航里程' }
+  const km = Number(row.mileage)
+  if (!row.mileage || !Number.isFinite(km) || km <= 0) {
+    return { text: '-', hint: '省市区或地址不齐时不测算，补全起终点后自动重算' }
+  }
+  const calc = calcDefaultFreight(km)
+  if (!calc) return { text: '-', hint: '默认阶梯模板未覆盖该里程，保存时由后端重算' }
+  return {
+    text: calc.freight.toFixed(2),
+    hint: `按系统测算里程 × 默认阶梯单价计算（${km}km × ${calc.unitPrice}元/km），保存后写入计划运费`,
+  }
 }
 
 function addVehicle() {
@@ -662,6 +720,33 @@ function close() {
   if (!submitting.value) emit('update:show', false)
 }
 
+let stopDragScroll: (() => void) | null = null
+function onTableMouseDown(event: MouseEvent) {
+  if (event.button !== 0) return
+  const target = event.target as HTMLElement | null
+  if (!target || target.closest('input, textarea, button, a, .n-input, .n-checkbox')) return
+  const host = event.currentTarget as HTMLElement | null
+  const scroller = host?.querySelector<HTMLElement>('.n-scrollbar-container')
+  if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return
+  const startX = event.clientX
+  const startScrollLeft = scroller.scrollLeft
+  const prevSelect = document.body.style.userSelect
+  document.body.style.userSelect = 'none'
+  const onMove = (ev: MouseEvent) => {
+    scroller.scrollLeft = startScrollLeft - (ev.clientX - startX)
+  }
+  const cleanup = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', cleanup)
+    document.body.style.userSelect = prevSelect
+    stopDragScroll = null
+  }
+  stopDragScroll?.()
+  stopDragScroll = cleanup
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', cleanup)
+}
+
 watch(() => props.show, (visible) => {
   editRequest += 1
   resetForm()
@@ -820,6 +905,19 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
     }),
   },
   {
+    title: '系统测算里程',
+    key: 'mileage',
+    width: 140,
+    render: (row) => h(NTooltip, { trigger: 'hover' }, {
+      trigger: () => h(NInput, {
+        value: row.mileage ? `${row.mileage} km` : (row.mileageStatus === 'loading' ? '' : '-'),
+        disabled: true,
+        placeholder: row.mileageStatus === 'loading' ? '测算中…' : '-',
+      }),
+      default: () => mileageHint(row),
+    }),
+  },
+  {
     title: '计划运费',
     key: 'planFreight',
     width: 112,
@@ -830,24 +928,31 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
       onUpdateValue: (value: string) => { row.planFreight = value },
     }),
   },
-  {
-    title: '预计里程',
-    key: 'mileage',
-    width: edit ? 210 : 140,
-    render: (row) => h('div', { class: 'task-create__fill' }, [
-      h(NTooltip, { trigger: 'hover' }, {
+  ...(edit ? [{
+    title: '系统测算运费',
+    key: 'expectedFreight',
+    width: 130,
+    render: (row: VehicleRow) => {
+      const freight = expectedFreightOf(row)
+      return h(NTooltip, { trigger: 'hover' }, {
         trigger: () => h(NInput, {
-          value: row.mileage ? `${row.mileage} km` : (row.mileageStatus === 'loading' ? '' : '-'),
+          value: freight.text,
           disabled: true,
-          placeholder: row.mileageStatus === 'loading' ? '测算中…' : '-',
+          placeholder: '-',
         }),
-        default: () => mileageHint(row),
-      }),
-      edit
-        ? h('div', { class: 'task-create__arrive' }, `预测到达 ${predictedArriveText(row)}`)
-        : null,
-    ]),
-  },
+        default: () => freight.hint,
+      })
+    },
+  }, {
+    title: '预计到达时间',
+    key: 'predictedArrive',
+    width: 176,
+    render: (row: VehicleRow) => h(NInput, {
+      value: predictedArriveText(row),
+      disabled: true,
+      placeholder: '-',
+    }),
+  }] : []),
   ...(edit ? [] : [{
     title: '操作',
     key: 'actions',
@@ -872,6 +977,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
 onBeforeUnmount(() => {
   submitting.value = false
   window.clearTimeout(mileageTimer)
+  stopDragScroll?.()
 })
 </script>
 
@@ -879,7 +985,7 @@ onBeforeUnmount(() => {
   <div v-show="show" class="task-create">
     <header class="task-create__header">
       <h2 class="stp-page__title">{{ isEdit ? `编辑发运任务 · ${editDetail?.task.task_no ?? ''}` : '新建发运任务' }}</h2>
-      <p class="task-create__sub">{{ isCrmEdit ? '客户与车辆主数据以 CRM 下发为准，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，预计里程由系统按起终点导航距离自动测算。' }}</p>
+      <p class="task-create__sub">{{ isCrmEdit ? '客户与车辆主数据以 CRM 下发为准，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，系统测算里程按起终点导航距离自动计算。' }}</p>
       <div v-if="isEdit && editError" class="task-create__edit-error">
         <span>{{ editError }}</span>
         <n-button size="small" type="primary" @click="loadEditDetail">重试</n-button>
@@ -1007,25 +1113,27 @@ onBeforeUnmount(() => {
         <div class="task-create__section-head">
           <span class="task-create__section-bar" />
           <h3>车辆明细</h3>
-          <span class="task-create__section-note">预计里程由系统按每台车的起点到交付终点自动测算</span>
+          <span class="task-create__section-note">系统测算里程按每台车的起点到交付终点自动计算</span>
           <div v-if="!isEdit" class="task-create__section-extra">
             <n-button size="small" :loading="checking" @click="checkRows(vehicles)">批量重查库存</n-button>
             <n-button size="small" type="primary" ghost :disabled="!canSubmit" @click="addVehicle">添加车辆</n-button>
           </div>
         </div>
-        <n-data-table
-          v-if="vehicleTableReady"
-          :key="vehicleTableKey"
-          class="task-create__table"
-          size="small"
-          :columns="vehicleColumns"
-          :data="vehicles"
-          :row-key="vehicleRowKey"
-          :expanded-row-keys="expandedKeys"
-          :scroll-x="isEdit ? 820 : 960"
-          :bordered="false"
-          :single-line="false"
-        />
+        <div class="task-create__table-wrap" @mousedown="onTableMouseDown">
+          <n-data-table
+            v-if="vehicleTableReady"
+            :key="vehicleTableKey"
+            class="task-create__table"
+            size="small"
+            :columns="vehicleColumns"
+            :data="vehicles"
+            :row-key="vehicleRowKey"
+            :expanded-row-keys="expandedKeys"
+            :scroll-x="isEdit ? 1280 : 1120"
+            :bordered="false"
+            :single-line="false"
+          />
+        </div>
       </section>
     </n-card>
 
@@ -1155,13 +1263,6 @@ onBeforeUnmount(() => {
 .task-create__table :deep(.n-data-table-td .n-input) {
   width: 100%;
   max-width: 100%;
-}
-.task-create__table :deep(.task-create__arrive) {
-  margin-top: 4px;
-  color: #5c6370;
-  font-size: 12px;
-  line-height: 1.4;
-  white-space: nowrap;
 }
 .task-create__table :deep(.action-buttons) {
   justify-content: flex-start;

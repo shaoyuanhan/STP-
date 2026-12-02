@@ -23,3 +23,26 @@
 - 业务口径（点位来源、排序、计数、刷新、回退）变更先与业务确认，再同步前后端实现，避免两端长期不一致。
 - 测试演示数据改动须保持与既有业务口径一致（如已完结单轨迹最后一点时间等于到达时间、在途单最后点不触发超时）。
 - 附件目录（`~/.trae-cn/attachments/`）只读。
+
+## 三、公网测试服务器部署信息
+
+- **服务器**：阿里云 ECS（Alibaba Cloud Linux 3），公网 IP `218.244.155.70`（私网 `172.30.169.24`），SSH 登录 `ssh root@218.244.155.70`（已配置本机免密公钥）。
+- **访问地址**：
+  - 前端页面：`http://218.244.155.70`
+  - Swagger 文档：`http://218.244.155.70/api-docs/`
+  - 后端 API 根路径：`http://218.244.155.70/api`（健康检查 `/api/health`）
+  - 初始平台管理员账号：`admin` / `123456`（由 `backend/scripts/seed-portal.js` 初始化）
+- **服务器目录与进程**：
+  - 部署根目录：`/opt/stp/`（含 `backend/`、`frontend/dist/`、`database/`、`docs/openapi.json`）
+  - 数据库：MariaDB 10.5，库名 `tms_vehicle`（连接配置在服务器 `/opt/stp/backend/.env`，切勿覆盖）
+  - 后端进程：PM2 托管 `stp-backend`（端口 `3000`，日志 `pm2 logs stp-backend`）
+  - Nginx 配置：`/etc/nginx/conf.d/stp.conf`（监听 `80`/`8080`，静态托管 `frontend/dist`，并将 `/api/`、`/static/`、`/api-docs` 反代至 `127.0.0.1:3000`）
+- **重新发布步骤**（在本地项目根目录执行）：
+  1. 若改动前端，先构建：`cd frontend && npm run build`
+  2. 同步代码（排除 `node_modules` 与 `backend/.env`）：
+     ```bash
+     ssh root@218.244.155.70 "rm -rf /opt/stp/frontend/dist"
+     COPYFILE_DISABLE=1 tar --exclude='node_modules' --exclude='.DS_Store' --exclude='backend/.env' -czf - backend database docs/openapi.json frontend/dist | ssh root@218.244.155.70 "tar -xzf - -C /opt/stp"
+     ```
+  3. 如有新增 SQL 迁移，在服务器执行 `mysql -u root -p tms_vehicle < /opt/stp/database/migrations/<迁移文件>.sql`
+  4. 重启服务：`ssh root@218.244.155.70 "chmod -R 755 /opt/stp/frontend/dist && pm2 restart stp-backend && systemctl reload nginx"`

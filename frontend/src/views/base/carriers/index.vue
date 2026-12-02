@@ -18,6 +18,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import ConfirmAction from '@/components/ConfirmAction.vue'
 import PhoneInput from '@/components/PhoneInput.vue'
 import DetailSection from '@/components/DetailSection.vue'
+import FreightRulesModal from './FreightRulesModal.vue'
 import { createCarrier, exportCarriers, getCarrier, listCarriers, updateCarrier, updateCarrierStatus } from '@/services/carriers'
 import { dateOnly, datetime, formatPhone } from '@/utils/format'
 import type { Carrier, CarrierPayload, CarrierQuery, CarrierStatus } from '@/types/api'
@@ -188,7 +189,7 @@ const columns: DataTableColumns<Carrier> = [
   {
     title: '操作',
     key: 'actions',
-    width: 180,
+    width: 245,
     align: 'center',
     fixed: 'right',
     render: (row) =>
@@ -205,6 +206,11 @@ const columns: DataTableColumns<Carrier> = [
         ),
         h(
           NButton,
+          { size: 'small', quaternary: true, type: 'info', onClick: () => openFreightRules(row) },
+          { default: () => '计费标准' },
+        ),
+        h(
+          NButton,
           {
             size: 'small',
             quaternary: true,
@@ -216,6 +222,23 @@ const columns: DataTableColumns<Carrier> = [
       ]),
   },
 ]
+
+// ---------------- 计费标准配置 ----------------
+const showFreightRules = ref(false)
+const freightRulesCarrier = ref<Carrier | null>(null)
+const freightRulesDefault = ref(false)
+
+function openFreightRules(row: Carrier) {
+  freightRulesDefault.value = false
+  freightRulesCarrier.value = row
+  showFreightRules.value = true
+}
+
+function openDefaultFreightRules() {
+  freightRulesDefault.value = true
+  freightRulesCarrier.value = null
+  showFreightRules.value = true
+}
 
 // ---------------- 详情抽屉 ----------------
 const showDetail = ref(false)
@@ -410,6 +433,7 @@ async function confirmStatusChange() {
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <div class="table-toolbar__actions">
+          <n-button @click="openDefaultFreightRules">默认计费标准</n-button>
           <n-button :loading="exporting" @click="handleExport">导出</n-button>
           <n-button type="primary" @click="openForm(null)">新增承运商</n-button>
         </div>
@@ -582,6 +606,13 @@ async function confirmStatusChange() {
       :loading="statusSubmitting"
       :auto-close="false"
       @confirm="confirmStatusChange"
+    />
+
+    <!-- 承运商计费标准配置 -->
+    <FreightRulesModal
+      v-model:show="showFreightRules"
+      :carrier="freightRulesCarrier"
+      :is-default="freightRulesDefault"
     />
   </div>
 </template>

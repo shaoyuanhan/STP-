@@ -392,7 +392,7 @@ onMounted(load)
           <div v-if="task.predicted_arrive_time" class="ddetail__row">
             <span>预测到达时间</span><b>{{ task.predicted_arrive_time }}</b>
           </div>
-          <div class="ddetail__row"><span>CRM 计划里程</span><b>{{ task.mileage == null ? '-' : `${task.mileage} km` }}</b></div>
+          <div class="ddetail__row"><span>上游计划里程</span><b>{{ task.mileage == null ? '-' : `${task.mileage} km` }}</b></div>
           <div class="ddetail__row">
             <span>计划运费</span>
             <b class="ddetail__money">{{ money(task.plan_freight) }}</b>

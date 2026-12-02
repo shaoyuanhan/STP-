@@ -277,7 +277,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     render: (row) => row.end_location || '-',
   },
   {
-    title: 'CRM 计划里程（km）',
+    title: '上游计划里程（km）',
     key: 'mileage',
     width: 156,
     resizable: true,
@@ -765,7 +765,7 @@ onActivated(() => {
               <n-descriptions-item label="司机">{{ drawerBill.driver_name || '-' }}</n-descriptions-item>
               <n-descriptions-item label="起始地" :span="2">{{ drawerBill.start_location || '-' }}</n-descriptions-item>
               <n-descriptions-item label="讫地" :span="2">{{ drawerBill.end_location || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="CRM 计划里程（km）">
+              <n-descriptions-item label="上游计划里程（km）">
                 {{ drawerBill.mileage === null || drawerBill.mileage === undefined || drawerBill.mileage === '' ? '-' : drawerBill.mileage }}
               </n-descriptions-item>
               <n-descriptions-item label="实际里程（km）">

@@ -4,10 +4,18 @@
  * 全部查询过滤 deleted=0
  */
 const { Router } = require('express');
-const { query, nextSeq } = require('../db');
+const { query, withTransaction, nextSeq } = require('../db');
 const { wrap, ok, errParam, errBiz, errNotFound, pageOf, pageData, queryOf, assertPhone } = require('../helpers');
 const { sendXlsx, text, dateTime, phoneText } = require('../exporter');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
+const {
+  DEFAULT_CARRIER_ID,
+  formatRuleLabel,
+  normalizeFreightRules,
+  calculateFreightByRules,
+  getCarrierFreightRules,
+  getDefaultFreightRules,
+} = require('../freightCalc');
 
 const router = Router();
 
@@ -142,6 +150,44 @@ router.get('/enabled', wrap(async (req, res) => {
   ok(res, list);
 }));
 
+function mapFreightRule(r) {
+  return {
+    id: r.id,
+    carrier_id: r.carrier_id,
+    min_mileage: Number(r.min_mileage),
+    max_mileage: r.max_mileage == null ? null : Number(r.max_mileage),
+    unit_price: Number(r.unit_price),
+    sort_order: Number(r.sort_order),
+    rule_label: formatRuleLabel(r),
+  };
+}
+
+/** 默认阶梯计费模板 */
+router.get('/freight-rules/default', wrap(async (req, res) => {
+  const rules = await getDefaultFreightRules();
+  ok(res, rules.map(mapFreightRule));
+}));
+
+/** 保存默认阶梯计费模板（全量覆盖 carrier_id = 0） */
+router.put('/freight-rules/default', wrap(async (req, res) => {
+  const rules = normalizeFreightRules(req.body?.rules ?? []);
+  if (!rules.length) throw errParam('默认阶梯计费标准至少保留一个区间');
+
+  await withTransaction(async (conn) => {
+    await conn.query('UPDATE carrier_freight_rule SET deleted = 1 WHERE carrier_id = ? AND deleted = 0', [DEFAULT_CARRIER_ID]);
+    for (const r of rules) {
+      await conn.query(
+        `INSERT INTO carrier_freight_rule (carrier_id, min_mileage, max_mileage, unit_price, sort_order, status)
+         VALUES (?, ?, ?, ?, ?, 1)`,
+        [DEFAULT_CARRIER_ID, r.min_mileage, r.max_mileage, r.unit_price, r.sort_order]
+      );
+    }
+  });
+
+  const saved = await getDefaultFreightRules();
+  ok(res, saved.map(mapFreightRule), '默认计费标准保存成功');
+}));
+
 /** 承运商详情：在途与到达的任务号分开列。在途晚点不进到达晚点、超时和准点率。 */
 router.get('/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
@@ -265,6 +311,111 @@ router.put('/:id/status', wrap(async (req, res) => {
   await query('UPDATE carrier SET status = ?, update_name = ? WHERE id = ?', [st, '系统管理员', id]);
   const [updated] = await query('SELECT * FROM carrier WHERE id = ?', [id]);
   ok(res, updated, 'success');
+}));
+
+/** 获取承运商计费标准 */
+router.get('/:id/freight-rules', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const [carrier] = await query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [id]);
+  if (!carrier) throw errNotFound('承运商不存在');
+
+  const rules = await getCarrierFreightRules(id);
+  ok(res, {
+    carrier_id: carrier.id,
+    carrier_name: carrier.carrier_name,
+    rules: rules.map((r) => ({
+      id: r.id,
+      carrier_id: r.carrier_id,
+      min_mileage: Number(r.min_mileage),
+      max_mileage: r.max_mileage == null ? null : Number(r.max_mileage),
+      unit_price: Number(r.unit_price),
+      sort_order: Number(r.sort_order),
+      rule_label: formatRuleLabel(r),
+    })),
+  });
+}));
+
+/** 保存承运商计费标准（全量覆盖） */
+router.put('/:id/freight-rules', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const [carrier] = await query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [id]);
+  if (!carrier) throw errNotFound('承运商不存在');
+
+  const rules = normalizeFreightRules(req.body?.rules ?? []);
+  await withTransaction(async (conn) => {
+    await conn.query('UPDATE carrier_freight_rule SET deleted = 1 WHERE carrier_id = ? AND deleted = 0', [id]);
+    for (const r of rules) {
+      await conn.query(
+        `INSERT INTO carrier_freight_rule (carrier_id, min_mileage, max_mileage, unit_price, sort_order, status)
+         VALUES (?, ?, ?, ?, ?, 1)`,
+        [id, r.min_mileage, r.max_mileage, r.unit_price, r.sort_order]
+      );
+    }
+  });
+
+  const saved = await getCarrierFreightRules(id);
+  ok(res, {
+    carrier_id: carrier.id,
+    carrier_name: carrier.carrier_name,
+    rules: saved.map((r) => ({
+      id: r.id,
+      carrier_id: r.carrier_id,
+      min_mileage: Number(r.min_mileage),
+      max_mileage: r.max_mileage == null ? null : Number(r.max_mileage),
+      unit_price: Number(r.unit_price),
+      sort_order: Number(r.sort_order),
+      rule_label: formatRuleLabel(r),
+    })),
+  }, '计费标准保存成功');
+}));
+
+/** 按承运商计费标准与里程试算计划运费 */
+router.post('/:id/calculate-freight', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const [carrier] = await query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [id]);
+  if (!carrier) throw errNotFound('承运商不存在');
+
+  let mileage = req.body?.mileage;
+  if ((mileage === undefined || mileage === null || mileage === '') && req.body?.task_id) {
+    const [task] = await query('SELECT id, mileage, route_mileage FROM shipping_task WHERE id = ? AND deleted = 0', [Number(req.body.task_id)]);
+    if (!task) throw errNotFound('发运任务不存在');
+    const routeKm = Number(task.route_mileage);
+    mileage = Number.isFinite(routeKm) && routeKm > 0 ? routeKm : task.mileage;
+  }
+
+  const m = Number(mileage);
+  if (!Number.isFinite(m) || m <= 0) {
+    throw errParam('请输入大于 0 的里程（km）');
+  }
+
+  const rules = Array.isArray(req.body?.rules)
+    ? normalizeFreightRules(req.body.rules)
+    : await getCarrierFreightRules(id);
+
+  if (!rules.length) {
+    ok(res, {
+      configured: false,
+      carrier_id: carrier.id,
+      carrier_name: carrier.carrier_name,
+      mileage: Number(m.toFixed(2)),
+      plan_freight: null,
+      unit_price: null,
+      rule_label: null,
+    }, '该承运商尚未配置计费标准');
+    return;
+  }
+
+  const calc = calculateFreightByRules(m, rules);
+  if (!calc) {
+    throw errBiz(`里程 ${m} km 未匹配到任何计费区间，请检查承运商计费标准`);
+  }
+
+  ok(res, {
+    configured: true,
+    carrier_id: carrier.id,
+    carrier_name: carrier.carrier_name,
+    ...calc,
+  });
 }));
 
 module.exports = router;

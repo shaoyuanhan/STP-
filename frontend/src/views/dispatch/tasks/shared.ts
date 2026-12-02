@@ -23,7 +23,7 @@ export function buildCarrierOptions(
     .map((c) => {
       const cooperating = c.status === 1
       const label = cooperating
-        ? `${c.carrier_name}${c.cooperation_routes ? `（${c.cooperation_routes}）` : ''}`
+        ? c.carrier_name
         : `${c.carrier_name}（已停用，不可派单）`
       return { label, value: c.id, disabled: !cooperating }
     })

@@ -12,12 +12,13 @@ import { computed, h, reactive, ref, watch } from 'vue'
 import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-ui'
 import { useMessage } from 'naive-ui'
 import MoneyText from '@/components/MoneyText.vue'
-import { listAllCarriers } from '@/services/carriers'
+import { getCarrierFreightRules, listAllCarriers } from '@/services/carriers'
 import { batchDispatchTasks } from '@/services/tasks'
 import type {
   BatchDispatchResult,
   BatchDispatchSkipped,
   Carrier,
+  CarrierFreightRule,
   ShippingTaskListItem,
 } from '@/types/api'
 import { buildCarrierOptions, describeApiError, splitVins, type TaskRowExt } from './shared'
@@ -77,8 +78,40 @@ const rules: FormRules = {
   },
 }
 
-/** 列表行参考价（后端列表 SQL 实际返回 plan_freight） */
+const carrierRules = ref<CarrierFreightRule[]>([])
+
+watch(
+  () => form.carrier_id,
+  async (cid) => {
+    carrierRules.value = []
+    if (!cid) return
+    try {
+      const res = await getCarrierFreightRules(cid)
+      carrierRules.value = res.rules ?? []
+    } catch {
+      carrierRules.value = []
+    }
+  },
+)
+
+/** 按承运商阶梯规则计算单行计划运费；有上游运费且未改起终点时直接保留上游运费 */
 function freightOf(row: ShippingTaskListItem): number {
+  if (row.crm_plan_freight != null && Number(row.endpoints_changed) !== 1) {
+    return Number(row.crm_plan_freight) || 0
+  }
+  const routeKm = Number(row.route_mileage)
+  const m = Number.isFinite(routeKm) && routeKm > 0 ? routeKm : Number(row.mileage)
+  if (carrierRules.value.length && Number.isFinite(m) && m > 0) {
+    const sorted = [...carrierRules.value].sort((a, b) => Number(a.min_mileage) - Number(b.min_mileage))
+    const hit = sorted.find((r) => {
+      const min = Number(r.min_mileage)
+      const max = r.max_mileage == null ? null : Number(r.max_mileage)
+      const lowerOk = min === 0 ? m >= 0 : m > min
+      const upperOk = max === null || m <= max
+      return lowerOk && upperOk
+    })
+    if (hit) return Number((m * Number(hit.unit_price)).toFixed(2))
+  }
   return Number((row as TaskRowExt).plan_freight) || 0
 }
 
@@ -131,6 +164,7 @@ watch(
   (visible) => {
     if (!visible) return
     snapshot.value = [...props.tasks]
+    carrierRules.value = []
     phase.value = 'form'
     result.value = null
     resultMessage.value = ''

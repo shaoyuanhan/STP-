@@ -235,6 +235,35 @@ export interface CarrierQuery extends PageQuery {
   status?: CarrierStatus | '' | null
 }
 
+/** 承运商里程阶梯运费规则 */
+export interface CarrierFreightRule {
+  id?: number
+  carrier_id?: number
+  min_mileage: number
+  max_mileage: number | null
+  unit_price: number
+  sort_order?: number
+  rule_label?: string
+}
+
+export interface CarrierFreightRulesResult {
+  carrier_id: number
+  carrier_name: string
+  rules: CarrierFreightRule[]
+}
+
+export interface CarrierFreightCalcResult {
+  configured: boolean
+  carrier_id: number
+  carrier_name: string
+  mileage: number
+  unit_price: number | null
+  min_mileage?: number
+  max_mileage?: number | null
+  rule_label: string | null
+  plan_freight: number | null
+}
+
 // ---------------------------------------------------------------------------
 // 系统日志（/api/outboundRecords，内容口径为外呼调用记录，对齐正式环境 outbound_retry_record 表）
 // ---------------------------------------------------------------------------
@@ -478,6 +507,8 @@ export interface ShippingTaskListItem extends AuditFields {
   carrier_name?: string | null
   driver_name?: string | null
   plan_freight?: MoneyValue
+  crm_plan_freight?: MoneyValue
+  endpoints_changed?: number
   /** CRM 计划里程 km（CRM 发运申请下发，不被地址编辑或到达回写覆盖） */
   mileage?: number | string | null
   /** 路线预算里程 km（初始取 CRM 计划里程，起终点编辑后按最新坐标重算并用于预测到达） */
@@ -541,6 +572,7 @@ export interface ShippingTask extends ShippingTaskListItem {
   driver_id?: number | null
   driver_phone?: string | null
   plan_freight?: MoneyValue
+  crm_plan_freight?: MoneyValue
   actual_freight?: MoneyValue
   actual_mileage?: number | string | null
   actual_start_address?: string | null
