@@ -239,7 +239,7 @@ export function can(code: string): boolean {
   const profile = getProfile()
   if (profile?.role === 'PLATFORM001') return true
   const permissions = profile?.permissions
-  if (!permissions) return true
+  if (!Array.isArray(permissions)) return false
   return permissions.includes(code)
 }
 
@@ -603,7 +603,9 @@ export interface AccountRow {
   carrier_id?: number | null
   driver_id?: number | null
   role_id?: number | null
+  role_ids?: number[]
   role_name?: string | null
+  role_names?: string[]
   role_kind?: string | null
   role: string
   status: number
@@ -632,7 +634,7 @@ export function updateAccount(id: number, payload: Record<string, unknown>): Pro
   return http.put(`/portal/accounts/${id}`, payload) as Promise<{ id: number }>
 }
 
-export type DataOperator = 'ALL' | 'IN' | 'SELF'
+export type DataOperator = 'ALL' | 'IN' | 'SELF' | 'NONE'
 
 export interface DataRule {
   operator: DataOperator

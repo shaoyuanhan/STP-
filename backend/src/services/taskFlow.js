@@ -12,6 +12,7 @@ const {
 const { notify } = require('./notify');
 const { delayMinutes, scheduleRemainingRefresh } = require('./taskEstimate');
 const { buildArrivalActuals } = require('./taskActuals');
+const { calcActualFreight } = require('../freightCalc');
 const { applyManualPickup } = require('./manualTaskPickup');
 const { pushEsignCreate } = require('./esignCreate');
 
@@ -233,7 +234,7 @@ async function pickupTask({ taskId, driverId, version, photos, pickupDate, opera
   };
 }
 
-/** 司机确认到达（必须已出库进入在途；实际运费必填） */
+/** 司机确认到达（必须已出库进入在途；承运商回传运费必填） */
 async function arriveTask({ taskId, driverId, version, photos, actualFreight, longitude, latitude, locationDesc, exceptionFee, exceptionDesc, arriveTime, operator }) {
   const freight = assertAmount(actualFreight, { label: '实际运费' });
   const list = normalizePhotos(photos);
@@ -266,27 +267,28 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, lo
 
     const actuals = await buildArrivalActuals(task, { longitude, latitude, locationDesc, exceptionFee, exceptionDesc }, false);
     const finalMileage = actuals.actualMileage;
+    const actualCalc = await calcActualFreight(task.carrier_id, finalMileage, conn);
+    const actualCalcFreight = actualCalc?.plan_freight ?? null;
+    const upstreamPlanFreight = task.task_source === 'MANUAL' ? null : (task.crm_plan_freight ?? null);
+    const stpPlanFreight = task.plan_freight ?? null;
     const storedArrive = dateTime || localDateTime();
     const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
 
     await conn.query(
       `UPDATE shipping_task
-         SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
+         SET status = 'ARRIVED', arrive_time = ?,
+             carrier_reported_freight = ?, actual_calc_freight = ?,
              actual_mileage = ?, actual_start_address = ?, actual_start_longitude = ?, actual_start_latitude = ?,
              actual_end_address = ?, actual_end_longitude = ?, actual_end_latitude = ?,
              exception_fee = ?, exception_desc = ?, delay_minutes = ?, remaining_minutes = NULL,
              version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
       [
-        storedArrive, freight, actuals.actualMileage,
+        storedArrive, freight, actualCalcFreight, actuals.actualMileage,
         actuals.actualStartAddress, actuals.actualStartLongitude, actuals.actualStartLatitude,
         actuals.actualEndAddress, actuals.actualEndLongitude, actuals.actualEndLatitude,
         actuals.exceptionFee, actuals.exceptionDesc, delay, operator, task.id, task.version,
       ]
-    );
-    await conn.query(
-      'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
-      [freight, operator, vehicles[0].id]
     );
     await saveFiles(conn, {
       task, bizType: 'ARRIVE', photos: list, uploaderType: 'DRIVER', uploaderId: driverId, uploaderName: operator,
@@ -308,15 +310,17 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, lo
       freightNo = await nextSeq('YF', conn);
       await conn.query(
         `INSERT INTO freight_bill
-          (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage,
+          (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
            actual_mileage, actual_start_address, actual_end_address,
-           plan_freight, actual_freight, exception_fee, exception_desc, reconcile_status, create_name, update_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+           upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, actual_freight,
+           exception_fee, exception_desc, reconcile_status, create_name, update_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
-          task.ship_location, task.delivery_address || task.delivery_area,
-          task.mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
-          task.plan_freight, freight, actuals.exceptionFee, actuals.exceptionDesc, operator, operator,
+          task.pickup_address || task.ship_location, task.delivery_address || task.delivery_area,
+          task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+          upstreamPlanFreight, stpPlanFreight, task.plan_freight, freight, actualCalcFreight, null,
+          actuals.exceptionFee, actuals.exceptionDesc, operator, operator,
         ]
       );
     }

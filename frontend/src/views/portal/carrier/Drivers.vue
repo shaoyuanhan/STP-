@@ -7,6 +7,7 @@ import { computed, h, onMounted, reactive, ref } from 'vue'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { NButton, NTag, useDialog, useMessage } from 'naive-ui'
 import {
+  can,
   createCarrierDriver, fetchCarrierDrivers, maskIdCard,
   updateCarrierDriver, updateCarrierDriverStatus,
 } from '@/services/portal'
@@ -220,19 +221,21 @@ const columns: DataTableColumns<PortalDriver> = [
     fixed: 'right',
     render: (row) =>
       h('div', { class: 'actions' }, [
-        ...(Number(row.source) === 1
+        ...(Number(row.source) === 1 && can('portal.drivers:edit')
           ? [h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openEdit(row) }, { default: () => '编辑' })]
           : []),
-        h(
-          NButton,
-          {
-            size: 'small',
-            quaternary: true,
-            type: Number(row.status) === 1 ? 'error' : 'success',
-            onClick: () => toggleStatus(row),
-          },
-          { default: () => (Number(row.status) === 1 ? '停用' : '启用') }
-        ),
+        can('portal.drivers:status')
+          ? h(
+              NButton,
+              {
+                size: 'small',
+                quaternary: true,
+                type: Number(row.status) === 1 ? 'error' : 'success',
+                onClick: () => toggleStatus(row),
+              },
+              { default: () => (Number(row.status) === 1 ? '停用' : '启用') }
+            )
+          : null,
       ]),
   },
 ]
@@ -294,7 +297,7 @@ onMounted(load)
         <span class="table-toolbar__hint">
           司机使用手机号 + 短信验证码登录司机端，无需设置密码
         </span>
-        <n-button type="primary" @click="openCreate">新增司机</n-button>
+        <n-button v-if="can('portal.drivers:create')" type="primary" @click="openCreate">新增司机</n-button>
       </div>
       <n-data-table
         :columns="columns"

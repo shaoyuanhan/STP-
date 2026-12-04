@@ -10,7 +10,7 @@ const { query } = require('../db');
 const { wrap, ok, errParam } = require('../helpers');
 const { sendXlsx } = require('../exporter');
 const { verifyToken } = require('../services/security');
-const { loadAccess, applyTaskScope } = require('../services/access');
+const { loadAccess, applyTaskScope, requirePerm } = require('../services/access');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 
 const router = Router();
@@ -78,7 +78,7 @@ router.get('/overview', wrap(async (req, res) => {
   const nowText = shanghaiNowText();
   const where = ['t.deleted = 0', `${SHIPPED_AT_SQL} IS NOT NULL`, `${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`];
   const params = [start, end];
-  applyTaskScope(where, params, await accessOf(req));
+  applyTaskScope(where, params, await requirePerm(req, 'reports:view'));
   const rows = await query(
     `SELECT facts.status, facts.timeliness, facts.vins
        FROM (${factsSql(nowText, where.join(' AND '))}) facts`,
@@ -120,7 +120,7 @@ router.get('/shipping', wrap(async (req, res) => {
   const nowText = shanghaiNowText();
   const where = ['t.deleted = 0', `${SHIPPED_AT_SQL} IS NOT NULL`, `${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`];
   const params = [start, end];
-  applyTaskScope(where, params, await accessOf(req));
+  applyTaskScope(where, params, await requirePerm(req, 'reports:view'));
   const rows = await query(
     `SELECT ym,
             COUNT(*) AS total_tasks,
@@ -157,7 +157,7 @@ router.get('/status', wrap(async (req, res) => {
   const nowText = shanghaiNowText();
   const where = ['t.deleted = 0', `${SHIPPED_AT_SQL} IS NOT NULL`, `${SHIPPED_AT_SQL} >= ?`, `${SHIPPED_AT_SQL} < ?`];
   const params = [start, end];
-  applyTaskScope(where, params, await accessOf(req));
+  applyTaskScope(where, params, await requirePerm(req, 'reports:view'));
   const rows = await query(
     `SELECT status,
             COUNT(*) AS tasks,
@@ -220,10 +220,12 @@ async function carrierRows(req) {
 }
 
 router.get('/carriers', wrap(async (req, res) => {
+  await requirePerm(req, 'reports:view');
   ok(res, await carrierRows(req));
 }));
 
 router.get('/carriers/export', wrap(async (req, res) => {
+  await requirePerm(req, 'reports:export');
   const data = await carrierRows(req);
   sendXlsx(res, {
     prefix: '承运商考核',
@@ -325,10 +327,12 @@ async function waybillRows(req) {
 }
 
 router.get('/waybills', wrap(async (req, res) => {
+  await requirePerm(req, 'reports:view');
   ok(res, await waybillRows(req));
 }));
 
 router.get('/waybills/export', wrap(async (req, res) => {
+  await requirePerm(req, 'reports:export');
   const data = await waybillRows(req);
   sendXlsx(res, {
     prefix: '运单月报',

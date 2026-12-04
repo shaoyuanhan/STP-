@@ -19,6 +19,7 @@ import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import DetailSection from '@/components/DetailSection.vue'
 import EsignFlowSections from '@/components/EsignFlowSections.vue'
+import { can } from '@/services/portal'
 
 const message = useMessage()
 const dictStore = useDictionaryStore()
@@ -448,7 +449,7 @@ onActivated(() => {
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <div class="table-toolbar__actions">
-          <n-button :loading="exporting" @click="handleExport">导出</n-button>
+          <n-button v-if="can('esigns:export')" :loading="exporting" @click="handleExport">导出</n-button>
         </div>
       </div>
       <n-data-table

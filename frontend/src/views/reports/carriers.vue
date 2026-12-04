@@ -12,6 +12,7 @@ import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import { currentMonth } from '@/views/reports/shared'
 import { exportCarrierAssessment, getCarrierAssessment, type CarrierAssessmentRow } from '@/services/reports'
+import { can } from '@/services/portal'
 
 const message = useMessage()
 const route = useRoute()
@@ -131,7 +132,7 @@ onMounted(load)
           <span class="table-toolbar__hint">按到达月归属：仅统计当月到达（已到达/已完结）的任务，在途晚点、超时不计入考核。准点率 = 准点 / 到达。时效为订单全链路履约口径，自任务创建时间起算（含派单与出库等待）：晚不足 1 分钟算准点，晚 1 分钟至 24 小时算晚点，超过 24 小时算超时。</span>
         </div>
         <div class="table-toolbar__actions">
-          <n-button :loading="exporting" @click="handleExport">导出</n-button>
+          <n-button v-if="can('reports:export')" :loading="exporting" @click="handleExport">导出</n-button>
         </div>
       </div>
       <n-data-table

@@ -10,7 +10,7 @@ const { sendXlsx, text, dateTime, phoneText } = require('../exporter');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 const { logRequestOperation } = require('../services/operationLogger');
 const { requireAuth } = require('../services/security');
-const { loadAccess } = require('../services/access');
+const { loadAccess, requirePerm, requireAuthAccess } = require('../services/access');
 const {
   DEFAULT_CARRIER_ID,
   formatRuleLabel,
@@ -120,6 +120,7 @@ const CARRIER_QUERY_ALIASES = {
 
 /** 列表：按字段分项筛选 + 在册（关联且启用的）司机数 */
 async function listCarriers(req, res) {
+  await requirePerm(req, 'carriers:view');
   const q = queryOf(req, CARRIER_QUERY_ALIASES);
   const { page, size, offset } = pageOf(q);
   const { whereSql, params } = carrierWhere(q);
@@ -139,6 +140,7 @@ router.post('/queryPage', wrap(listCarriers));
 
 /** 导出：按当前筛选条件导出全部（不分页） */
 async function exportCarriers(req, res) {
+  await requirePerm(req, 'carriers:export');
   const { whereSql, params } = carrierWhere(queryOf(req, CARRIER_QUERY_ALIASES));
   const rows = await query(
     `${carrierSelect()}
@@ -154,6 +156,7 @@ router.post('/export', wrap(exportCarriers));
 
 /** 合作中承运商：返回全部，不分页。纯基础字段，不含准点统计（派单下拉用不到，避免全表算时效）。 */
 router.get('/enabled', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   const list = await query(
     `SELECT c.*,
             (SELECT COUNT(*) FROM driver d WHERE d.carrier_id = c.id AND d.deleted = 0 AND d.status = 1) AS driver_count
@@ -178,6 +181,7 @@ function mapFreightRule(r) {
 
 /** 默认阶梯计费模板 */
 router.get('/freight-rules/default', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   const rules = await getDefaultFreightRules();
   ok(res, rules.map(mapFreightRule));
 }));
@@ -212,6 +216,7 @@ router.put('/freight-rules/default', requireAuth(['ADMIN']), requireFreightRuleP
 
 /** 承运商详情：在途与到达的任务号分开列。在途晚点不进到达晚点、超时和准点率。 */
 router.get('/:id', wrap(async (req, res) => {
+  await requirePerm(req, 'carriers:view');
   const id = Number(req.params.id);
   const [carrier] = await query(`${carrierSelect()} WHERE c.id = ? AND c.deleted = 0`, [id]);
   if (!carrier) throw errNotFound('承运商不存在');
@@ -277,6 +282,8 @@ async function assertExternalCarrierIdUnique(externalCarrierId, excludeId) {
 
 /** 新增：编码系统自动生成，名称去重(A0002) */
 router.post('/', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'carriers:create');
+  const operator = access.accountName || '系统管理员';
   const v = normalizeCarrierBody(req.body);
   const dup = await query('SELECT id FROM carrier WHERE carrier_name = ? AND deleted = 0', [v.carrier_name]);
   if (dup.length) throw errBiz('承运商名称已存在，请勿重复添加');
@@ -285,15 +292,24 @@ router.post('/', wrap(async (req, res) => {
   const carrier_code = await nextSeq('CAR');
   const r = await query(
     `INSERT INTO carrier (carrier_code, external_carrier_id, carrier_name, contact_person, contact_phone, cooperation_routes, remark, status, create_name, update_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, '系统管理员', '系统管理员')`,
-    [carrier_code, v.external_carrier_id, v.carrier_name, v.contact_person, v.contact_phone, v.cooperation_routes, v.remark]
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    [carrier_code, v.external_carrier_id, v.carrier_name, v.contact_person, v.contact_phone, v.cooperation_routes, v.remark, operator, operator]
   );
   const [created] = await query('SELECT * FROM carrier WHERE id = ?', [r.insertId]);
+  void logRequestOperation(req, {
+    bizType: 'CARRIER_CREATE',
+    bizName: '新增承运商',
+    bizNo: created.carrier_code,
+    operator,
+    responseBody: created,
+  });
   ok(res, created);
 }));
 
 /** 编辑：编码只读；名称改名校验去重(A0002) */
 router.put('/:id', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'carriers:edit');
+  const operator = access.accountName || '系统管理员';
   const id = Number(req.params.id);
   const [exist] = await query('SELECT * FROM carrier WHERE id = ? AND deleted = 0', [id]);
   if (!exist) throw errNotFound('承运商不存在');
@@ -312,15 +328,24 @@ router.put('/:id', wrap(async (req, res) => {
   await assertExternalCarrierIdUnique(v.external_carrier_id, id);
 
   await query(
-    `UPDATE carrier SET external_carrier_id = ?, carrier_name = ?, contact_person = ?, contact_phone = ?, cooperation_routes = ?, remark = ?, update_name = '系统管理员' WHERE id = ?`,
-    [v.external_carrier_id, v.carrier_name, v.contact_person, v.contact_phone, v.cooperation_routes, v.remark, id]
+    `UPDATE carrier SET external_carrier_id = ?, carrier_name = ?, contact_person = ?, contact_phone = ?, cooperation_routes = ?, remark = ?, update_name = ? WHERE id = ?`,
+    [v.external_carrier_id, v.carrier_name, v.contact_person, v.contact_phone, v.cooperation_routes, v.remark, operator, id]
   );
   const [updated] = await query('SELECT * FROM carrier WHERE id = ?', [id]);
+  void logRequestOperation(req, {
+    bizType: 'CARRIER_UPDATE',
+    bizName: '编辑承运商',
+    bizNo: updated.carrier_code,
+    operator,
+    responseBody: updated,
+  });
   ok(res, updated);
 }));
 
 /** 停用/启用：停用后不可被派单，不影响在途运单 */
 router.put('/:id/status', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'carriers:status');
+  const operator = access.accountName || '系统管理员';
   const id = Number(req.params.id);
   const { status } = req.body;
   if (!Number.isInteger(Number(status)) || ![0, 1].includes(Number(status))) {
@@ -330,13 +355,21 @@ router.put('/:id/status', wrap(async (req, res) => {
   const [exist] = await query('SELECT * FROM carrier WHERE id = ? AND deleted = 0', [id]);
   if (!exist) throw errNotFound('承运商不存在');
 
-  await query('UPDATE carrier SET status = ?, update_name = ? WHERE id = ?', [st, '系统管理员', id]);
+  await query('UPDATE carrier SET status = ?, update_name = ? WHERE id = ?', [st, operator, id]);
   const [updated] = await query('SELECT * FROM carrier WHERE id = ?', [id]);
+  void logRequestOperation(req, {
+    bizType: 'CARRIER_STATUS',
+    bizName: st === 1 ? '启用承运商' : '停用承运商',
+    bizNo: exist.carrier_code,
+    operator,
+    responseBody: { id, status: st },
+  });
   ok(res, updated, 'success');
 }));
 
 /** 获取承运商计费标准 */
 router.get('/:id/freight-rules', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   const id = Number(req.params.id);
   const [carrier] = await query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [id]);
   if (!carrier) throw errNotFound('承运商不存在');
@@ -396,6 +429,7 @@ router.put('/:id/freight-rules', requireAuth(['ADMIN']), requireFreightRulePerm(
 
 /** 按承运商计费标准与里程试算计划运费 */
 router.post('/:id/calculate-freight', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   const id = Number(req.params.id);
   const [carrier] = await query('SELECT id, carrier_name FROM carrier WHERE id = ? AND deleted = 0', [id]);
   if (!carrier) throw errNotFound('承运商不存在');

@@ -60,12 +60,25 @@ function defaultRules() {
   return rules;
 }
 
-/** 从 sys_role_data 行解析为标准 data_rules 结构 */
+/** 未配置数据权限时的默认兜底规则：全部维度无权限 */
+function noneRules() {
+  const rules = {};
+  for (const dim of DATA_DIMENSIONS) {
+    rules[dim.key] = { operator: 'NONE', values: [] };
+  }
+  return rules;
+}
+
+/** 从 sys_role_data 行解析为标准 data_rules 结构（未配置维度默认 NONE 无权限） */
 function parseRoleDataRows(rows = []) {
-  const rules = defaultRules();
+  const rules = noneRules();
   for (const dim of DATA_DIMENSIONS) {
     const matched = rows.filter((r) => r.data_type === dim.dataType).map((r) => String(r.data_value));
-    if (!matched.length || matched.includes('*') || matched.includes('ALL')) {
+    if (!matched.length || matched.includes('NONE')) {
+      rules[dim.key] = { operator: 'NONE', values: [] };
+      continue;
+    }
+    if (matched.includes('*') || matched.includes('ALL')) {
       rules[dim.key] = { operator: 'ALL', values: [] };
       continue;
     }
@@ -75,9 +88,11 @@ function parseRoleDataRows(rows = []) {
         if (v === 'TRIAL_ONLY' || v === 'TRIAL') vals.add('TRIAL');
         else if (v === 'DELIVERY_ONLY' || v === 'DELIVERY') vals.add('DELIVERY');
       }
-      rules.task_type = vals.size && vals.size < 2
-        ? { operator: 'IN', values: [...vals] }
-        : { operator: 'ALL', values: [] };
+      rules.task_type = !vals.size
+        ? { operator: 'NONE', values: [] }
+        : vals.size < 2
+          ? { operator: 'IN', values: [...vals] }
+          : { operator: 'ALL', values: [] };
       continue;
     }
     if (dim.type === 'SELF' && matched.includes('SELF')) {
@@ -87,23 +102,62 @@ function parseRoleDataRows(rows = []) {
     const values = dim.type === 'ENTITY'
       ? [...new Set(matched.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))]
       : [...new Set(matched.map((v) => v.trim()).filter(Boolean))];
-    rules[dim.key] = values.length ? { operator: 'IN', values } : { operator: 'ALL', values: [] };
+    rules[dim.key] = values.length ? { operator: 'IN', values } : { operator: 'NONE', values: [] };
   }
   return rules;
+}
+
+/** 多角色数据权限合并（取并集） */
+function mergeDataRules(rulesList = []) {
+  if (!rulesList.length) return noneRules();
+  const merged = noneRules();
+  for (const dim of DATA_DIMENSIONS) {
+    const dimRules = rulesList.map((r) => r?.[dim.key]).filter(Boolean);
+    if (dimRules.some((r) => r.operator === 'ALL')) {
+      merged[dim.key] = { operator: 'ALL', values: [] };
+      continue;
+    }
+    const inValues = [];
+    for (const r of dimRules) {
+      if (r.operator === 'IN' && Array.isArray(r.values)) {
+        inValues.push(...r.values);
+      }
+    }
+    const uniqueIn = [...new Set(inValues)];
+    if (uniqueIn.length) {
+      if (dim.key === 'task_type' && uniqueIn.length >= (dim.options?.length || 2)) {
+        merged[dim.key] = { operator: 'ALL', values: [] };
+      } else {
+        merged[dim.key] = { operator: 'IN', values: uniqueIn };
+      }
+      continue;
+    }
+    if (dimRules.some((r) => r.operator === 'SELF')) {
+      merged[dim.key] = { operator: 'SELF', values: [] };
+      continue;
+    }
+    merged[dim.key] = { operator: 'NONE', values: [] };
+  }
+  return merged;
 }
 
 /** 从 data_rules 推导旧版 taskScope / carriers 字段，保证现有逻辑兼容 */
 function legacyFromRules(rules) {
   const tt = rules?.task_type;
   let taskScope = 'ALL';
-  if (tt?.operator === 'IN' && Array.isArray(tt.values) && tt.values.length === 1) {
+  if (tt?.operator === 'NONE') {
+    taskScope = 'NONE';
+  } else if (tt?.operator === 'IN' && Array.isArray(tt.values) && tt.values.length === 1) {
     if (tt.values[0] === 'TRIAL') taskScope = 'TRIAL_ONLY';
     else if (tt.values[0] === 'DELIVERY') taskScope = 'DELIVERY_ONLY';
   }
   const cr = rules?.carrier_id;
-  const carriers = cr?.operator === 'IN' && Array.isArray(cr.values)
-    ? cr.values.map((v) => Number(v)).filter((n) => n > 0)
-    : 'ALL';
+  let carriers = 'ALL';
+  if (cr?.operator === 'NONE') {
+    carriers = [];
+  } else if (cr?.operator === 'IN' && Array.isArray(cr.values)) {
+    carriers = cr.values.map((v) => Number(v)).filter((n) => n > 0);
+  }
   return { taskScope, carriers };
 }
 
@@ -115,7 +169,9 @@ function normalizeSaveRules(body = {}) {
       const rawRule = body.data_rules[dim.key];
       if (!rawRule || typeof rawRule !== 'object') continue;
       const op = String(rawRule.operator || 'ALL').toUpperCase();
-      if (!dim.operators.includes(op) || op === 'ALL') {
+      if (op === 'NONE') {
+        rules[dim.key] = { operator: 'NONE', values: [] };
+      } else if (!dim.operators.includes(op) || op === 'ALL') {
         rules[dim.key] = { operator: 'ALL', values: [] };
       } else if (op === 'SELF') {
         rules[dim.key] = { operator: 'SELF', values: [] };
@@ -124,7 +180,7 @@ function normalizeSaveRules(body = {}) {
         const values = dim.type === 'ENTITY'
           ? [...new Set(rawVals.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))]
           : [...new Set(rawVals.map((v) => String(v ?? '').trim()).filter(Boolean))];
-        rules[dim.key] = values.length ? { operator: 'IN', values } : { operator: 'ALL', values: [] };
+        rules[dim.key] = values.length ? { operator: 'IN', values } : { operator: 'NONE', values: [] };
       }
     }
     return rules;
@@ -146,7 +202,10 @@ function normalizeSaveRules(body = {}) {
 function rulesToRows(rules) {
   const rows = [];
   for (const dim of DATA_DIMENSIONS) {
-    const rule = rules[dim.key] || { operator: 'ALL', values: [] };
+    const rule = rules[dim.key] || { operator: 'NONE', values: [] };
+    if (rule.operator === 'NONE') {
+      continue;
+    }
     if (rule.operator === 'ALL') {
       rows.push([dim.dataType, '*']);
     } else if (rule.operator === 'SELF') {
@@ -155,8 +214,6 @@ function rulesToRows(rules) {
       for (const val of rule.values) {
         rows.push([dim.dataType, String(val)]);
       }
-    } else {
-      rows.push([dim.dataType, '*']);
     }
   }
   return rows;
@@ -204,9 +261,15 @@ function compileDataScope({ req, where, params, alias = 't' }) {
 
   // 若角色未限制 task_type，允许测试/演示 Header X-Data-Scope 生效
   const taskTypeRule = rules.task_type;
-  if (taskTypeRule?.operator === 'IN' && taskTypeRule.values.length) {
-    where.push(`${col('task_type')} IN (${taskTypeRule.values.map(() => '?').join(',')})`);
-    params.push(...taskTypeRule.values);
+  if (taskTypeRule?.operator === 'NONE') {
+    where.push('1 = 0');
+  } else if (taskTypeRule?.operator === 'IN') {
+    if (!taskTypeRule.values?.length) {
+      where.push('1 = 0');
+    } else {
+      where.push(`${col('task_type')} IN (${taskTypeRule.values.map(() => '?').join(',')})`);
+      params.push(...taskTypeRule.values);
+    }
   } else if (scopeHeader === 'TRIAL_ONLY' || scopeHeader === 'DELIVERY_ONLY') {
     where.push(`${col('task_type')} = ?`);
     params.push(scopeHeader === 'TRIAL_ONLY' ? 'TRIAL' : 'DELIVERY');
@@ -216,7 +279,9 @@ function compileDataScope({ req, where, params, alias = 't' }) {
     if (dim.key === 'task_type') continue;
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
-    if (rule.operator === 'IN') {
+    if (rule.operator === 'NONE') {
+      where.push('1 = 0');
+    } else if (rule.operator === 'IN') {
       if (!rule.values?.length) {
         where.push('1 = 0');
       } else {
@@ -241,7 +306,10 @@ function assertTaskInDataScope(req, task) {
   const type = task?.task_type || 'DELIVERY';
 
   const ttRule = rules.task_type;
-  if (ttRule?.operator === 'IN' && ttRule.values.length && !ttRule.values.includes(type)) {
+  if (ttRule?.operator === 'NONE') {
+    throw errBiz('当前角色暂未配置业务类型数据权限');
+  }
+  if (ttRule?.operator === 'IN' && (!ttRule.values.length || !ttRule.values.includes(type))) {
     throw errBiz('当前角色无权限操作该业务类型的任务');
   }
   if ((!ttRule || ttRule.operator === 'ALL') && scopeHeader === 'TRIAL_ONLY' && type !== 'TRIAL') {
@@ -255,6 +323,9 @@ function assertTaskInDataScope(req, task) {
     if (dim.key === 'task_type') continue;
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
+    if (rule.operator === 'NONE') {
+      throw errBiz(`当前角色暂未配置${dim.label}数据权限`);
+    }
     const val = task?.[dim.column];
     if (rule.operator === 'IN') {
       const target = dim.type === 'ENTITY' ? Number(val) : String(val ?? '');
@@ -275,7 +346,9 @@ module.exports = {
   DIMENSION_BY_KEY,
   normalizeTaskScope,
   defaultRules,
+  noneRules,
   parseRoleDataRows,
+  mergeDataRules,
   legacyFromRules,
   normalizeSaveRules,
   rulesToRows,

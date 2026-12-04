@@ -14,8 +14,9 @@ const {
 } = require('../helpers');
 const { sendXlsx, text, dateOnly, dateTime, phoneText } = require('../exporter');
 const { verifyToken } = require('../services/security');
-const { loadAccess } = require('../services/access');
+const { loadAccess, requirePerm, requireAuthAccess } = require('../services/access');
 const { ensureDriverAccount, syncDriverAccountStatus } = require('../services/driverAccount');
+const { logRequestOperation } = require('../services/operationLogger');
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -38,6 +39,12 @@ function applyCarrierScope(where, params, access) {
   }
   where.push(`d.carrier_id IN (${access.carriers.map(() => '?').join(',')})`);
   params.push(...access.carriers);
+}
+
+function assertCarrierInScope(access, carrierId) {
+  if (access.carriers !== 'ALL' && !access.carriers.map(Number).includes(Number(carrierId))) {
+    throw errBiz('无权操作该承运商的司机');
+  }
 }
 
 /** 建号结果校验：手机号在承运商内被其他司机占用时中止，避免账号手机号与档案不一致 */
@@ -117,9 +124,10 @@ const DRIVER_QUERY_ALIASES = {
 
 /** 列表：按字段分项筛选，含所属承运商 */
 async function listDrivers(req, res) {
+  const access = await requirePerm(req, 'drivers:view');
   const q = queryOf(req, DRIVER_QUERY_ALIASES);
   const { page, size, offset } = pageOf(q);
-  const { whereSql, params } = driverWhere(q, await accessOf(req));
+  const { whereSql, params } = driverWhere(q, access);
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM driver d ${whereSql}`, params);
   const rows = await query(
@@ -136,7 +144,8 @@ router.post('/queryPage', wrap(listDrivers));
 
 /** 导出：按当前筛选条件导出全部（不分页） */
 async function exportDrivers(req, res) {
-  const { whereSql, params } = driverWhere(queryOf(req, DRIVER_QUERY_ALIASES), await accessOf(req));
+  const access = await requirePerm(req, 'drivers:export');
+  const { whereSql, params } = driverWhere(queryOf(req, DRIVER_QUERY_ALIASES), access);
   const rows = await query(
     `${DRIVER_SELECT}
      ${whereSql}
@@ -156,6 +165,7 @@ router.post('/export', wrap(exportDrivers));
 
 /** 可选司机下拉（狮桥接单模拟用）：该承运商下启用的司机 */
 router.get('/options', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   const { carrier_id = '' } = req.query;
   let list;
   if (carrier_id) {
@@ -245,19 +255,18 @@ async function createDriver(body, conn) {
   if (name.length > 64) throw errParam('司机姓名不能超过 64 字');
   const v = normalizeDriverBody(body);
   const access = body.__access;
-  if (access && access.carriers !== 'ALL' && !access.carriers.map(Number).includes(v.carrier_id)) {
-    throw errBiz('无权为该承运商导入或新增司机');
-  }
+  if (access) assertCarrierInScope(access, v.carrier_id);
   await assertCarrierExists(v.carrier_id);
 
   await assertPhoneIsOneProfile(v.phone, null, conn);
   await assertExternalDriverIdUnique(v.external_driver_id, v.carrier_id, null, conn);
 
+  const operator = access?.accountName || '系统管理员';
   const inserted = await queryRows(
     conn,
     `INSERT INTO driver (driver_name, external_driver_id, phone, id_card, carrier_id, license_no, license_type, license_valid_from, license_valid_to, source, status, remark, create_name, update_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, '系统管理员', '系统管理员')`,
-    [name, v.external_driver_id, v.phone, v.id_card, v.carrier_id, v.license_no, v.license_type, v.license_valid_from, v.license_valid_to, v.remark]
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+    [name, v.external_driver_id, v.phone, v.id_card, v.carrier_id, v.license_no, v.license_type, v.license_valid_from, v.license_valid_to, v.remark, operator, operator]
   );
   const driverId = inserted.insertId;
   const account = await ensureDriverAccount(conn, {
@@ -265,7 +274,7 @@ async function createDriver(body, conn) {
     driverName: name,
     phone: v.phone,
     carrierId: v.carrier_id,
-    operator: '系统管理员',
+    operator,
   });
   assertNoPhoneConflict(account, v.phone);
   const [created] = await queryRows(conn, `${DRIVER_SELECT} WHERE d.id = ?`, [driverId]);
@@ -337,6 +346,7 @@ async function importDriverRow(conn, body, access) {
 
 /** Excel 导入：逐行校验、逐行独立事务，失败行不影响其他行；仍按承运商隔离并生成登录账号 */
 router.post('/import', upload.single('file'), wrap(async (req, res) => {
+  const access = await requirePerm(req, 'drivers:create');
   if (!req.file) throw errParam('请上传 Excel 文件（multipart 字段名 file）');
   if (!/\.xlsx$/i.test(req.file.originalname || '')) throw errParam('仅支持 .xlsx 格式文件');
 
@@ -359,7 +369,6 @@ router.post('/import', upload.single('file'), wrap(async (req, res) => {
     throw errParam(`导入文件缺少必需列：${missing.map((column) => column.header).join('、')}`);
   }
 
-  const access = await accessOf(req);
   const results = [];
   for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber += 1) {
     const excelRow = worksheet.getRow(rowNumber);
@@ -388,21 +397,42 @@ router.post('/import', upload.single('file'), wrap(async (req, res) => {
   if (!results.length) throw errParam('导入文件没有可处理的数据行');
   const success = results.filter((result) => result.success).length;
   const failed = results.length - success;
-  ok(res, { total: results.length, success, failed, results }, `司机导入完成：成功 ${success} 条，失败 ${failed} 条`);
+  const summary = { total: results.length, success, failed };
+  void logRequestOperation(req, {
+    bizType: 'DRIVER_IMPORT',
+    bizName: '导入司机',
+    bizNo: req.file.originalname,
+    operator: access.accountName || '系统管理员',
+    requestBody: { filename: req.file.originalname, size: req.file.size },
+    responseBody: summary,
+  });
+  ok(res, { ...summary, results }, `司机导入完成：成功 ${success} 条，失败 ${failed} 条`);
 }));
 
 /** 新增司机：source=1 自建。一个手机号一份档案，同名可以有多份。 */
 router.post('/', wrap(async (req, res) => {
-  const access = await accessOf(req);
+  const access = await requirePerm(req, 'drivers:create');
+  const operator = access.accountName || '系统管理员';
   const created = await withTransaction((conn) => createDriver({ ...req.body, __access: access }, conn));
+  void logRequestOperation(req, {
+    bizType: 'DRIVER_CREATE',
+    bizName: '新增司机',
+    bizNo: created?.driver_name || String(created?.id || ''),
+    operator,
+    requestBody: { carrier_id: req.body.carrier_id ?? req.body.carrierId, fields: Object.keys(req.body || {}) },
+    responseBody: { id: created?.id, driver_name: created?.driver_name, carrier_id: created?.carrier_id },
+  });
   ok(res, created);
 }));
 
 /** 编辑：姓名与身份证号不可修改(A0002)；可调整所属承运商（有在途任务时禁止） */
 router.put('/:id', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'drivers:edit');
+  const operator = access.accountName || '系统管理员';
   const id = Number(req.params.id);
   const [exist] = await query('SELECT * FROM driver WHERE id = ? AND deleted = 0', [id]);
   if (!exist) throw errNotFound('司机不存在');
+  assertCarrierInScope(access, exist.carrier_id);
   if (Number(exist.source) === 2) throw errBiz('狮桥同步司机不可在平台编辑');
 
   // 姓名与身份证号不可修改（契约 5.3 / 既有需求 10）
@@ -414,6 +444,7 @@ router.put('/:id', wrap(async (req, res) => {
   }
 
   const v = normalizeDriverBody({ ...req.body, id_card: exist.id_card });
+  assertCarrierInScope(access, v.carrier_id);
   const carrierChanged = Number(exist.carrier_id) !== v.carrier_id;
   if (carrierChanged) {
     await assertCarrierExists(v.carrier_id);
@@ -431,25 +462,35 @@ router.put('/:id', wrap(async (req, res) => {
 
   await withTransaction(async (conn) => {
     await conn.query(
-      `UPDATE driver SET carrier_id = ?, external_driver_id = ?, phone = ?, license_no = ?, license_type = ?, license_valid_from = ?, license_valid_to = ?, remark = ?, update_name = '系统管理员' WHERE id = ?`,
-      [v.carrier_id, v.external_driver_id, v.phone, v.license_no, v.license_type, v.license_valid_from, v.license_valid_to, v.remark, id]
+      `UPDATE driver SET carrier_id = ?, external_driver_id = ?, phone = ?, license_no = ?, license_type = ?, license_valid_from = ?, license_valid_to = ?, remark = ?, update_name = ? WHERE id = ?`,
+      [v.carrier_id, v.external_driver_id, v.phone, v.license_no, v.license_type, v.license_valid_from, v.license_valid_to, v.remark, operator, id]
     );
     const account = await ensureDriverAccount(conn, {
       driverId: id,
       driverName: exist.driver_name,
       phone: v.phone,
       carrierId: v.carrier_id,
-      operator: '系统管理员',
+      operator,
     });
     assertNoPhoneConflict(account, v.phone);
   });
 
   const [updated] = await query(`${DRIVER_SELECT} WHERE d.id = ?`, [id]);
+  void logRequestOperation(req, {
+    bizType: 'DRIVER_UPDATE',
+    bizName: '编辑司机',
+    bizNo: exist.driver_name,
+    operator,
+    requestBody: { fields: Object.keys(req.body || {}) },
+    responseBody: { id, driver_name: exist.driver_name, carrier_id: v.carrier_id },
+  });
   ok(res, updated ? decorateDriver(updated) : null);
 }));
 
 /** 停用/启用：停用后不可再分派任务，不影响在途运单 */
 router.put('/:id/status', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'drivers:status');
+  const operator = access.accountName || '系统管理员';
   const id = Number(req.params.id);
   const { status } = req.body;
   if (!Number.isInteger(Number(status)) || ![0, 1].includes(Number(status))) {
@@ -457,12 +498,20 @@ router.put('/:id/status', wrap(async (req, res) => {
   }
   const [exist] = await query('SELECT * FROM driver WHERE id = ? AND deleted = 0', [id]);
   if (!exist) throw errNotFound('司机不存在');
+  assertCarrierInScope(access, exist.carrier_id);
 
   await withTransaction(async (conn) => {
-    await conn.query('UPDATE driver SET status = ?, update_name = ? WHERE id = ?', [Number(status), '系统管理员', id]);
-    await syncDriverAccountStatus(conn, id, Number(status), '系统管理员');
+    await conn.query('UPDATE driver SET status = ?, update_name = ? WHERE id = ?', [Number(status), operator, id]);
+    await syncDriverAccountStatus(conn, id, Number(status), operator);
   });
   const [updated] = await query('SELECT * FROM driver WHERE id = ?', [id]);
+  void logRequestOperation(req, {
+    bizType: 'DRIVER_STATUS',
+    bizName: Number(status) === 1 ? '启用司机' : '停用司机',
+    bizNo: exist.driver_name,
+    operator,
+    responseBody: { id, status: Number(status) },
+  });
   ok(res, updated);
 }));
 

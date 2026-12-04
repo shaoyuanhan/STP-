@@ -65,8 +65,8 @@ export function getFreightBillDetail(id: number | string): Promise<FreightBillDe
 }
 
 /**
- * 修改实际运费（仅待对账可改；已对账 A0002；每次修改写调整记录留痕）。
- * 返回完整信封：成功提示文案以后端 message 为准（"运费修改成功，已记录调整日志"）。
+ * 修改待核运费（仅待对账可改；每次修改写调整记录，确认对账后才生成结算实际运费）。
+ * 返回完整信封：成功提示文案以后端 message 为准。
  */
 export function adjustFreightBill(
   id: number | string,

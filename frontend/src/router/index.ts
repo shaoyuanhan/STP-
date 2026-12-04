@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
-import { getDataScope, getProfile, getToken } from '@/services/portal'
+import { clearSession, getDataScope, getProfile, getToken } from '@/services/portal'
 
 /**
  * 路由表（契约第 8 节：全部路由 + 懒加载，页面阶段不改路由）
@@ -223,13 +223,62 @@ router.beforeEach((to) => {
   if (profile.type === 'DRIVER') return '/m/tasks'
   if (to.path.startsWith('/portal/carrier')) {
     const need = portalPermOf(to.path)
-    if (need && profile.permissions && !profile.permissions.includes(need)) return homeOf(profile.type)
+    const permissions = Array.isArray(profile.permissions) ? profile.permissions : []
+    if (need && !permissions.includes(need)) {
+      const fallback = firstPortalHome(permissions)
+      if (fallback && fallback !== to.path) return fallback
+      clearSession()
+      return '/login'
+    }
     return true
   }
   if (profile.type === 'CARRIER') return '/portal/carrier/tasks'
   if ((to.path === '/parts' || to.path.startsWith('/parts/')) && getDataScope() !== 'ALL') return '/dashboard'
+  const platformNeed = platformPermOf(to.path)
+  const permissions = Array.isArray(profile.permissions) ? profile.permissions : []
+  if (platformNeed && profile.role !== 'PLATFORM001' && !permissions.includes(platformNeed)) {
+    const fallback = firstPlatformHome(permissions)
+    if (fallback && fallback !== to.path) return fallback
+    clearSession()
+    return '/login'
+  }
   return true
 })
+
+const PLATFORM_ROUTE_PERMS: Array<[string, string]> = [
+  ['/dashboard', 'dashboard:view'],
+  ['/pickup-points', 'pickup-points:view'],
+  ['/carriers', 'carriers:view'],
+  ['/drivers', 'drivers:view'],
+  ['/tasks', 'tasks:view'],
+  ['/exceptions', 'exceptions:view'],
+  ['/tracking', 'tracking:view'],
+  ['/waybill-report', 'reports:view'],
+  ['/carrier-report', 'reports:view'],
+  ['/reports', 'reports:view'],
+  ['/freight', 'freight:view'],
+  ['/esigns', 'esigns:view'],
+  ['/accounts', 'accounts:view'],
+  ['/roles', 'roles:view'],
+  ['/outbound-records', 'outboundRecords:view'],
+]
+
+function platformPermOf(path: string) {
+  const hit = PLATFORM_ROUTE_PERMS.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))
+  return hit ? hit[1] : ''
+}
+
+function firstPlatformHome(permissions: string[]) {
+  const hit = PLATFORM_ROUTE_PERMS.find(([, perm]) => permissions.includes(perm))
+  return hit ? hit[0] : ''
+}
+
+function firstPortalHome(permissions: string[]) {
+  if (permissions.includes('portal.dashboard:view')) return '/portal/carrier/dashboard'
+  if (permissions.includes('portal.tasks:view')) return '/portal/carrier/tasks'
+  if (permissions.includes('portal.drivers:view')) return '/portal/carrier/drivers'
+  return ''
+}
 
 function portalPermOf(path: string) {
   if (path.startsWith('/portal/carrier/esigns')) return 'portal.tasks:view'

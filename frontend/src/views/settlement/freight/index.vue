@@ -7,10 +7,10 @@
  *         计划运费/实际运费/异常费用/异常描述/
  *         对账状态/对账时间/到达时间(运费单于任务到达时生成，取生成时间)/完结时间/操作
  * - 详情抽屉：运费信息 + 费用调整记录列表（操作时间 / 调整前后金额 / 原因 / 操作人）
- * - 修改运费：仅「待对账」可改，新运费 + 调整原因必填，每次修改写调整记录留痕
- * - 确认对账：0→1（reconciler=系统管理员）；已对账二次操作前端拦截提示
+ * - 修改运费：仅「待对账」可改，修改待核金额并写调整记录，不提前生成结算实际运费
+ * - 确认对账：0→1（reconciler=系统管理员），按待核金额或费用优先级写入结算实际运费
  *
- * 说明：实际运费为最终应付口径，异常费用仅作展示、不参与任何金额计算。
+ * 说明：结算实际运费仅在确认对账后生成，异常费用不参与任何金额计算。
  */
 import { computed, h, onActivated, onMounted, reactive, ref } from 'vue'
 import { useMessage, NButton, NDropdown, NEllipsis } from 'naive-ui'
@@ -24,6 +24,7 @@ import {
 } from '@/services/freight'
 import type { FreightBillRow } from '@/services/freight'
 import { listAllCarriers } from '@/services/carriers'
+import { can } from '@/services/portal'
 import type {
   FreightBillDetail,
   FreightBillQuery,
@@ -193,6 +194,18 @@ function isPending(bill: { reconcile_status: number }): boolean {
   return Number(bill.reconcile_status) === 0
 }
 
+function pendingSettlementFreight(bill: FreightBillRow | null) {
+  return Number(
+    bill?.pending_freight
+    ?? bill?.actual_calc_freight
+    ?? bill?.carrier_reported_freight
+    ?? bill?.stp_plan_freight
+    ?? bill?.plan_freight
+    ?? bill?.upstream_plan_freight
+    ?? 0,
+  )
+}
+
 // ---- 操作按钮（列表行内） ----
 function openDetail(bill: FreightBillRow) {
   drawerId.value = bill.id
@@ -287,6 +300,16 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         : '-',
   },
   {
+    title: 'STP测算里程（km）',
+    key: 'stp_plan_mileage',
+    width: 152,
+    resizable: true,
+    render: (row) =>
+      row.stp_plan_mileage !== null && row.stp_plan_mileage !== undefined && row.stp_plan_mileage !== ''
+        ? String(row.stp_plan_mileage)
+        : '-',
+  },
+  {
     title: '实际里程（km）',
     key: 'actual_mileage',
     width: 132,
@@ -297,16 +320,44 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         : '—（待补算）',
   },
   {
-    title: '计划运费（元）',
-    key: 'plan_freight',
-    width: 124,
+    title: '上游预计运费（元）',
+    key: 'upstream_plan_freight',
+    width: 156,
     resizable: true,
-    render: (row) => h(MoneyText, { value: row.plan_freight }),
+    render: (row) => h(MoneyText, { value: row.upstream_plan_freight }),
   },
   {
-    title: '实际运费（元）',
+    title: 'STP计算运费（元）',
+    key: 'stp_plan_freight',
+    width: 152,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.stp_plan_freight ?? row.plan_freight }),
+  },
+  {
+    title: '实际计算运费（元）',
+    key: 'actual_calc_freight',
+    width: 156,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.actual_calc_freight }),
+  },
+  {
+    title: '承运商到达回传运费（元）',
+    key: 'carrier_reported_freight',
+    width: 184,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.carrier_reported_freight }),
+  },
+  {
+    title: '待核运费（元）',
+    key: 'pending_freight',
+    width: 144,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.pending_freight }),
+  },
+  {
+    title: '结算实际运费（元）',
     key: 'actual_freight',
-    width: 124,
+    width: 152,
     resizable: true,
     render: (row) => h(MoneyText, { value: row.actual_freight }),
   },
@@ -379,32 +430,36 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         ),
       ]
       if (isPending(row)) {
-        buttons.push(
-          h(
-            NButton,
-            { size: 'small', quaternary: true, type: 'primary', onClick: () => openAdjust(row) },
-            { default: () => '修改运费' },
-          ),
-        )
-        const moreOptions: DropdownOption[] = [{ label: '确认对账', key: 'reconcile' }]
-        buttons.push(
-          h(
-            NDropdown,
-            {
-              trigger: 'click',
-              placement: 'bottom-end',
-              options: moreOptions,
-              onSelect: () => askReconcile(row),
-            },
-            {
-              default: () => h(
-                NButton,
-                { size: 'small', quaternary: true, type: 'primary' },
-                { default: () => '更多' },
-              ),
-            },
-          ),
-        )
+        if (can('freight:adjust')) {
+          buttons.push(
+            h(
+              NButton,
+              { size: 'small', quaternary: true, type: 'primary', onClick: () => openAdjust(row) },
+              { default: () => '修改运费' },
+            ),
+          )
+        }
+        if (can('freight:reconcile')) {
+          const moreOptions: DropdownOption[] = [{ label: '确认对账', key: 'reconcile' }]
+          buttons.push(
+            h(
+              NDropdown,
+              {
+                trigger: 'click',
+                placement: 'bottom-end',
+                options: moreOptions,
+                onSelect: () => askReconcile(row),
+              },
+              {
+                default: () => h(
+                  NButton,
+                  { size: 'small', quaternary: true, type: 'primary' },
+                  { default: () => '更多' },
+                ),
+              },
+            ),
+          )
+        }
       }
       return h('div', { class: 'action-buttons' }, buttons)
     },
@@ -509,9 +564,8 @@ const adjustSubmitting = ref(false)
 const adjustFormRef = ref<FormInst | null>(null)
 const adjustTarget = ref<FreightBillRow | null>(null)
 const adjustFreightText = computed(() => {
-  const value = adjustTarget.value?.actual_freight
-  if (value === null || value === undefined || value === '') return '—'
-  return `¥${money(value)}`
+  if (!adjustTarget.value) return '—'
+  return `¥${money(pendingSettlementFreight(adjustTarget.value))}`
 })
 const adjustForm = reactive({
   amount: null as number | null,
@@ -524,8 +578,8 @@ const adjustRules: Record<string, FormItemRule | FormItemRule[]> = {
     validator: (_rule, value: number | null) => {
       if (value === null || value === undefined) return new Error('请输入修改后运费')
       if (!Number.isFinite(value) || value <= 0) return new Error('修改后运费须为大于 0 的金额')
-      if (adjustTarget.value && value === Number(adjustTarget.value.actual_freight)) {
-        return new Error('修改后运费与原实际运费一致，无需修改')
+      if (adjustTarget.value && value === pendingSettlementFreight(adjustTarget.value)) {
+        return new Error('修改后运费与当前待核运费一致，无需修改')
       }
       return true
     },
@@ -717,7 +771,7 @@ onActivated(() => {
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <div class="table-toolbar__actions">
-          <n-button :loading="exporting" @click="handleExport">导出</n-button>
+          <n-button v-if="can('freight:export')" :loading="exporting" @click="handleExport">导出</n-button>
         </div>
       </div>
       <n-data-table
@@ -728,7 +782,7 @@ onActivated(() => {
         :loading="loading"
         :pagination="pagination"
         :row-key="rowKey"
-        :scroll-x="2880"
+        :scroll-x="3664"
         :bordered="false"
       >
         <template #empty>
@@ -768,12 +822,19 @@ onActivated(() => {
               <n-descriptions-item label="上游计划里程（km）">
                 {{ drawerBill.mileage === null || drawerBill.mileage === undefined || drawerBill.mileage === '' ? '-' : drawerBill.mileage }}
               </n-descriptions-item>
+              <n-descriptions-item label="STP测算里程（km）">
+                {{ drawerBill.stp_plan_mileage === null || drawerBill.stp_plan_mileage === undefined || drawerBill.stp_plan_mileage === '' ? '-' : drawerBill.stp_plan_mileage }}
+              </n-descriptions-item>
               <n-descriptions-item label="实际里程（km）">
                 {{ drawerBill.actual_mileage === null || drawerBill.actual_mileage === undefined || drawerBill.actual_mileage === '' ? '—（待补算）' : drawerBill.actual_mileage }}
               </n-descriptions-item>
               <n-descriptions-item label="实际终点" :span="2">{{ drawerBill.actual_end_address || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="计划运费（元）">{{ money(drawerBill.plan_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="实际运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="上游预计运费（元）">{{ money(drawerBill.upstream_plan_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="STP计算运费（元）">{{ money(drawerBill.stp_plan_freight ?? drawerBill.plan_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="实际计算运费（元）">{{ money(drawerBill.actual_calc_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="承运商到达回传运费（元）">{{ money(drawerBill.carrier_reported_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="待核运费（元）">{{ money(drawerBill.pending_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="结算实际运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
               <n-descriptions-item label="异常费用（元）">{{ Number(drawerBill.exception_fee ?? 0) > 0 ? money(drawerBill.exception_fee) : '-' }}</n-descriptions-item>
               <n-descriptions-item label="异常描述" :span="2">{{ drawerBill.exception_desc || '-' }}</n-descriptions-item>
               <n-descriptions-item label="任务状态">
@@ -814,10 +875,10 @@ onActivated(() => {
             <n-skeleton text :repeat="6" />
           </div>
         </n-spin>
-        <template v-if="drawerBill && isPending(drawerBill)" #footer>
+        <template v-if="drawerBill && isPending(drawerBill) && (can('freight:adjust') || can('freight:reconcile'))" #footer>
           <div class="freight-drawer__footer">
-            <n-button @click="drawerAdjust">修改运费</n-button>
-            <n-button type="primary" @click="drawerReconcile">确认对账</n-button>
+            <n-button v-if="can('freight:adjust')" @click="drawerAdjust">修改运费</n-button>
+            <n-button v-if="can('freight:reconcile')" type="primary" @click="drawerReconcile">确认对账</n-button>
           </div>
         </template>
       </n-drawer-content>
@@ -845,7 +906,7 @@ onActivated(() => {
         <n-form-item label="运费单号">
           <n-input :value="adjustTarget?.freight_no ?? ''" disabled />
         </n-form-item>
-        <n-form-item label="原实际运费（元）">
+        <n-form-item label="当前待核运费（元）">
           <n-input :value="adjustFreightText" disabled />
         </n-form-item>
         <n-form-item label="修改后运费（元）" path="amount">
@@ -869,7 +930,7 @@ onActivated(() => {
         </n-form-item>
       </n-form>
       <n-alert type="info" class="freight-adjust__tip">
-        每次修改会形成费用调整记录。已对账的运费不可修改。
+        修改仅保存待核金额并记录调整日志，确认对账后才写入结算实际运费。
       </n-alert>
       <template #footer>
         <div class="modal-footer">
@@ -883,7 +944,7 @@ onActivated(() => {
     <ConfirmAction
       v-model:show="showReconcileConfirm"
       title="确认对账"
-      :content="`确认与承运商完成运费单 ${reconcileTarget?.freight_no ?? ''} 的对账？对账后该运费单不可再修改运费。`"
+      :content="`确认与承运商完成运费单 ${reconcileTarget?.freight_no ?? ''} 的对账？本次将以 ¥${money(pendingSettlementFreight(reconcileTarget))} 作为结算实际运费，对账后不可再修改。`"
       confirm-text="确认对账"
       :loading="reconcileSubmitting"
       :auto-close="false"

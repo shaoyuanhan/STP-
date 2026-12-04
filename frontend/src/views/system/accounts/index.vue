@@ -15,6 +15,7 @@ import DetailSection from '@/components/DetailSection.vue'
 import { listAllCarriers } from '@/services/carriers'
 import { listDrivers } from '@/services/drivers'
 import {
+  can,
   createAccount, listAccounts, listRoles, updateAccount,
 } from '@/services/portal'
 import type { AccountRow, RoleRow } from '@/services/portal'
@@ -51,7 +52,7 @@ const form = reactive({
   display_name: '',
   phone: '',
   password: '',
-  role_id: null as number | null,
+  role_ids: [] as number[],
   carrier_id: null as number | null,
   driver_id: null as number | null,
   status: 1,
@@ -60,7 +61,7 @@ const form = reactive({
 const rules: FormRules = {
   display_name: { required: true, message: '请填写姓名', trigger: 'blur' },
   phone: { required: true, message: '请填写手机号', trigger: 'blur' },
-  role_id: { required: true, type: 'number', message: '请选择角色', trigger: 'change' },
+  role_ids: { required: true, type: 'array', min: 1, message: '请至少选择一个角色', trigger: 'change' },
 }
 
 const roleOptions = computed(() => roles.value
@@ -69,7 +70,8 @@ const roleOptions = computed(() => roles.value
     label: item.role_name,
     value: item.id,
   })))
-const currentRole = computed(() => roles.value.find((item) => item.id === form.role_id) ?? null)
+const selectedRoles = computed(() => roles.value.filter((item) => form.role_ids.includes(item.id)))
+const currentRole = computed(() => selectedRoles.value[0] ?? null)
 
 function search() {
   applied.value = {
@@ -106,7 +108,7 @@ function resetForm() {
   form.display_name = ''
   form.phone = ''
   form.password = ''
-  form.role_id = null
+  form.role_ids = []
   form.carrier_id = null
   form.driver_id = null
   form.status = 1
@@ -133,7 +135,7 @@ async function openEdit(row: AccountRow) {
   form.display_name = row.display_name
   form.phone = row.phone
   form.password = ''
-  form.role_id = row.role_id ?? null
+  form.role_ids = row.role_ids?.length ? [...row.role_ids] : (row.role_id ? [row.role_id] : [])
   form.carrier_id = row.carrier_id ?? null
   form.driver_id = row.driver_id ?? null
   form.status = Number(row.status) === 1 ? 1 : 0
@@ -161,7 +163,8 @@ async function save() {
       display_name: form.display_name.trim(),
       phone: form.phone.trim(),
       password: form.password.trim(),
-      role_id: form.role_id,
+      role_id: form.role_ids[0] ?? null,
+      role_ids: form.role_ids,
       carrier_id: form.carrier_id,
       driver_id: form.driver_id,
       status: form.status,
@@ -260,7 +263,7 @@ const columns: DataTableColumns<AccountRow> = [
     render: (row) =>
       h('div', { class: 'action-buttons' }, [
         h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) }, { default: () => '详情' }),
-        ...(row.role_kind === 'DRIVER'
+        ...(row.role_kind === 'DRIVER' || !can('accounts:edit')
           ? []
           : [
               h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openEdit(row) }, { default: () => '编辑' }),
@@ -317,7 +320,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
         <span class="table-toolbar__hint">
           账号只绑定一个角色；可见模块、按钮与承运商运单范围在角色管理里配置
         </span>
-        <n-button type="primary" @click="openCreate">新增账号</n-button>
+        <n-button v-if="can('accounts:create')" type="primary" @click="openCreate">新增账号</n-button>
       </div>
       <PageTable ref="tableRef" :columns="columns" :remote="remote" :query="applied" :scroll-x="1060" />
     </n-card>
@@ -347,10 +350,10 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
 
     <n-modal v-model:show="show" preset="card" :title="editingId ? '编辑账号' : '新增账号'" style="width: 600px">
       <n-form ref="formRef" :model="form" :rules="rules" label-placement="left" label-width="100" require-mark-placement="left">
-        <n-form-item label="角色" path="role_id">
-          <n-select v-model:value="form.role_id" :options="roleOptions" filterable placeholder="选择角色" />
+        <n-form-item label="角色" path="role_ids">
+          <n-select v-model:value="form.role_ids" :options="roleOptions" multiple filterable placeholder="选择角色（可多选，数据权限取并集）" />
         </n-form-item>
-        <n-form-item v-if="currentRole?.role_kind === 'CARRIER'" label="承运商">
+        <n-form-item v-if="selectedRoles.some((r) => r.role_kind === 'CARRIER')" label="承运商">
           <n-select v-model:value="form.carrier_id" :options="carrierOptions" filterable placeholder="选择承运商" />
         </n-form-item>
         <n-form-item v-if="currentRole?.role_kind === 'DRIVER'" label="司机">

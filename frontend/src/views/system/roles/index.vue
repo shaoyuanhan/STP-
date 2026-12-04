@@ -12,6 +12,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import ConfirmAction from '@/components/ConfirmAction.vue'
 import DetailSection from '@/components/DetailSection.vue'
 import {
+  can,
   createRole, fetchMe, getProfile, getRole, listRoles, roleCatalog, saveRoleDataScope, saveRolePermissions, updateProfile, updateRole,
 } from '@/services/portal'
 import type { DataDimension, DataOperator, DataRuleMap, PermModule, RoleRow } from '@/services/portal'
@@ -96,7 +97,10 @@ const detailDataItems = computed(() => {
   const rules = detailRole.value?.data_rules ?? {}
   return detailDimensions.value.map((dim) => {
     const rule = rules[dim.key]
-    if (!rule || rule.operator === 'ALL') {
+    if (!rule || rule.operator === 'NONE') {
+      return { key: dim.key, label: dim.label, text: '未配置（无数据权限）' }
+    }
+    if (rule.operator === 'ALL') {
       return { key: dim.key, label: dim.label, text: dim.allLabel || '全部' }
     }
     if (rule.operator === 'SELF') {
@@ -350,7 +354,7 @@ async function openDataPerm(row: RoleRow) {
       const existing = detail.data_rules?.[dim.key]
       nextRules[dim.key] = existing
         ? { operator: existing.operator, values: [...(existing.values || [])] }
-        : { operator: 'ALL', values: [] }
+        : { operator: 'NONE', values: [] }
     }
     dataRules.value = nextRules
   } catch (e) {
@@ -411,26 +415,32 @@ const columns: DataTableColumns<RoleRow> = [
     width: 180,
     align: 'center',
     fixed: 'right',
-    render: (row) => h('div', { class: 'action-buttons' }, [
-      h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) }, { default: () => '详情' }),
-      h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openEdit(row) }, { default: () => '编辑' }),
-      h(
-        NDropdown,
-        {
-          trigger: 'click',
-          placement: 'bottom-end',
-          options: [
-            { label: '功能权限', key: 'permissions' },
-            { label: '数据权限', key: 'data' },
-            ...(Number(row.builtin) === 1 && row.role_kind === 'SUPER'
-              ? []
-              : [{ label: Number(row.status) === 1 ? '停用' : '启用', key: 'status' }]),
-          ],
-          onSelect: (key: string | number) => handleMoreAction(key, row),
-        },
-        { default: () => h(NButton, { size: 'small', quaternary: true, type: 'primary' }, { default: () => '更多' }) },
-      ),
-    ]),
+    render: (row) => {
+      const moreOptions = [
+        ...(can('roles:perm') ? [{ label: '功能权限', key: 'permissions' }, { label: '数据权限', key: 'data' }] : []),
+        ...(can('roles:edit') && !(Number(row.builtin) === 1 && row.role_kind === 'SUPER')
+          ? [{ label: Number(row.status) === 1 ? '停用' : '启用', key: 'status' }]
+          : []),
+      ]
+      return h('div', { class: 'action-buttons' }, [
+        h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) }, { default: () => '详情' }),
+        can('roles:edit')
+          ? h(NButton, { size: 'small', quaternary: true, type: 'primary', onClick: () => openEdit(row) }, { default: () => '编辑' })
+          : null,
+        moreOptions.length
+          ? h(
+              NDropdown,
+              {
+                trigger: 'click',
+                placement: 'bottom-end',
+                options: moreOptions,
+                onSelect: (key: string | number) => handleMoreAction(key, row),
+              },
+              { default: () => h(NButton, { size: 'small', quaternary: true, type: 'primary' }, { default: () => '更多' }) },
+            )
+          : null,
+      ])
+    },
   },
 ]
 
@@ -473,7 +483,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
         <span class="table-toolbar__hint">
           功能权限控制模块和按钮 · 数据权限控制可见的承运商运单范围
         </span>
-        <n-button type="primary" @click="openCreate">新增角色</n-button>
+        <n-button v-if="can('roles:create')" type="primary" @click="openCreate">新增角色</n-button>
       </div>
       <PageTable ref="tableRef" :columns="columns" :remote="remote" :query="applied" :scroll-x="1380" />
     </n-card>
@@ -626,7 +636,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
               <div class="data-matrix__op">
                 <n-radio-group
                   size="small"
-                  :value="dataRules[dim.key]?.operator || 'ALL'"
+                  :value="dataRules[dim.key]?.operator || 'NONE'"
                   @update:value="(op) => setRuleOperator(dim.key, op)"
                 >
                   <n-radio-button value="ALL">{{ dim.allLabel }}</n-radio-button>
@@ -648,6 +658,9 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
                 />
                 <span v-else-if="dataRules[dim.key]?.operator === 'SELF'" class="data-matrix__self">
                   仅限当前登录人本人数据
+                </span>
+                <span v-else-if="dataRules[dim.key]?.operator === 'NONE'" class="data-matrix__self">
+                  未配置（无数据权限，请在左侧选择）
                 </span>
                 <span v-else class="data-matrix__all">不限制（全部可见）</span>
               </div>

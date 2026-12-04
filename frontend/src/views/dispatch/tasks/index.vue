@@ -488,15 +488,15 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
     render: (row) => h(StatusTag, { type: 'task', value: row.status }),
   },
   {
-    title: '预计里程（km）',
+    title: 'STP测算里程（km）',
     key: 'route_mileage',
-    width: 126,
+    width: 148,
     render: (row) => renderMileage(row.route_mileage),
   },
   {
-    title: '计划运费（元）',
+    title: 'STP计算运费（元）',
     key: 'plan_freight',
-    width: 120,
+    width: 148,
     render: (row) => h(MoneyText, { value: row.plan_freight }),
   },
   {

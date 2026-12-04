@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   parseRoleDataRows,
+  mergeDataRules,
   normalizeSaveRules,
   rulesToRows,
   compileDataScope,
@@ -55,4 +56,38 @@ test('assertTaskInDataScope 越权校验覆盖全部维度', () => {
   assert.doesNotThrow(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 2 }));
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'DELIVERY', carrier_id: 2 }), /业务类型/);
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 5 }), /承运商运单/);
+});
+
+test('未配置数据权限的角色默认兜底为 NONE（无数据权限）', () => {
+  const rules = parseRoleDataRows([]);
+  assert.deepEqual(rules.task_type, { operator: 'NONE', values: [] });
+  assert.deepEqual(rules.carrier_id, { operator: 'NONE', values: [] });
+
+  const where = [];
+  const params = [];
+  compileDataScope({ req: { dataRules: rules }, where, params, alias: 't' });
+  assert.deepEqual(where, ['1 = 0', '1 = 0']);
+  assert.deepEqual(params, []);
+
+  assert.throws(() => assertTaskInDataScope({ dataRules: rules }, { task_type: 'TRIAL', carrier_id: 1 }), /暂未配置/);
+});
+
+test('mergeDataRules 多角色数据权限取并集', () => {
+  const roleA = parseRoleDataRows([
+    { data_type: 'TASK_TYPE', data_value: 'TRIAL' },
+    { data_type: 'CARRIER', data_value: '2' },
+  ]);
+  const roleB = parseRoleDataRows([
+    { data_type: 'TASK_TYPE', data_value: 'DELIVERY' },
+    { data_type: 'CARRIER', data_value: '5' },
+  ]);
+  const roleEmpty = parseRoleDataRows([]);
+
+  const mergedAB = mergeDataRules([roleA, roleB]);
+  assert.deepEqual(mergedAB.task_type, { operator: 'ALL', values: [] });
+  assert.deepEqual(mergedAB.carrier_id, { operator: 'IN', values: [2, 5] });
+
+  const mergedAEmpty = mergeDataRules([roleA, roleEmpty]);
+  assert.deepEqual(mergedAEmpty.task_type, { operator: 'IN', values: ['TRIAL'] });
+  assert.deepEqual(mergedAEmpty.carrier_id, { operator: 'IN', values: [2] });
 });

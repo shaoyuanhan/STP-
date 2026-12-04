@@ -15,6 +15,7 @@ import {
   updatePickupPoint,
 } from '@/services/pickupPoints'
 import { dateOnly, formatPhone } from '@/utils/format'
+import { can } from '@/services/portal'
 import type { PickupPoint, PickupPointPayload, PickupPointQuery, RegionOption } from '@/types/api'
 
 interface PageTableHandle {
@@ -116,16 +117,20 @@ const columns: DataTableColumns<PickupPoint> = [
     align: 'center',
     fixed: 'right',
     render: (row) => h('div', { class: 'action-buttons' }, [
-      h(
-        NButton,
-        { size: 'small', quaternary: true, type: 'primary', onClick: () => openForm(row) },
-        { default: () => '编辑' },
-      ),
-      h(
-        NButton,
-        { size: 'small', quaternary: true, type: 'error', onClick: () => openDeleteConfirm(row) },
-        { default: () => '删除' },
-      ),
+      can('pickup-points:edit')
+        ? h(
+            NButton,
+            { size: 'small', quaternary: true, type: 'primary', onClick: () => openForm(row) },
+            { default: () => '编辑' },
+          )
+        : null,
+      can('pickup-points:delete')
+        ? h(
+            NButton,
+            { size: 'small', quaternary: true, type: 'error', onClick: () => openDeleteConfirm(row) },
+            { default: () => '删除' },
+          )
+        : null,
     ]),
   },
 ]
@@ -339,7 +344,7 @@ onMounted(loadRegions)
           维护发运地点（提车点），提车点名称需与 CRM 发运地点保持一致，城市编码用于狮桥提车城市匹配
         </span>
         <div class="table-toolbar__actions">
-          <n-button type="primary" @click="openForm()">新增发运地点</n-button>
+          <n-button v-if="can('pickup-points:create')" type="primary" @click="openForm()">新增发运地点</n-button>
         </div>
       </div>
       <PageTable

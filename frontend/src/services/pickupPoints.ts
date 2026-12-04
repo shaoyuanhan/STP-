@@ -12,6 +12,10 @@ export function listPickupPoints(query: PickupPointQuery = {}): Promise<PageResu
   return get<PageResult<PickupPoint>>('/pickup-points', query as Record<string, unknown>)
 }
 
+export function listEnabledPickupPoints(): Promise<PickupPoint[]> {
+  return get<PickupPoint[]>('/pickup-points/enabled')
+}
+
 export function listPickupPointRegions(): Promise<RegionOption[]> {
   return get<RegionOption[]>('/pickup-points/regions')
 }

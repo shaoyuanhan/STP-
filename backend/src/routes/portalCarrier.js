@@ -9,7 +9,7 @@ const {
   assertPhone, assertIdCard, localDateStr,
 } = require('../helpers');
 const { requireAuth } = require('../services/security');
-const { loadAccess, applyTaskScope } = require('../services/access');
+const { loadAccess, applyTaskScope, requirePerm } = require('../services/access');
 const { assignDriver, withStatusLogNames } = require('../services/taskFlow');
 const { ensureDriverAccount, assertAccountReady } = require('../services/driverAccount');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
@@ -19,8 +19,11 @@ const router = Router();
 router.use(requireAuth(['CARRIER', 'ADMIN']));
 
 /** 承运商账号只看自己；平台账号按角色里勾选的承运商范围看承运商后台。 */
-async function carrierScope(req) {
+async function carrierScope(req, permCode) {
   const access = await loadAccess(req.auth.sub);
+  if (permCode && access.roleKind !== 'SUPER' && !(access.permissions || []).includes(permCode)) {
+    throw errBiz('当前角色没有该操作权限');
+  }
   if (req.auth.type === 'ADMIN') {
     if (!access.permissions.some((code) => code.startsWith('portal.'))) {
       throw errAuth('当前账号无权访问承运商后台');
@@ -79,7 +82,7 @@ const TASK_SELECT = `
 
 async function taskWhere(req) {
   const { status = '', keyword = '', task_no = '', order_no = '', apply_no = '', vin = '', customer_name = '' } = req.query;
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.tasks:view');
   const filter = carrierFilter(scope, 't.carrier_id');
   const where = ['t.deleted = 0', filter.sql, "t.status <> 'WAIT_DISPATCH'"];
   const params = [...filter.params];
@@ -127,7 +130,7 @@ router.get('/tasks', wrap(async (req, res) => {
 /** 本承运商电子签列表。只返回任务属于当前承运商范围的记录。 */
 router.get('/esigns', wrap(async (req, res) => {
   const { page, size, offset } = pageOf(req.query);
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.tasks:view');
   const filter = carrierFilter(scope, 't.carrier_id');
   const where = ['e.deleted = 0', 't.deleted = 0', filter.sql];
   const params = [...filter.params];
@@ -223,7 +226,7 @@ router.get('/esigns', wrap(async (req, res) => {
 
 /** 各状态数量（工作台） */
 router.get('/tasks/counts', wrap(async (req, res) => {
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.tasks:view');
   const filter = carrierFilter(scope, 'carrier_id');
   const rows = await query(
     `SELECT status, COUNT(*) AS n FROM shipping_task
@@ -252,7 +255,7 @@ router.get('/tasks/:id', wrap(async (req, res) => {
     [id]
   );
   if (!task) throw errNotFound('任务不存在');
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.tasks:view');
   if (!inScope(scope, task.carrier_id)) throw errBiz('该任务不属于当前承运商');
 
   const [vehicles, logs, files, dispatchRecords] = await Promise.all([
@@ -280,7 +283,7 @@ router.post('/tasks/:id/assign', wrap(async (req, res) => {
 
   const [taskRow] = await query('SELECT carrier_id FROM shipping_task WHERE id = ? AND deleted = 0', [taskId]);
   if (!taskRow) throw errNotFound('任务不存在');
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.tasks:assign');
   if (!inScope(scope, taskRow.carrier_id)) throw errBiz('该任务不属于当前承运商');
   const carrierId = req.auth.type === 'CARRIER' ? Number(req.auth.carrierId) : Number(taskRow.carrier_id);
   const carrierRows = await query('SELECT * FROM carrier WHERE id = ?', [carrierId]);
@@ -305,7 +308,7 @@ router.post('/tasks/:id/assign', wrap(async (req, res) => {
 /** 本承运商司机列表；传 carrier_id 时只返回该承运商司机（接单指派用） */
 router.get('/drivers', wrap(async (req, res) => {
   const carrierIdParam = Number(req.query.carrier_id || 0);
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.drivers:view');
   if (carrierIdParam && !inScope(scope, carrierIdParam)) {
     throw errBiz('该任务不属于当前承运商');
   }
@@ -358,6 +361,7 @@ function assertLicenseRange(from, to) {
 
 /** 新增司机：一个手机号一份档案。同承运商下同名、同身份证换手机号则另建一份。 */
 router.post('/drivers', wrap(async (req, res) => {
+  await requirePerm(req, 'portal.drivers:create');
   const name = String(req.body.name ?? '').trim();
   if (!name) throw errParam('司机姓名必填');
   if (name.length > 64) throw errParam('司机姓名不能超过 64 字');
@@ -421,7 +425,7 @@ router.post('/drivers', wrap(async (req, res) => {
 /** 编辑司机（姓名、身份证不可改；只能编辑本承运商档案） */
 router.put('/drivers/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.drivers:edit');
   const [driver] = await query('SELECT * FROM driver WHERE id = ? AND deleted = 0', [id]);
   if (!driver) throw errNotFound('司机不存在');
   if (!inScope(scope, driver.carrier_id)) throw errNotFound('该司机不属于当前承运商');
@@ -473,7 +477,7 @@ router.put('/drivers/:id/status', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const status = Number(req.body.status);
   if (![0, 1].includes(status)) throw errParam('状态值仅支持 1（启用）或 0（停用）');
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.drivers:status');
   const [driver] = await query('SELECT id, carrier_id FROM driver WHERE id = ? AND deleted = 0', [id]);
   if (!driver || !inScope(scope, driver.carrier_id)) throw errNotFound('该司机不属于当前承运商');
   await withTransaction(async (conn) => {
@@ -488,7 +492,7 @@ router.put('/drivers/:id/status', wrap(async (req, res) => {
 
 /** 消息中心 */
 router.get('/notifications', wrap(async (req, res) => {
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.messages:view');
   const filter = carrierFilter(scope, 'receiver_id');
   const rows = await query(
     `SELECT * FROM notification
@@ -500,7 +504,7 @@ router.get('/notifications', wrap(async (req, res) => {
 }));
 
 router.post('/notifications/:id/read', wrap(async (req, res) => {
-  const scope = await carrierScope(req);
+  const scope = await carrierScope(req, 'portal.messages:view');
   const filter = carrierFilter(scope, 'receiver_id');
   await query(
     `UPDATE notification SET read_status = 1

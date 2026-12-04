@@ -10,6 +10,7 @@ const { wrap, ok, errNotFound, errParam, errBiz, pageOf, pageData, queryOf, appl
 const { pullTrackingOnce } = require('../services/trackingSync');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 const { timelinessSnapshot } = require('../services/timelinessSnapshot');
+const { requirePerm } = require('../services/access');
 
 const router = Router();
 
@@ -103,6 +104,7 @@ function taskFiltersOf(q, req) {
 
 /** 在途 / 已完结任务列表（scope 区分） */
 const listTrackingTasks = wrap(async (req, res) => {
+  await requirePerm(req, 'tracking:view');
   const q = queryOf(req, TRACKING_QUERY_ALIASES);
   const { page, size, offset } = pageOf(q);
   const scope = String(q.scope ?? 'transit').trim() || 'transit';
@@ -135,7 +137,8 @@ const listTrackingTasks = wrap(async (req, res) => {
 });
 
 /** 已出库、在途的准点 / 晚点 / 超时。已到达、已完结不计入。 */
-router.get('/timeliness', wrap(async (_req, res) => {
+router.get('/timeliness', wrap(async (req, res) => {
+  await requirePerm(req, 'tracking:view');
   const snap = await timelinessSnapshot();
   ok(res, {
     punctual: snap.transit.punctual,
@@ -146,6 +149,7 @@ router.get('/timeliness', wrap(async (_req, res) => {
 
 /** 各视角运单数（随筛选联动，与列表共用筛选口径），页签角标展示用 */
 router.get('/counts', wrap(async (req, res) => {
+  await requirePerm(req, 'tracking:view');
   const q = queryOf(req, TRACKING_QUERY_ALIASES);
   const filters = taskFiltersOf(q, req);
   const statuses = [...new Set([...SCOPE_STATUSES.transit, ...SCOPE_STATUSES.history])];
@@ -183,6 +187,7 @@ function simplifyPoints(list) {
  * 供「全国态势」页做全国地图、聚合气泡与省份热力，避免前端逐单拉详情
  */
 router.get('/overview', wrap(async (req, res) => {
+  await requirePerm(req, 'tracking:view');
   const scope = String(req.query.scope ?? 'transit').trim() || 'transit';
   const statuses = SCOPE_STATUSES[scope];
   if (!statuses) throw errParam('scope 仅支持 transit（在途）或 history（运输完成）');
@@ -235,6 +240,7 @@ router.get('/overview', wrap(async (req, res) => {
 
 /** 运单详情：运单信息 + 运输节点 + 位置轨迹（时间升序），在途与历史轨迹共用 */
 router.get('/tasks/:id', wrap(async (req, res) => {
+  await requirePerm(req, 'tracking:view');
   const id = Number(req.params.id);
   const nowText = shanghaiNowText();
   const detailWhere = ['t.id = ?', 't.deleted = 0'];
@@ -262,6 +268,7 @@ router.get('/tasks/:id', wrap(async (req, res) => {
 
 /** 手动触发一次在途点位拉取（联调/演示用，需 PORTAL_DEV_TOOLS=1） */
 router.post('/pull', wrap(async (req, res) => {
+  await requirePerm(req, 'tracking:view');
   if ((process.env.PORTAL_DEV_TOOLS || '1') !== '1') throw errBiz('演示工具未开启');
   const { from, to } = req.query;
   const result = await pullTrackingOnce({ from: from || undefined, to: to || undefined });

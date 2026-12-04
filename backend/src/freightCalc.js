@@ -166,6 +166,18 @@ async function calcDefaultPlanFreight(mileage, conn) {
   return calculateFreightByRules(m, rules);
 }
 
+/** 到达后按实际里程计算实际运费：优先承运商阶梯规则，无专属规则时回退全局默认阶梯规则 */
+async function calcActualFreight(carrierId, actualMileage, conn) {
+  if (actualMileage === null || actualMileage === undefined || actualMileage === '') return null;
+  const m = Number(actualMileage);
+  if (!Number.isFinite(m) || m <= 0) return null;
+  if (carrierId) {
+    const byCarrier = await calcCarrierPlanFreight(carrierId, m, conn);
+    if (byCarrier) return byCarrier;
+  }
+  return calcDefaultPlanFreight(m, conn);
+}
+
 module.exports = {
   DEFAULT_CARRIER_ID,
   DEFAULT_FREIGHT_RULES,
@@ -177,4 +189,5 @@ module.exports = {
   getDefaultFreightRules,
   calcCarrierPlanFreight,
   calcDefaultPlanFreight,
+  calcActualFreight,
 };

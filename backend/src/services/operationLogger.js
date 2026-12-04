@@ -34,9 +34,18 @@ async function ensureOperationLogTable() {
   tableReady = true;
 }
 
+function sanitizeLogBody(value) {
+  if (Array.isArray(value)) return value.map(sanitizeLogBody);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    key,
+    /password|passwd|pwd|secret|token|authorization/i.test(key) ? '***' : sanitizeLogBody(item),
+  ]));
+}
+
 function truncate(value) {
   if (value === undefined || value === null) return null;
-  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  const text = typeof value === 'string' ? value : JSON.stringify(sanitizeLogBody(value));
   return text.length > MAX_BODY_LENGTH ? `${text.slice(0, MAX_BODY_LENGTH)}…(截断)` : text;
 }
 

@@ -2,7 +2,7 @@
  * 发运任务时间：预测到达、预计剩余、延期。全部在后端计算并落库，供详情展示和报表使用。
  *
  * 预测到达 = 运单同步时间（create_time）+ 发车准备时长 + 里程 / 500 × 24 小时，秒归零。
- *   准备天数看这台车自己的提车地区：地区里有合肥或临沂为 1 天，其他地区 2 天。
+ *   准备天数看这台车自己的提车市区：市级为合肥或临沂为 1 天，其他城市 2 天。
  *   初始预测优先用导航里程，没有导航里程时用 CRM 计划里程。
  *
  * 预计剩余分钟 = 四舍五入(剩余导航公里 / 500 × 24 × 60)。
@@ -42,9 +42,24 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+/** 从提车省市区（如「安徽省|合肥市|包河区」或「安徽省合肥市」）中提取市级名称 */
+function extractPickupCity(pickupArea) {
+  const raw = String(pickupArea || '').trim();
+  if (!raw) return '';
+  const parts = raw.split(/[|/\\\s]+/).filter(Boolean);
+  if (parts.length >= 3) return parts[1];
+  if (parts.length === 2) {
+    return /(?:省|自治区)$/.test(parts[0]) ? parts[1] : parts[0];
+  }
+  const withoutProvince = parts[0].replace(/^.+?(?:省|自治区)/, '');
+  const cityMatch = withoutProvince.match(/^([^市区县旗]+?(?:市|自治州|地区|盟))/);
+  if (cityMatch) return cityMatch[1];
+  return withoutProvince;
+}
+
 function resolvePreparationDays(pickupArea) {
-  const area = String(pickupArea || '');
-  return area.includes('合肥') || area.includes('临沂')
+  const city = extractPickupCity(pickupArea);
+  return city.includes('合肥') || city.includes('临沂')
     ? HEFEI_LINYI_PREPARATION_DAYS
     : DEFAULT_PREPARATION_DAYS;
 }
@@ -61,7 +76,7 @@ function formatDateTime(date) {
 
 /**
  * 派单系统预计到达时间。整车与试用车共用。
- * 备车：提车地含合肥或临沂 1 天，其余 2 天。
+ * 备车：提车市区含合肥或临沂 1 天，其余 2 天。
  * 在途：里程 ÷ 500 公里/天。优先计划里程，没有再用导航里程。
  * 结果 = 派单时刻 + 备车天数 + 在途天数。里程算不出返回 null，派单不因此失败。
  */

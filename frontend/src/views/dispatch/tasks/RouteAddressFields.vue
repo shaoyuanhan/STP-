@@ -6,7 +6,7 @@
 import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import type { AutoCompleteOption, CascaderOption } from 'naive-ui'
 import { listAddressSuggestions } from '@/services/tasks'
-import { listPickupPoints } from '@/services/pickupPoints'
+import { listEnabledPickupPoints } from '@/services/pickupPoints'
 import PhoneInput from '@/components/PhoneInput.vue'
 import type { AddressSuggestion, PickupPoint, RegionOption } from '@/types/api'
 
@@ -185,8 +185,7 @@ async function loadPickupPoints() {
   if (!props.showPickupPoints || pickupPoints.value.length || pickupLoading.value) return
   pickupLoading.value = true
   try {
-    const page = await listPickupPoints({ page: 1, size: 200 })
-    pickupPoints.value = page.list ?? []
+    pickupPoints.value = await listEnabledPickupPoints()
   } catch {
     pickupPoints.value = []
   } finally {

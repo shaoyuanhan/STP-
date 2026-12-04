@@ -253,13 +253,13 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="延期时间">
               {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="上游计划里程">
+            <n-descriptions-item label="上游计划里程">
               {{ task.task_source === 'MANUAL' || !hasValue(task.mileage) ? '-' : `${task.mileage} km` }}
             </n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="上游计划运费">
+            <n-descriptions-item label="上游计划运费">
               {{ task.task_source === 'MANUAL' || !hasValue(task.crm_plan_freight) ? '-' : `¥${Number(task.crm_plan_freight).toFixed(2)}` }}
             </n-descriptions-item>
-            <n-descriptions-item label="系统测算里程">
+            <n-descriptions-item label="STP测算里程">
               {{ hasValue(task.route_mileage) ? `${task.route_mileage} km` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="系统测算运费">

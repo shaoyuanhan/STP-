@@ -8,6 +8,7 @@ const { query } = require('../db');
 const { wrap, ok, pageOf, pageData, queryOf, errParam, applyTaskScope: applyTypeScope } = require('../helpers');
 const { sendXlsx, text, dateTime } = require('../exporter');
 const { groupEsignRowsByVin } = require('../services/esignVin');
+const { requirePerm } = require('../services/access');
 
 const router = Router();
 
@@ -138,6 +139,7 @@ async function groupedVinRows(q, req) {
 
 /** 台账列表：默认按 VIN 一行；ungrouped=1 时仍按电子签记录返回（详情用） */
 const listEsigns = wrap(async (req, res) => {
+  await requirePerm(req, 'esigns:view');
   const q = esignQuery(req);
   const { page, size, offset } = pageOf(q);
   const { whereSql, params } = esignWhere(q, req);
@@ -170,12 +172,14 @@ const listEsigns = wrap(async (req, res) => {
 
 /** 导出：按当前筛选条件导出全部（不分页），行口径与列表同一套 VIN 聚合 */
 const exportEsigns = wrap(async (req, res) => {
+  await requirePerm(req, 'esigns:export');
   const rows = await groupedVinRows(esignQuery(req), req);
   sendXlsx(res, { prefix: '电子签台账', sheetName: '电子签', columns: ESIGN_EXPORT_COLUMNS, rows });
 });
 
 /** 当前台账可见电子签里的承运商名称（去重，不含空值），给筛选下拉 */
 router.get('/party-carriers', wrap(async (req, res) => {
+  await requirePerm(req, 'esigns:view');
   const { whereSql, params } = esignWhere({}, req);
   const rows = await query(
     `SELECT DISTINCT e.party_carrier AS name
@@ -192,6 +196,7 @@ router.get('/party-carriers', wrap(async (req, res) => {
 
 /** 一台车的全部电子签流转，按写入顺序（PRD 口径） */
 router.get('/flow', wrap(async (req, res) => {
+  await requirePerm(req, 'esigns:view');
   const vin = String(req.query.vin ?? '').trim();
   if (!vin) throw errParam('VIN 必填');
   const rows = await query(

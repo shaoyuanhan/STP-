@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import { exportWaybillMonthReport, getWaybillMonthReport, type WaybillMonthReport } from '@/services/reports'
+import { can } from '@/services/portal'
 
 const message = useMessage()
 const route = useRoute()
@@ -134,7 +135,7 @@ onMounted(load)
           <span class="table-toolbar__hint">发运和各任务状态按出库月计，承运商考核按到达月计。准点率 = 准点 / 已到达。在途晚点、超时不计入承运商考核。跨月任务不拆进同一列。</span>
         </div>
         <div class="table-toolbar__actions">
-          <n-button :loading="exporting" @click="handleExport">导出</n-button>
+          <n-button v-if="can('reports:export')" :loading="exporting" @click="handleExport">导出</n-button>
         </div>
       </div>
       <n-data-table

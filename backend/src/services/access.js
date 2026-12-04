@@ -3,7 +3,7 @@
  * 角色配置功能权限（模块 + 按钮）和承运商运单数据权限。
  */
 const { query } = require('../db');
-const { errAuth } = require('../helpers');
+const { errAuth, errBiz } = require('../helpers');
 const { verifyToken } = require('./security');
 
 /** 功能权限目录。kind 决定这组权限属于哪类登录端。 */
@@ -73,6 +73,7 @@ const MODULES = [
       { code: 'freight:view', name: '查看' },
       { code: 'freight:export', name: '导出' },
       { code: 'freight:adjust', name: '调整运费' },
+      { code: 'freight:reconcile', name: '确认对账' },
     ],
   },
   {
@@ -80,6 +81,13 @@ const MODULES = [
     actions: [
       { code: 'esigns:view', name: '查看' },
       { code: 'esigns:export', name: '导出' },
+    ],
+  },
+  {
+    code: 'reports', name: '报表', kind: 'PLATFORM',
+    actions: [
+      { code: 'reports:view', name: '查看' },
+      { code: 'reports:export', name: '导出' },
     ],
   },
   {
@@ -204,6 +212,13 @@ async function ensureAccess() {
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色数据权限'`);
   await query("ALTER TABLE sys_role_data MODIFY COLUMN data_type VARCHAR(32) NOT NULL, MODIFY COLUMN data_value VARCHAR(128) NOT NULL");
 
+  await query(`CREATE TABLE IF NOT EXISTS sys_account_role (
+    account_id BIGINT UNSIGNED NOT NULL,
+    role_id BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (account_id, role_id),
+    KEY idx_role_id (role_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='账号多角色关联'`);
+
   if (!(await columnExists('sys_account', 'role_id'))) {
     await query('ALTER TABLE sys_account ADD COLUMN role_id BIGINT UNSIGNED DEFAULT NULL COMMENT \'角色ID\' AFTER role');
   }
@@ -268,6 +283,10 @@ async function ensureAccess() {
     if (!Number(dataCount[0].n)) {
       await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'CARRIER\', \'*\')', [id]);
     }
+    const taskTypeCount = await query("SELECT COUNT(*) AS n FROM sys_role_data WHERE role_id = ? AND data_type = 'TASK_TYPE'", [id]);
+    if (!Number(taskTypeCount[0].n)) {
+      await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, \'TASK_TYPE\', \'*\')', [id]);
+    }
   }
 
   await query("UPDATE sys_role_perm SET perm_code = 'portal.outboundRecords:view' WHERE perm_code = 'portal.operationLogs:view'");
@@ -280,6 +299,10 @@ async function ensureAccess() {
       await query('INSERT IGNORE INTO sys_role_perm (role_id, perm_code) VALUES (?, ?)', [role.id, code]);
     }
   }
+  await query(
+    `INSERT IGNORE INTO sys_role_perm (role_id, perm_code)
+     SELECT role_id, 'freight:reconcile' FROM sys_role_perm WHERE perm_code = 'freight:adjust'`
+  );
 
   const typeToCode = {
     ADMIN: 'PLATFORM001',
@@ -296,60 +319,116 @@ async function ensureAccess() {
       await query('UPDATE sys_account SET role_id = ?, role = ? WHERE id = ?', [roleId[code], code, account.id]);
     }
   }
+  await query(
+    `INSERT IGNORE INTO sys_account_role (account_id, role_id)
+     SELECT id, role_id FROM sys_account WHERE deleted = 0 AND role_id IS NOT NULL`
+  );
 }
 
 const {
   normalizeTaskScope,
   parseRoleDataRows,
+  mergeDataRules,
   legacyFromRules,
   defaultRules,
+  noneRules,
 } = require('./dataDimensions');
 
 async function loadAccess(accountId) {
   const rows = await query(
-    `SELECT a.id, a.display_name, a.account_type, a.carrier_id, a.role_id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
+    `SELECT a.id, a.display_name, a.account_type, a.carrier_id, a.role_id, a.status AS account_status
      FROM sys_account a
-     LEFT JOIN sys_role r ON r.id = a.role_id AND r.deleted = 0
      WHERE a.id = ? AND a.deleted = 0`,
     [accountId]
   );
   const account = rows[0];
-  if (!account || !account.role_id || Number(account.role_status) !== 1) {
+  if (!account || Number(account.account_status) !== 1) {
     return {
       roleId: account?.role_id ?? null,
-      roleCode: account?.role_code ?? null,
-      roleName: account?.role_name ?? null,
+      roleIds: [],
+      roleCode: null,
+      roleName: null,
+      roleNames: [],
       roleKind: null,
       accountName: account?.display_name ?? '',
       permissions: [],
       carriers: [],
-      taskScope: 'ALL',
-      dataRules: defaultRules(),
+      taskScope: 'NONE',
+      dataRules: noneRules(),
     };
   }
-  const perms = await query('SELECT perm_code FROM sys_role_perm WHERE role_id = ?', [account.role_id]);
-  const data = await query('SELECT data_type, data_value FROM sys_role_data WHERE role_id = ?', [account.role_id]);
-  const dataRules = parseRoleDataRows(data);
+
+  let roleRows = await query(
+    `SELECT r.id, r.role_code, r.role_name, r.role_kind, r.status AS role_status
+     FROM sys_account_role ar
+     JOIN sys_role r ON r.id = ar.role_id AND r.deleted = 0 AND r.status = 1
+     WHERE ar.account_id = ?
+     ORDER BY r.builtin DESC, r.id ASC`,
+    [accountId]
+  );
+  if (!roleRows.length && account.role_id) {
+    roleRows = await query(
+      `SELECT id, role_code, role_name, role_kind, status AS role_status
+       FROM sys_role
+       WHERE id = ? AND deleted = 0 AND status = 1`,
+      [account.role_id]
+    );
+  }
+  if (!roleRows.length) {
+    return {
+      roleId: account.role_id ?? null,
+      roleIds: [],
+      roleCode: null,
+      roleName: null,
+      roleNames: [],
+      roleKind: null,
+      accountName: account.display_name ?? '',
+      permissions: [],
+      carriers: [],
+      taskScope: 'NONE',
+      dataRules: noneRules(),
+    };
+  }
+
+  const roleIds = roleRows.map((r) => Number(r.id));
+  const superRole = roleRows.find((r) => r.role_kind === 'SUPER');
+  const primaryRole = superRole || roleRows[0];
+  const placeholders = roleIds.map(() => '?').join(',');
+
+  const perms = await query(`SELECT DISTINCT perm_code FROM sys_role_perm WHERE role_id IN (${placeholders})`, roleIds);
+  const dataRows = await query(`SELECT role_id, data_type, data_value FROM sys_role_data WHERE role_id IN (${placeholders})`, roleIds);
+
+  const perRoleRules = roleRows.map((role) => {
+    if (role.role_kind === 'SUPER') return defaultRules();
+    const matched = dataRows.filter((d) => Number(d.role_id) === Number(role.id));
+    return parseRoleDataRows(matched);
+  });
+  const dataRules = mergeDataRules(perRoleRules);
   const legacy = legacyFromRules(dataRules);
   let carriers = legacy.carriers;
-  if (account.role_kind === 'CARRIER') {
+
+  const hasPlatformOrSuper = roleRows.some((r) => r.role_kind === 'SUPER' || r.role_kind === 'PLATFORM');
+  if (!hasPlatformOrSuper && primaryRole.role_kind === 'CARRIER') {
     const own = Number(account.carrier_id);
     if (!own) carriers = [];
     else if (carriers === 'ALL') carriers = [own];
     else carriers = carriers.filter((id) => id === own);
-    dataRules.carrier_id = carriers.length ? { operator: 'IN', values: carriers } : { operator: 'IN', values: [-1] };
+    dataRules.carrier_id = carriers.length ? { operator: 'IN', values: carriers } : { operator: 'NONE', values: [] };
   }
-  if (account.role_kind === 'DRIVER') {
+  if (!hasPlatformOrSuper && primaryRole.role_kind === 'DRIVER') {
     carriers = [];
-    dataRules.carrier_id = { operator: 'IN', values: [-1] };
+    dataRules.carrier_id = { operator: 'NONE', values: [] };
   }
+
   return {
-    roleId: account.role_id,
-    roleCode: account.role_code,
-    roleName: account.role_name,
-    roleKind: account.role_kind,
+    roleId: Number(primaryRole.id),
+    roleIds,
+    roleCode: primaryRole.role_code,
+    roleName: roleRows.map((r) => r.role_name).join('、'),
+    roleNames: roleRows.map((r) => r.role_name),
+    roleKind: primaryRole.role_kind,
     accountName: account.display_name || '',
-    permissions: account.role_kind === 'SUPER' ? codesOf('SUPER') : perms.map((row) => row.perm_code),
+    permissions: superRole ? codesOf('SUPER') : perms.map((row) => row.perm_code),
     carriers,
     taskScope: legacy.taskScope,
     dataRules,
@@ -368,6 +447,32 @@ function applyTaskScope(where, params, access) {
   }
 }
 
+/** 从 req.auth 或 Authorization Bearer 解析当前登录账号权限上下文 */
+async function accessOf(req) {
+  if (req.auth?.sub) return loadAccess(req.auth.sub);
+  const header = String(req.headers.authorization || '');
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  const payload = verifyToken(token);
+  if (!payload?.sub) return null;
+  return loadAccess(payload.sub);
+}
+
+/** 要求已登录账号且账号/角色处于启用状态 */
+async function requireAuthAccess(req) {
+  const access = await accessOf(req);
+  if (!access || !access.roleKind) throw errAuth('登录已失效或账号已停用，请重新登录');
+  return access;
+}
+
+/** 要求具备指定功能权限码（SUPER 默认全量） */
+async function requirePerm(req, code) {
+  const access = await requireAuthAccess(req);
+  if (access.roleKind !== 'SUPER' && !(access.permissions || []).includes(code)) {
+    throw errBiz('当前角色没有该操作权限');
+  }
+  return access;
+}
+
 module.exports = {
   MODULES,
   ALL_CODES,
@@ -377,4 +482,6 @@ module.exports = {
   loadAccess,
   applyTaskScope,
   normalizeTaskScope,
+  requireAuthAccess,
+  requirePerm,
 };

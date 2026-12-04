@@ -7,6 +7,7 @@ const { query } = require('../db');
 const { wrap, ok, pageOf, pageData, errParam, errBiz, errNotFound } = require('../helpers');
 const { requireAuth } = require('../services/security');
 const { MODULES, ALL_CODES, accountTypeOf, loadAccess } = require('../services/access');
+const { logRequestOperation } = require('../services/operationLogger');
 const {
   loadDimensionCatalog,
   parseRoleDataRows,
@@ -122,6 +123,13 @@ router.post('/', wrap(async (req, res) => {
      VALUES (?, ?, 'PLATFORM', ?, ?, 0, ?, ?)`,
     [roleCode, role.roleName, role.remark, role.status, operator, operator]
   );
+  void logRequestOperation(req, {
+    bizType: 'ROLE_CREATE',
+    bizName: '新增角色',
+    bizNo: roleCode,
+    operator,
+    responseBody: { id: ins.insertId, role_code: roleCode, role_name: role.roleName },
+  });
   ok(res, { id: ins.insertId, role_code: roleCode }, '角色已创建');
 }));
 
@@ -136,12 +144,20 @@ router.put('/:id', wrap(async (req, res) => {
   if (Number(current.builtin) === 1 && current.role_kind === 'SUPER' && role.status === 0) {
     throw errBiz('内置超级管理员角色不能停用');
   }
+  const operator = req.auth.name || '平台管理员';
   await query(
     'UPDATE sys_role SET role_name = ?, remark = ?, status = ?, update_name = ? WHERE id = ?',
-    [role.roleName, role.remark, role.status, req.auth.name || '平台管理员', id]
+    [role.roleName, role.remark, role.status, operator, id]
   );
   const accountType = accountTypeOf(current);
   await query('UPDATE sys_account SET account_type = ? WHERE role_id = ? AND deleted = 0', [accountType, id]);
+  void logRequestOperation(req, {
+    bizType: 'ROLE_UPDATE',
+    bizName: '编辑角色',
+    bizNo: current.role_code,
+    operator,
+    responseBody: { id, role_name: role.roleName, status: role.status },
+  });
   ok(res, { id }, '角色已更新');
 }));
 
@@ -156,6 +172,13 @@ router.put('/:id/permissions', wrap(async (req, res) => {
   for (const code of permissions) {
     await query('INSERT INTO sys_role_perm (role_id, perm_code) VALUES (?, ?)', [id, code]);
   }
+  void logRequestOperation(req, {
+    bizType: 'ROLE_PERMISSIONS',
+    bizName: '配置角色功能权限',
+    bizNo: String(id),
+    operator: req.auth.name || '平台管理员',
+    responseBody: { id, count: permissions.length },
+  });
   ok(res, { id }, '功能权限已保存');
 }));
 
@@ -176,6 +199,13 @@ router.put('/:id/data-scope', wrap(async (req, res) => {
     await query('INSERT INTO sys_role_data (role_id, data_type, data_value) VALUES (?, ?, ?)', [id, dataType, dataValue]);
   }
   const legacy = legacyFromRules(rules);
+  void logRequestOperation(req, {
+    bizType: 'ROLE_DATA_SCOPE',
+    bizName: '配置角色数据权限',
+    bizNo: role.role_code,
+    operator: req.auth.name || '平台管理员',
+    responseBody: { id, task_scope: legacy.taskScope },
+  });
   ok(res, { id, task_scope: legacy.taskScope, data_rules: rules }, '数据权限已保存');
 }));
 

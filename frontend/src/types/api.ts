@@ -909,10 +909,16 @@ export interface FreightBill extends AuditFields {
   start_location?: string | null
   end_location?: string | null
   mileage?: number | string | null
+  stp_plan_mileage?: number | string | null
   actual_mileage?: number | string | null
   actual_start_address?: string | null
   actual_end_address?: string | null
+  upstream_plan_freight?: MoneyValue
+  stp_plan_freight?: MoneyValue
   plan_freight?: MoneyValue
+  carrier_reported_freight?: MoneyValue
+  actual_calc_freight?: MoneyValue
+  pending_freight?: MoneyValue
   actual_freight?: MoneyValue
   exception_fee?: MoneyValue
   exception_desc?: string | null
@@ -958,7 +964,7 @@ export interface FreightBillDetail {
   adjustLogs: FreightAdjustLog[]
 }
 
-/** 修改实际运费请求体（仅待对账可改） */
+/** 修改待核运费请求体（仅待对账可改，确认对账后写入结算实际运费） */
 export interface FreightAdjustPayload {
   actual_freight: number | string
   reason: string

@@ -5,6 +5,7 @@
 const { Router } = require('express');
 const { query } = require('../db');
 const { wrap, ok, applyTaskScope, dataScopeOf } = require('../helpers');
+const { requirePerm } = require('../services/access');
 
 const router = Router();
 
@@ -15,6 +16,7 @@ const TASK_STATUSES = [
 ];
 
 router.get('/', wrap(async (req, res) => {
+  await requirePerm(req, 'dashboard:view');
   const taskWhere = ['deleted = 0'];
   const taskParams = [];
   applyTaskScope(req, taskWhere, taskParams, '');
@@ -37,7 +39,8 @@ router.get('/', wrap(async (req, res) => {
     query(`SELECT status, COUNT(*) AS n FROM shipping_task WHERE ${taskSql} GROUP BY status`, taskParams),
     query(`SELECT COUNT(*) AS n FROM shipping_task WHERE ${taskSql} AND create_time >= CURDATE()`, taskParams),
     query(
-      `SELECT COUNT(*) AS n, COALESCE(SUM(f.actual_freight), 0) AS amount
+      `SELECT COUNT(*) AS n,
+              COALESCE(SUM(COALESCE(f.pending_freight, f.actual_calc_freight, f.carrier_reported_freight, f.stp_plan_freight, f.plan_freight, f.upstream_plan_freight, 0)), 0) AS amount
          FROM freight_bill f
          LEFT JOIN shipping_task t ON t.id = f.task_id
         WHERE ${billWhere.join(' AND ')}`,

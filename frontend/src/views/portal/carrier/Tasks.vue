@@ -14,7 +14,7 @@ import QueryBar from '@/components/QueryBar.vue'
 import QueryField from '@/components/QueryField.vue'
 import AssignDriverModal from '@/components/portal/AssignDriverModal.vue'
 import TaskDetailDrawer from './TaskDetailDrawer.vue'
-import { fetchCarrierTasks } from '@/services/portal'
+import { can, fetchCarrierTasks } from '@/services/portal'
 import type { PortalTask } from '@/services/portal'
 import { dateOnly, datetime } from '@/utils/format'
 import { planDisplayKm } from '@/utils/planMileage'
@@ -302,7 +302,7 @@ const baseColumns: DataTableColumns<PortalTask> = [
           { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
           { default: () => '详情' }
         ),
-        row.status === 'DISPATCHED'
+        row.status === 'DISPATCHED' && can('portal.tasks:assign')
           ? h(
               NButton,
               { size: 'small', quaternary: true, type: 'primary', onClick: () => openAssign(row) },

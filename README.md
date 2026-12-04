@@ -61,63 +61,6 @@ tms-vehicle-shipping/
         └── views/             # 7 个页面：工作台/承运商/司机/发运任务/运输监控/结算/电子签
 ```
 
-## 部署步骤
-
-### 1. 导入数据库
-
-本地启动 MySQL 后执行（会自动建库 `tms_vehicle`）：
-
-```bash
-mysql -u root -p < database/schema.sql
-mysql -u root -p < database/seed.sql
-```
-
-> 种子数据包含：3 家承运商、6 名司机、13 条覆盖全部状态的任务（含一签多 VIN 与电子签过期/拒签演示样例）、运费单与调整记录、在途轨迹与已存导航路线，开箱即可演示。
-
-### 2. 启动后端
-
-```bash
-cd backend
-npm install
-npm start        # 生产启动；开发热重载可用 npm run dev
-```
-
-默认监听 `http://localhost:3000`，API 根路径 `/api`。
-
-数据库连接配置：复制 `.env.example` 为 `.env` 并按实际情况修改（无 `.env` 时默认 `root`/空密码/`tms_vehicle`）：
-
-```ini
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=
-DB_NAME=tms_vehicle
-PORT=3000
-```
-
-### 3. 启动前端（Vue3 + Vite 工程）
-
-```bash
-cd frontend
-npm install        # 依赖安装；网络受限时可加 --registry=https://registry.npmmirror.com
-npm run dev        # 开发服务器，端口 5173，/api 自动代理到 http://localhost:3000
-```
-
-浏览器访问 <http://localhost:5173>（默认重定向到工作台 `/dashboard`）。
-
-生产构建与预览：
-
-```bash
-cd frontend
-npm run build      # 先 vue-tsc 类型检查，再 vite 构建到 dist/
-npm run preview    # 本地预览构建产物
-```
-
-> 7 个业务路由：`/dashboard` 工作台、`/carriers` 承运商管理、`/drivers` 司机管理、
-> `/tasks` 发运任务、`/tracking` 运输监控（含历史运单）、`/freight` 结算管理、`/esigns` 电子签台账。
-> 开发环境所有 `/api` 请求由 Vite 代理转发到后端 3000 端口，
-> 前后端可分开部署；生产环境建议用 Nginx 将 `/api` 反代到后端即可，无需修改前端代码。
-
 ## 功能模块
 
 | 模块 | 能力 |

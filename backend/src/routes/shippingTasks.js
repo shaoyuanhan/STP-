@@ -8,7 +8,7 @@
 const { Router } = require('express');
 const { query, withTransaction, nextSeq } = require('../db');
 const {
-  wrap, ok, errParam, errBiz, errDup, errState, errNotFound, errAuth,
+  wrap, ok, errParam, errBiz, errDup, errState, errNotFound,
   pageOf, pageData, queryOf, cutStr, assertPhone, assertAmount,
   applyTaskScope: applyTypeScope, assertTaskInScope,
 } = require('../helpers');
@@ -18,7 +18,6 @@ const { sendXlsx, text, dateOnly, dateTime } = require('../exporter');
 const { withStatusLogNames } = require('../services/taskFlow');
 const { refreshRemainingMinutes, predictedArriveTime, systemEstimatedArriveTime, shanghaiNowText, timelinessSql, TIMELINESS_LABELS, scheduleRemainingRefresh } = require('../services/taskEstimate');
 const { createManualTasks, parseExpected } = require('../services/manualTaskCreate');
-const { checkWmsStock } = require('../services/wmsStock');
 const { batchDispatchSkipReason, shouldSyncDestination, chooseRouteMileage } = require('../services/taskOrigin');
 const { calcCarrierPlanFreight, calcDefaultPlanFreight } = require('../freightCalc');
 const { logRequestOperation } = require('../services/operationLogger');
@@ -98,7 +97,7 @@ async function resolveCarrierDispatchable(conn, { carrierId, externalCarrierId }
 
 // ============ 列表 / 导出共用筛选（契约 5.4） ============
 const { verifyToken } = require('../services/security');
-const { loadAccess, applyTaskScope } = require('../services/access');
+const { loadAccess, applyTaskScope, requireAuthAccess, requirePerm } = require('../services/access');
 
 function authPayloadOf(req) {
   const header = String(req.headers.authorization || '');
@@ -114,15 +113,6 @@ async function accessOf(req) {
 
 function operatorNameOf(req) {
   return cutStr(String(authPayloadOf(req)?.name || '').trim(), 64) || '系统管理员';
-}
-
-async function requirePerm(req, code) {
-  const access = await accessOf(req);
-  if (!access) throw errAuth('请先登录');
-  if (access.roleKind !== 'SUPER' && !(access.permissions || []).includes(code)) {
-    throw errBiz('没有该操作权限');
-  }
-  return access;
 }
 
 const TASK_QUERY_ALIASES = {
@@ -242,7 +232,7 @@ const TASK_EXPORT_COLUMNS = [
   { header: '任务状态', value: (r) => TASK_STATUS_LABELS[r.status] || r.status, width: 14 },
   { header: 'WMS库存', value: (r) => (r.wms_stock_status === 'IN_STOCK' ? '在库' : r.wms_stock_status === 'NO_STOCK' ? '无库存' : '-'), width: 12 },
   { header: '电子签', value: (r) => (Number(r.need_esign) === 0 ? '免创建' : '需要'), width: 12 },
-  { header: '计划运费（元）', value: (r) => r.plan_freight, type: 'number', width: 14 },
+  { header: 'STP计算运费（元）', value: (r) => r.plan_freight, type: 'number', width: 16 },
   { header: '创建时间', value: (r) => dateTime(r.create_time), width: 18 },
   { header: '计划提车日期', value: (r) => dateOnly(r.plan_pickup_date), width: 14 },
   { header: '司机提车时间', value: (r) => dateTime(r.ship_time), width: 18 },
@@ -252,7 +242,7 @@ const TASK_EXPORT_COLUMNS = [
   { header: '取消时间', value: (r) => dateTime(r.cancel_time), width: 18 },
   { header: '订单号', value: (r) => text(r.order_no), width: 20 },
   { header: 'VIN', value: (r) => text(r.vins), width: 22 },
-  { header: '预计里程(km)', value: (r) => r.route_mileage, type: 'number', width: 12 },
+  { header: 'STP测算里程（km）', value: (r) => r.route_mileage, type: 'number', width: 16 },
   { header: '实际里程(km)', value: (r) => r.actual_mileage, type: 'number', width: 12 },
   { header: '准点情况', value: (r) => TIMELINESS_LABELS[r.timeliness] || '-', width: 12 },
   { header: '延期时间', value: (r) => r.delay_minutes, type: 'number', width: 12 },
@@ -260,10 +250,11 @@ const TASK_EXPORT_COLUMNS = [
 
 // ============ 列表：多条件筛选（契约 5.4） ============
 async function listTasks(req, res) {
+  const access = await requirePerm(req, 'tasks:view');
   const q = taskQuery(req);
   const { page, size, offset } = pageOf(q);
   const nowText = shanghaiNowText();
-  const { whereSql, params } = taskWhere(q, await accessOf(req), nowText, req);
+  const { whereSql, params } = taskWhere(q, access, nowText, req);
 
   const totalRows = await query(`SELECT COUNT(*) AS n FROM shipping_task t ${whereSql}`, params);
   const list = await query(
@@ -280,8 +271,9 @@ router.post('/queryPage', wrap(listTasks));
 
 // ============ 导出：按当前筛选条件导出全部（不分页） ============
 async function exportTasks(req, res) {
+  const access = await requirePerm(req, 'tasks:export');
   const nowText = shanghaiNowText();
-  const { whereSql, params } = taskWhere(taskQuery(req), await accessOf(req), nowText, req);
+  const { whereSql, params } = taskWhere(taskQuery(req), access, nowText, req);
   const rows = await query(
     `${taskSelect(nowText)}
      ${whereSql}
@@ -295,6 +287,7 @@ router.get('/export', wrap(exportTasks));
 router.post('/export', wrap(exportTasks));
 
 router.get('/address-suggestions', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   const keyword = String(req.query.keyword ?? '').trim();
   if (!keyword) throw errParam('请输入详细地址关键词');
   if (keyword.length > 100) throw errParam('详细地址关键词不能超过 100 字');
@@ -310,6 +303,7 @@ router.get('/address-suggestions', wrap(async (req, res) => {
 
 // ============ 详情：head + 车辆 + 派单记录 + 状态日志 + 轨迹 + 电子签 ============
 router.get('/:id', wrap(async (req, res) => {
+  await requirePerm(req, 'tasks:view');
   const id = Number(req.params.id);
   const nowText = shanghaiNowText();
   const detailWhere = ['t.id = ?', 't.deleted = 0'];
@@ -421,7 +415,7 @@ async function recalcRoute(task, after, { pickupChanged, deliveryChanged }) {
 }
 
 /** 同一申请号里，待派单任务的终点跟着本次编辑一起改。已派单及之后不动。 */
-async function syncSiblingDestinations(conn, source, destination, operator = '系统管理员') {
+async function syncSiblingDestinations(conn, source, destination, operator = '系统管理员', req) {
   if (!source.apply_no) return 0;
   const [siblings] = await conn.query(
     `SELECT * FROM shipping_task
@@ -432,6 +426,7 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
   const ids = [];
   for (const sibling of siblings) {
     if (!shouldSyncDestination(source, sibling)) continue;
+    if (req) assertTaskInScope(req, sibling);
     let start = coordinatePair(sibling.start_longitude, sibling.start_latitude);
     if (!start) {
       start = await geocodeAddress(fullAddress(sibling.pickup_area, sibling.pickup_address, sibling.ship_location));
@@ -474,8 +469,8 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
 }
 
 router.put('/:id/route', wrap(async (req, res) => {
-  await requirePerm(req, 'tasks:edit-route');
-  const operator = operatorNameOf(req);
+  const access = await requirePerm(req, 'tasks:edit-route');
+  const operator = access.accountName || operatorNameOf(req);
   const taskId = Number(req.params.id);
   const b = req.body || {};
   const section = String(b.section || 'all');
@@ -484,6 +479,7 @@ router.put('/:id/route', wrap(async (req, res) => {
 
   const result = await withTransaction(async (conn) => {
     const task = await lockTask(conn, taskId);
+    assertTaskInScope(req, task);
     assertVersion(task, b.version);
     if (task.status !== 'WAIT_DISPATCH') throw errState(`仅「待派单」状态的任务可以编辑${sectionLabel}`);
 
@@ -568,7 +564,7 @@ router.put('/:id/route', wrap(async (req, res) => {
     const siblingIds = deliveryChanged
       ? await syncSiblingDestinations(conn, task, {
         deliveryArea, deliveryAddress, receiverName, receiverPhone, end,
-      }, operator)
+      }, operator, req)
       : [];
     await writeStatusLog(conn, {
       taskId: task.id,
@@ -577,7 +573,7 @@ router.put('/:id/route', wrap(async (req, res) => {
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
       operator,
-      remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；系统测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；系统测算运费：${task.plan_freight ?? '—'} → ${estimatedFreight ?? '—'}；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+      remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；STP测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；系统测算运费：${task.plan_freight ?? '—'} → ${estimatedFreight ?? '—'}；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     const refreshIds = pickupChanged || deliveryChanged ? [task.id, ...siblingIds] : [];
     return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted, estimatedFreight, refreshIds };
@@ -613,8 +609,8 @@ router.put('/:id/route', wrap(async (req, res) => {
 
 // ============ 手工单编辑（仅待派单；VIN 只读，换车走取消+重建） ============
 router.put('/:id', wrap(async (req, res) => {
-  await requirePerm(req, 'tasks:manual-edit');
-  const operator = operatorNameOf(req);
+  const access = await requirePerm(req, 'tasks:manual-edit');
+  const operator = access.accountName || operatorNameOf(req);
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
   const b = req.body || {};
@@ -624,6 +620,7 @@ router.put('/:id', wrap(async (req, res) => {
 
   const result = await withTransaction(async (conn) => {
     const task = await lockTask(conn, id);
+    assertTaskInScope(req, task);
     assertVersion(task, b.version);
     if (task.task_source !== 'MANUAL') throw errBiz('CRM 下发的任务不支持整体编辑');
     if (task.status !== 'WAIT_DISPATCH') throw errState('仅「待派单」状态的手工任务可以编辑');
@@ -734,7 +731,7 @@ router.put('/:id', wrap(async (req, res) => {
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
       operator,
-      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；系统测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；STP测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     return {
       taskNo: task.task_no,
@@ -765,18 +762,11 @@ router.put('/:id', wrap(async (req, res) => {
   ok(res, responsePayload, '手工任务编辑成功');
 }));
 
-// ============ 手工建单：库存预检 / 创建 / 取消 ============
-router.post('/wms-stock-check', wrap(async (req, res) => {
-  await requirePerm(req, 'tasks:create');
-  const vins = req.body?.vins ?? req.body?.vin;
-  const list = await checkWmsStock(Array.isArray(vins) ? vins : [vins]);
-  ok(res, { list });
-}));
-
+// ============ 手工建单：创建 / 取消 ============
 router.post('/', wrap(async (req, res) => {
-  await requirePerm(req, 'tasks:create');
+  const access = await requirePerm(req, 'tasks:create');
   const startedAt = Date.now();
-  const operator = operatorNameOf(req);
+  const operator = access.accountName || operatorNameOf(req);
   const result = await createManualTasks(req.body, operator);
   for (const t of result.tasks || []) {
     void logRequestOperation(req, {
@@ -801,11 +791,6 @@ function effectiveTaskMileage(task) {
   return Number.isFinite(routeKm) && routeKm > 0 ? routeKm : task?.mileage;
 }
 
-/** 仅当无上游计划运费或已修改起终点时，派单/改派才按承运商阶梯规则重算计划运费 */
-function shouldRecalcFreightOnDispatch(task) {
-  return task?.crm_plan_freight == null || Number(task?.endpoints_changed) === 1;
-}
-
 function dispatchSuccessText(task, carrierName) {
   if (task.task_type === 'TRIAL') {
     return `派单成功，已同步狮桥发运系统（试用车不下发 WMS）（${carrierName}）`;
@@ -818,6 +803,8 @@ function dispatchSuccessText(task, carrierName) {
 
 // ============ 派单（契约 5.4：线路参考价只读，触发狮桥同步模拟） ============
 router.post('/dispatch', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'tasks:dispatch');
+  const operator = access.accountName || operatorNameOf(req);
   const { task_id, carrier_id, external_carrier_id, remark } = queryOf(req, TASK_WRITE_ALIASES);
   if (!task_id) throw errParam('任务 ID 必填');
   if (!carrier_id && !external_carrier_id) throw errParam('请选择承运商（carrier_id 或 external_carrier_id）');
@@ -830,30 +817,29 @@ router.post('/dispatch', wrap(async (req, res) => {
     if (task.status !== 'WAIT_DISPATCH') throw errState(`仅「待派单」状态的任务可以派单，当前状态不允许该操作`);
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
-    const useCarrierCalc = shouldRecalcFreightOnDispatch(task);
-    const calc = useCarrierCalc ? await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn) : null;
-    const finalPlanFreight = useCarrierCalc ? (calc?.plan_freight ?? task.plan_freight) : task.crm_plan_freight;
+    const calc = await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn);
+    const finalPlanFreight = calc?.plan_freight ?? task.plan_freight ?? task.crm_plan_freight;
     const dispatchedAt = shanghaiNowText();
     const systemEta = dispatchEta(task, dispatchedAt);
     const dispatchPayload = buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier);
 
     await conn.query(
-      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
-      [carrierId, finalPlanFreight, systemEta, task.id, task.version]
+      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
+      [carrierId, finalPlanFreight, systemEta, operator, task.id, task.version]
     );
     if (calc?.plan_freight != null) {
       await conn.query(
-        `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = '系统管理员' WHERE task_id = ? AND deleted = 0`,
-        [calc.plan_freight, task.id]
+        `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = ? WHERE task_id = ? AND deleted = 0`,
+        [calc.plan_freight, operator, task.id]
       );
     }
     await writeDispatchRecord(conn, {
       taskId: task.id, taskNo: task.task_no, action: 'DISPATCH', carrierId,
-      dispatchPerson: '系统管理员', remark: remark?.toString().trim() || null,
+      dispatchPerson: operator, remark: remark?.toString().trim() || null,
     });
     await writeStatusLog(conn, {
       taskId: task.id, taskNo: task.task_no, fromStatus: 'WAIT_DISPATCH', toStatus: 'DISPATCHED',
-      source: 'STP', operator: '系统管理员',
+      source: 'STP', operator,
       remark: calc
         ? `派单至承运商：${carrier.carrier_name}（按里程 ${calc.mileage}km × ${calc.unit_price} 计算计划运费 ¥${calc.plan_freight}）`
         : `派单至承运商：${carrier.carrier_name}`,
@@ -878,7 +864,7 @@ router.post('/dispatch', wrap(async (req, res) => {
     bizType: 'TASK_DISPATCH',
     bizName: '派单',
     bizNo: result.task.task_no,
-    operator: operatorNameOf(req),
+    operator,
     responseBody: responsePayload,
   });
   ok(res, responsePayload, dispatchSuccessText(result.task, result.carrier.carrier_name));
@@ -886,6 +872,8 @@ router.post('/dispatch', wrap(async (req, res) => {
 
 // ============ 批量派单（契约 5.4：batch_no 同批相同，返回 dispatched/total_freight/skipped） ============
 router.post('/batch-dispatch', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'tasks:dispatch');
+  const operator = access.accountName || operatorNameOf(req);
   const { task_ids, carrier_id, external_carrier_id, remark } = queryOf(req, TASK_WRITE_ALIASES);
   if (!Array.isArray(task_ids) || !task_ids.length) throw errParam('请选择需要派单的任务');
   if (!carrier_id && !external_carrier_id) throw errParam('请选择承运商（carrier_id 或 external_carrier_id）');
@@ -931,29 +919,28 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
         continue;
       }
       if (!batchNo) batchNo = await nextSeq('PD', conn); // 批量派单批次号：PD+yyyyMMdd+4 位（同批相同）
-      const useCarrierCalc = shouldRecalcFreightOnDispatch(task);
-      const calc = useCarrierCalc ? await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn) : null;
-      const finalPlanFreight = useCarrierCalc ? (calc?.plan_freight ?? task.plan_freight) : task.crm_plan_freight;
+      const calc = await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn);
+      const finalPlanFreight = calc?.plan_freight ?? task.plan_freight ?? task.crm_plan_freight;
       const systemEta = dispatchEta(task, shanghaiNowText());
       dispatchPayloads.push(buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier));
 
       await conn.query(
-        `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
-        [carrierId, finalPlanFreight, systemEta, task.id, task.version]
+        `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
+        [carrierId, finalPlanFreight, systemEta, operator, task.id, task.version]
       );
       if (calc?.plan_freight != null) {
         await conn.query(
-          `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = '系统管理员' WHERE task_id = ? AND deleted = 0`,
-          [calc.plan_freight, task.id]
+          `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = ? WHERE task_id = ? AND deleted = 0`,
+          [calc.plan_freight, operator, task.id]
         );
       }
       await writeDispatchRecord(conn, {
         taskId: task.id, taskNo: task.task_no, action: 'DISPATCH', carrierId,
-        batchNo, dispatchPerson: '系统管理员', remark: remark?.toString().trim() || null,
+        batchNo, dispatchPerson: operator, remark: remark?.toString().trim() || null,
       });
       await writeStatusLog(conn, {
         taskId: task.id, taskNo: task.task_no, fromStatus: 'WAIT_DISPATCH', toStatus: 'DISPATCHED',
-        source: 'STP', operator: '系统管理员', remark: `批量派单（批次 ${batchNo}）至承运商：${carrier.carrier_name}`,
+        source: 'STP', operator, remark: `批量派单（批次 ${batchNo}）至承运商：${carrier.carrier_name}`,
       });
       dispatched += 1;
       if (task.task_source === 'MANUAL') manualCount += 1;
@@ -974,7 +961,7 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
     bizType: 'TASK_BATCH_DISPATCH',
     bizName: '批量派单',
     bizNo: dispatchPayloads.map((p) => p.taskNo).filter(Boolean).join('、') || null,
-    operator: operatorNameOf(req),
+    operator,
     responseBody: responsePayload,
   });
   ok(res, responsePayload, `批量派单完成：成功 ${dispatched} 单` + (skipped.length ? `，跳过 ${skipped.length} 单` : '') + (manualCount ? `，其中 ${manualCount} 单为手工单，已同步狮桥、不下发 WMS` : '') + (trialCount ? `，其中 ${trialCount} 单为试用车，已同步狮桥、不下发 WMS` : ''));
@@ -982,6 +969,8 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
 
 // ============ 取消派单（仅已派单即司机未接单 -> 待派单，契约 3.1/5.4） ============
 router.post('/dispatch/cancel', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'tasks:cancel');
+  const operator = access.accountName || operatorNameOf(req);
   const { task_id, reason, remark } = queryOf(req, TASK_WRITE_ALIASES);
   if (!task_id) throw errParam('任务 ID 必填');
   if (!reason || !CANCEL_REASONS.includes(reason)) {
@@ -999,17 +988,17 @@ router.post('/dispatch/cancel', wrap(async (req, res) => {
       `UPDATE shipping_task
          SET status = 'WAIT_DISPATCH', carrier_id = NULL, driver_id = NULL,
              system_estimated_arrive_time = NULL,
-             version = version + 1, update_name = '系统管理员'
+             version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
-      [task.id, task.version]
+      [operator, task.id, task.version]
     );
     await writeDispatchRecord(conn, {
       taskId: task.id, taskNo: task.task_no, action: 'CANCEL_DISPATCH', carrierId: task.carrier_id,
-      dispatchPerson: '系统管理员', cancelReason: reason, remark: remark?.toString().trim() || null,
+      dispatchPerson: operator, cancelReason: reason, remark: remark?.toString().trim() || null,
     });
     await writeStatusLog(conn, {
       taskId: task.id, taskNo: task.task_no, fromStatus: 'DISPATCHED', toStatus: 'WAIT_DISPATCH',
-      source: 'STP', operator: '系统管理员',
+      source: 'STP', operator,
       remark: `取消派单：${reason}${remark ? `——${remark}` : ''}，已同步狮桥取消`,
     });
     return { task, version: Number(task.version) + 1 };
@@ -1025,7 +1014,7 @@ router.post('/dispatch/cancel', wrap(async (req, res) => {
     bizType: 'TASK_CANCEL_DISPATCH',
     bizName: '取消派单',
     bizNo: result.task.task_no,
-    operator: operatorNameOf(req),
+    operator,
     responseBody: responsePayload,
   });
   ok(res, responsePayload, '已取消派单，任务回退到「待派单」，并同步狮桥取消');
@@ -1033,6 +1022,8 @@ router.post('/dispatch/cancel', wrap(async (req, res) => {
 
 // ============ 改派（仅已派单，更换承运商，状态仍为已派单） ============
 router.post('/dispatch/reassign', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'tasks:reassign');
+  const operator = access.accountName || operatorNameOf(req);
   const { task_id, carrier_id, external_carrier_id, remark } = queryOf(req, TASK_WRITE_ALIASES);
   if (!task_id) throw errParam('任务 ID 必填');
   if (!carrier_id && !external_carrier_id) throw errParam('请选择新的承运商（carrier_id 或 external_carrier_id）');
@@ -1046,9 +1037,8 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
     if (task.carrier_id === carrierId) throw errBiz('新承运商与原承运商相同，无需改派');
-    const useCarrierCalc = shouldRecalcFreightOnDispatch(task);
-    const calc = useCarrierCalc ? await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn) : null;
-    const finalPlanFreight = useCarrierCalc ? (calc?.plan_freight ?? task.plan_freight) : task.crm_plan_freight;
+    const calc = await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn);
+    const finalPlanFreight = calc?.plan_freight ?? task.plan_freight ?? task.crm_plan_freight;
     const systemEta = dispatchEta(task, shanghaiNowText());
     const dispatchPayload = buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier);
 
@@ -1057,22 +1047,22 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     const oldName = oldCarrierRows.length ? oldCarrierRows[0].carrier_name : '原承运商';
 
     await conn.query(
-      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, system_estimated_arrive_time = ?, version = version + 1, update_name = '系统管理员' WHERE id = ? AND version = ?`,
-      [carrierId, finalPlanFreight, systemEta, task.id, task.version]
+      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
+      [carrierId, finalPlanFreight, systemEta, operator, task.id, task.version]
     );
     if (calc?.plan_freight != null) {
       await conn.query(
-        `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = '系统管理员' WHERE task_id = ? AND deleted = 0`,
-        [calc.plan_freight, task.id]
+        `UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = ? WHERE task_id = ? AND deleted = 0`,
+        [calc.plan_freight, operator, task.id]
       );
     }
     await writeDispatchRecord(conn, {
       taskId: task.id, taskNo: task.task_no, action: 'REASSIGN', carrierId,
-      dispatchPerson: '系统管理员', remark: remark?.toString().trim() || null,
+      dispatchPerson: operator, remark: remark?.toString().trim() || null,
     });
     await writeStatusLog(conn, {
       taskId: task.id, taskNo: task.task_no, fromStatus: 'DISPATCHED', toStatus: 'DISPATCHED',
-      source: 'STP', operator: '系统管理员',
+      source: 'STP', operator,
       remark: `改派：${oldName} → ${carrier.carrier_name}，原派单已同步狮桥取消并重新下发`,
     });
     return { task, carrier, carrierId, planFreight: finalPlanFreight, calc, dispatchPayload, systemEta, version: Number(task.version) + 1 };
@@ -1095,7 +1085,7 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     bizType: 'TASK_REASSIGN',
     bizName: '改派',
     bizNo: result.task.task_no,
-    operator: operatorNameOf(req),
+    operator,
     responseBody: responsePayload,
   });
   ok(res, responsePayload, `改派成功：${result.carrier.carrier_name}，原派单已同步狮桥取消`);
@@ -1103,12 +1093,13 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
 
 // 必须排在 /dispatch/cancel 之后，否则「dispatch」会被当成任务 id
 router.post('/:id/cancel', wrap(async (req, res) => {
-  await requirePerm(req, 'tasks:manual-cancel');
-  const operator = operatorNameOf(req);
+  const access = await requirePerm(req, 'tasks:manual-cancel');
+  const operator = access.accountName || operatorNameOf(req);
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
   const result = await withTransaction(async (conn) => {
     const task = await lockTask(conn, id);
+    assertTaskInScope(req, task);
     assertVersion(task, req.body?.version);
     if (task.task_source !== 'MANUAL') throw errBiz('CRM 下发的任务不能在 STP 里直接取消');
     if (task.status === 'CANCELLED') {

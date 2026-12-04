@@ -29,7 +29,7 @@ const {
   EXCEPTION_TYPES, PRE_ARRIVAL_TASK_STATUSES,
 } = require('../helpers');
 const { ensureDriverAccount } = require('../services/driverAccount');
-const { calcDefaultPlanFreight } = require('../freightCalc');
+const { calcDefaultPlanFreight, calcActualFreight } = require('../freightCalc');
 const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require('../services/taskEstimate');
 const { applyManualPickup } = require('../services/manualTaskPickup');
 const { applyTrialPickup } = require('../services/trialTaskPickup');
@@ -1310,7 +1310,7 @@ async function runStatusAction(req, action) {
       throw errState(`当前任务状态不允许提车确认（${task.status}），仅「承运商已接单」可确认提车`);
     }
 
-    /* ---- 司机到达（回填实际运费/里程/到达时间，生成 YF 运费单 FOR UPDATE 幂等） ---- */
+    /* ---- 司机到达（回传运费与实际计算运费分列保存，生成 YF 运费单 FOR UPDATE 幂等） ---- */
     if (action === 'ARRIVE') {
       if (!['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(task.status)) {
         throw errState(`当前任务状态不允许到达（${task.status}），车辆尚未出库进入在途`);
@@ -1347,7 +1347,7 @@ async function runStatusAction(req, action) {
       if (vehicleFreight !== null && reportedFreight !== null && Math.abs(vehicleFreight - reportedFreight) > 0.005) {
         throw errBiz(`车辆运费 ${vehicleFreight} 与任务实际运费 ${reportedFreight} 不一致`);
       }
-      const finalFreight = vehicleFreight ?? reportedFreight ?? (Number(task.plan_freight) || 0);
+      const carrierReportedFreight = vehicleFreight ?? reportedFreight ?? null;
       const actuals = await buildArrivalActuals(task, {
         longitude: b.longitude ?? b.arriveLongitude ?? b.actualEndLongitude,
         latitude: b.latitude ?? b.arriveLatitude ?? b.actualEndLatitude,
@@ -1356,6 +1356,11 @@ async function runStatusAction(req, action) {
         exceptionDesc: b.exceptionDesc,
       }, true);
       const finalMileage = actuals.actualMileage;
+      const actualCalc = await calcActualFreight(task.carrier_id, finalMileage, conn);
+      const actualCalcFreight = actualCalc?.plan_freight ?? null;
+      const finalFreight = actualCalcFreight ?? carrierReportedFreight ?? (task.plan_freight != null ? Number(task.plan_freight) : null) ?? (task.crm_plan_freight != null ? Number(task.crm_plan_freight) : 0);
+      const upstreamPlanFreight = task.task_source === 'MANUAL' ? null : (task.crm_plan_freight ?? null);
+      const stpPlanFreight = task.plan_freight ?? null;
 
       let freightNo = null;
       let billCreated = false;
@@ -1363,22 +1368,19 @@ async function runStatusAction(req, action) {
         const storedArrive = arriveTime || nowStr();
         const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
         await conn.query(
-          `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?, actual_freight = ?,
+          `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?,
+                  carrier_reported_freight = ?, actual_calc_freight = ?,
                   actual_mileage = ?, actual_start_address = ?, actual_start_longitude = ?, actual_start_latitude = ?,
                   actual_end_address = ?, actual_end_longitude = ?, actual_end_latitude = ?,
                   exception_fee = ?, exception_desc = ?, delay_minutes = ?, remaining_minutes = NULL,
                   version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
           [
-            storedArrive, finalFreight, actuals.actualMileage,
+            storedArrive, carrierReportedFreight, actualCalcFreight, actuals.actualMileage,
             actuals.actualStartAddress, actuals.actualStartLongitude, actuals.actualStartLatitude,
             actuals.actualEndAddress, actuals.actualEndLongitude, actuals.actualEndLatitude,
             actuals.exceptionFee, actuals.exceptionDesc, delay, operatorName, task.id, task.version,
           ]
-        );
-        await conn.query(
-          'UPDATE shipping_task_vehicle SET actual_freight = ?, update_name = ? WHERE id = ?',
-          [finalFreight, operatorName, vehicle.id]
         );
         const [insertedTrack] = await conn.query(
           `INSERT INTO transport_track
@@ -1394,7 +1396,7 @@ async function runStatusAction(req, action) {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: 'ARRIVED',
           source: logSource, operator: operatorName,
           photos: arrivePhotos,
-          remark: cutStr(`司机确认到达${reportedFreight !== null || vehicleFreight !== null ? `，实际运费 ${finalFreight}` : ''}${Number(actuals.exceptionFee) > 0 ? `，异常费用 ${actuals.exceptionFee}` : ''}${finalMileage !== null ? `，实际里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}${arrivePhotoNote}`, 255),
+          remark: cutStr(`司机确认到达${carrierReportedFreight !== null ? `，实际运费 ${carrierReportedFreight}` : ''}${Number(actuals.exceptionFee) > 0 ? `，异常费用 ${actuals.exceptionFee}` : ''}${finalMileage !== null ? `，实际里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}${arrivePhotoNote}`, 255),
         });
       } else {
         await writeStatusLog(conn, {
@@ -1412,14 +1414,16 @@ async function runStatusAction(req, action) {
         freightNo = await nextSeq('YF', conn); // 运费单号 YF+yyyyMMdd+4 位
         await conn.query(
           `INSERT INTO freight_bill
-            (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage,
+            (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
              actual_mileage, actual_start_address, actual_end_address,
-             plan_freight, actual_freight, exception_fee, exception_desc, reconcile_status, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+             upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, actual_freight,
+             exception_fee, exception_desc, reconcile_status, create_name, update_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
           [freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
-           task.ship_location, task.delivery_address || task.delivery_area,
-           task.mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
-           task.plan_freight, finalFreight, actuals.exceptionFee, actuals.exceptionDesc, operatorName, operatorName]
+           task.pickup_address || task.ship_location, task.delivery_address || task.delivery_area,
+           task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+           upstreamPlanFreight, stpPlanFreight, task.plan_freight, carrierReportedFreight, actualCalcFreight, null,
+           actuals.exceptionFee, actuals.exceptionDesc, operatorName, operatorName]
         );
         billCreated = true;
       }

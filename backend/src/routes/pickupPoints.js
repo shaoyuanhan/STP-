@@ -4,6 +4,8 @@ const {
   wrap, ok, errParam, errBiz, errNotFound, pageOf, pageData, queryOf, assertPhone,
 } = require('../helpers');
 const { regionOptions } = require('../services/regions');
+const { requirePerm, requireAuthAccess } = require('../services/access');
+const { logRequestOperation } = require('../services/operationLogger');
 
 const router = Router();
 
@@ -31,6 +33,7 @@ function pickupWhere(q) {
 }
 
 router.get('/', wrap(async (req, res) => {
+  await requirePerm(req, 'pickup-points:view');
   const q = queryOf(req, PICKUP_QUERY_ALIASES);
   const { page, size, offset } = pageOf(q);
   const { whereSql, params } = pickupWhere(q);
@@ -43,7 +46,16 @@ router.get('/', wrap(async (req, res) => {
   ok(res, pageData(list, Number(totalRows[0].n), page, size));
 }));
 
-router.get('/regions', wrap(async (_req, res) => {
+router.get('/enabled', wrap(async (req, res) => {
+  await requireAuthAccess(req);
+  const list = await query(
+    'SELECT * FROM factory_pickup_point WHERE deleted = 0 ORDER BY factory, point_name, id LIMIT 1000'
+  );
+  ok(res, list);
+}));
+
+router.get('/regions', wrap(async (req, res) => {
+  await requireAuthAccess(req);
   ok(res, regionOptions);
 }));
 
@@ -82,23 +94,35 @@ async function assertPointNameUnique(pointName, excludeId = 0) {
 }
 
 router.post('/', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'pickup-points:create');
+  const operator = access.accountName || '系统管理员';
   const value = normalizePickupPointBody(req.body);
   await assertPointNameUnique(value.point_name);
   const inserted = await query(
     `INSERT INTO factory_pickup_point (
       factory, point_name, province, city, district, city_code,
       address, contact_name, contact_phone, remark, create_name, update_name
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '系统管理员', '系统管理员')`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       value.factory, value.point_name, value.province, value.city, value.district,
       value.city_code, value.address, value.contact_name, value.contact_phone, value.remark,
+      operator, operator,
     ]
   );
   const [created] = await query('SELECT * FROM factory_pickup_point WHERE id = ?', [inserted.insertId]);
+  void logRequestOperation(req, {
+    bizType: 'PICKUP_POINT_CREATE',
+    bizName: '新增发运地点',
+    bizNo: created.point_name,
+    operator,
+    responseBody: created,
+  });
   ok(res, created, '新增发运地点成功');
 }));
 
 router.put('/:id', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'pickup-points:edit');
+  const operator = access.accountName || '系统管理员';
   const id = Number(req.params.id);
   const [existing] = await query('SELECT id FROM factory_pickup_point WHERE id = ? AND deleted = 0', [id]);
   if (!existing) throw errNotFound('发运地点不存在');
@@ -107,25 +131,41 @@ router.put('/:id', wrap(async (req, res) => {
   await query(
     `UPDATE factory_pickup_point SET
       factory = ?, point_name = ?, province = ?, city = ?, district = ?, city_code = ?,
-      address = ?, contact_name = ?, contact_phone = ?, remark = ?, update_name = '系统管理员'
+      address = ?, contact_name = ?, contact_phone = ?, remark = ?, update_name = ?
      WHERE id = ?`,
     [
       value.factory, value.point_name, value.province, value.city, value.district,
-      value.city_code, value.address, value.contact_name, value.contact_phone, value.remark, id,
+      value.city_code, value.address, value.contact_name, value.contact_phone, value.remark, operator, id,
     ]
   );
   const [updated] = await query('SELECT * FROM factory_pickup_point WHERE id = ?', [id]);
+  void logRequestOperation(req, {
+    bizType: 'PICKUP_POINT_UPDATE',
+    bizName: '编辑发运地点',
+    bizNo: updated.point_name,
+    operator,
+    responseBody: updated,
+  });
   ok(res, updated, '发运地点信息已保存');
 }));
 
 router.delete('/:id', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'pickup-points:delete');
+  const operator = access.accountName || '系统管理员';
   const id = Number(req.params.id);
   const [existing] = await query('SELECT id, point_name FROM factory_pickup_point WHERE id = ? AND deleted = 0', [id]);
   if (!existing) throw errNotFound('发运地点不存在');
   await query(
-    `UPDATE factory_pickup_point SET deleted = 1, update_name = '系统管理员' WHERE id = ?`,
-    [id]
+    'UPDATE factory_pickup_point SET deleted = 1, update_name = ? WHERE id = ?',
+    [operator, id]
   );
+  void logRequestOperation(req, {
+    bizType: 'PICKUP_POINT_DELETE',
+    bizName: '删除发运地点',
+    bizNo: existing.point_name,
+    operator,
+    responseBody: { id, point_name: existing.point_name },
+  });
   ok(res, { id }, `发运地点 ${existing.point_name} 已删除`);
 }));
 

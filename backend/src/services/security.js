@@ -3,10 +3,18 @@
  * 不引入第三方依赖，Node 内置 crypto 实现
  */
 const crypto = require('crypto');
+const { query } = require('../db');
 const { errAuth, assertPhone } = require('../helpers');
 
-const SECRET = process.env.JWT_SECRET || 'stp-portal-local-secret';
-const TOKEN_TTL = Number(process.env.JWT_EXPIRES_SECONDS) || 7 * 24 * 3600;
+const DEFAULT_SECRET = 'stp-portal-local-secret';
+const SECRET = process.env.JWT_SECRET || DEFAULT_SECRET;
+if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || SECRET === DEFAULT_SECRET)) {
+  throw new Error('生产环境必须配置强随机环境变量 JWT_SECRET');
+}
+if (!process.env.JWT_SECRET) {
+  console.warn('[security] 未配置 JWT_SECRET，当前仅使用本地开发兜底密钥');
+}
+const TOKEN_TTL = Number(process.env.JWT_EXPIRES_SECONDS) || 24 * 3600;
 
 function b64url(input) {
   return Buffer.from(input).toString('base64url');
@@ -66,14 +74,22 @@ function normalizePhone(value) {
 
 /** 鉴权中间件：types 为空表示任意登录账号 */
 function requireAuth(types = []) {
-  return (req, _res, next) => {
-    const header = String(req.headers.authorization || '');
-    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-    const payload = verifyToken(token);
-    if (!payload) return next(errAuth('登录已失效，请重新登录'));
-    if (types.length && !types.includes(payload.type)) return next(errAuth('当前账号无权访问该功能'));
-    req.auth = payload;
-    return next();
+  return async (req, _res, next) => {
+    try {
+      const header = String(req.headers.authorization || '');
+      const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      const payload = verifyToken(token);
+      if (!payload?.sub) return next(errAuth('登录已失效，请重新登录'));
+      if (types.length && !types.includes(payload.type)) return next(errAuth('当前账号无权访问该功能'));
+      const rows = await query('SELECT status FROM sys_account WHERE id = ? AND deleted = 0 LIMIT 1', [payload.sub]);
+      if (!rows.length || Number(rows[0].status) !== 1) {
+        return next(errAuth('登录已失效或账号已停用，请重新登录'));
+      }
+      req.auth = payload;
+      return next();
+    } catch (err) {
+      return next(err);
+    }
   };
 }
 

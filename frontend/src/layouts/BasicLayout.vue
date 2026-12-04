@@ -177,8 +177,8 @@ const isCarrierAccount = computed(() => String(session.user.role).startsWith('CA
 const homePath = isCarrierAccount.value ? '/portal/carrier/tasks' : '/dashboard'
 
 function allowed(item: MenuLeaf, granted?: string[] | null) {
-  if (!granted || !item.perm) return true
-  return granted.includes(item.perm)
+  if (!item.perm) return true
+  return Array.isArray(granted) && granted.includes(item.perm)
 }
 
 function groupNodes(groups: MenuGroup[], granted?: string[] | null, prefix = ''): MenuNode[] {
@@ -238,13 +238,13 @@ const menu = computed(() => {
     {
       path: '/waybill-report',
       title: '运单月报',
-      perm: 'tasks:view',
+      perm: 'reports:view',
       icon: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/>',
     },
     {
       path: '/carrier-report',
       title: '承运商月报',
-      perm: 'tasks:view',
+      perm: 'reports:view',
       icon: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-6"/><path d="M22 20H2"/>',
     },
   ]

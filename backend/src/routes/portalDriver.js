@@ -9,6 +9,7 @@ const {
   EXCEPTION_TYPES, PRE_ARRIVAL_TASK_STATUSES,
 } = require('../helpers');
 const { requireAuth } = require('../services/security');
+const { requirePerm } = require('../services/access');
 const { pickupTask, arriveTask, finishTask, withStatusLogNames, PICKUP_PHOTO_MIN } = require('../services/taskFlow');
 const { shanghaiNowText, timelinessSql } = require('../services/taskEstimate');
 
@@ -62,6 +63,7 @@ function exceptionView(row) {
 
 /** 我的任务列表 */
 router.get('/tasks', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:view');
   const { page, size, offset } = pageOf(req.query);
   const tab = String(req.query.tab ?? '');
   const keyword = String(req.query.keyword ?? '').trim();
@@ -116,6 +118,7 @@ router.get('/tasks', wrap(async (req, res) => {
 }));
 
 router.get('/tasks/:id/exceptions', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:view');
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
   const [task] = await query(
@@ -135,6 +138,7 @@ router.get('/tasks/:id/exceptions', wrap(async (req, res) => {
 }));
 
 router.post('/tasks/:id/exceptions', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:arrive');
   const taskId = Number(req.params.id);
   if (!Number.isSafeInteger(taskId) || taskId <= 0) throw errParam('任务 ID 不正确');
   const b = req.body || {};
@@ -201,6 +205,7 @@ router.post('/tasks/:id/exceptions', wrap(async (req, res) => {
 
 /** 任务详情 */
 router.get('/tasks/:id', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:view');
   const id = Number(req.params.id);
   const [task] = await query(
     `SELECT t.*, ${timelinessSql(shanghaiNowText())} AS timeliness,
@@ -243,6 +248,7 @@ router.get('/tasks/:id', wrap(async (req, res) => {
 
 /** 确认提车（照片强制） */
 router.post('/tasks/:id/pickup', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:pickup');
   const result = await pickupTask({
     taskId: Number(req.params.id),
     driverId: req.auth.driverId,
@@ -256,6 +262,7 @@ router.post('/tasks/:id/pickup', wrap(async (req, res) => {
 
 /** 确认到达（必须已在途；实际运费必填） */
 router.post('/tasks/:id/arrive', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:arrive');
   const result = await arriveTask({
     taskId: Number(req.params.id),
     driverId: req.auth.driverId,
@@ -275,6 +282,7 @@ router.post('/tasks/:id/arrive', wrap(async (req, res) => {
 
 /** 结单 */
 router.post('/tasks/:id/finish', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:finish');
   const result = await finishTask({
     taskId: Number(req.params.id),
     driverId: req.auth.driverId,
@@ -289,6 +297,7 @@ router.post('/tasks/:id/finish', wrap(async (req, res) => {
 
 /** 消息中心 */
 router.get('/notifications', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:view');
   const rows = await query(
     `SELECT * FROM notification
      WHERE receiver_type = 'DRIVER' AND receiver_id = ? AND channel = 'INBOX' AND deleted = 0
@@ -299,6 +308,7 @@ router.get('/notifications', wrap(async (req, res) => {
 }));
 
 router.post('/notifications/:id/read', wrap(async (req, res) => {
+  await requirePerm(req, 'mini.tasks:view');
   await query(
     `UPDATE notification SET read_status = 1
      WHERE id = ? AND receiver_type = 'DRIVER' AND receiver_id = ?`,

@@ -19,6 +19,7 @@ import ConfirmAction from '@/components/ConfirmAction.vue'
 import PhoneInput from '@/components/PhoneInput.vue'
 import DetailSection from '@/components/DetailSection.vue'
 import { listAllCarriers } from '@/services/carriers'
+import { can } from '@/services/portal'
 import {
   createDriver,
   downloadDriverTemplate,
@@ -296,7 +297,7 @@ const columns: DataTableColumns<DriverRow> = [
           { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
           { default: () => '详情' },
         ),
-        ...(Number(row.source) === 1
+        ...(Number(row.source) === 1 && can('drivers:edit')
           ? [
               h(
                 NButton,
@@ -305,16 +306,18 @@ const columns: DataTableColumns<DriverRow> = [
               ),
             ]
           : []),
-        h(
-          NButton,
-          {
-            size: 'small',
-            quaternary: true,
-            type: row.status === 1 ? 'error' : 'primary',
-            onClick: () => openStatusConfirm(row),
-          },
-          { default: () => (row.status === 1 ? '停用' : '启用') },
-        ),
+        can('drivers:status')
+          ? h(
+              NButton,
+              {
+                size: 'small',
+                quaternary: true,
+                type: row.status === 1 ? 'error' : 'primary',
+                onClick: () => openStatusConfirm(row),
+              },
+              { default: () => (row.status === 1 ? '停用' : '启用') },
+            )
+          : null,
       ]),
   },
 ]
@@ -568,9 +571,9 @@ onActivated(() => {
           一个手机号一份司机档案。同一承运商下可以同名，换手机号就是另一份档案。派单只指派其中一份。姓名与身份证号创建后不可修改；停用后不可派新任务，不影响在途运单
         </span>
         <div class="table-toolbar__actions">
-          <n-button :loading="exporting" @click="handleExport">导出</n-button>
-          <n-button @click="openImport">Excel 导入</n-button>
-          <n-button type="primary" @click="openForm(null)">新增司机</n-button>
+          <n-button v-if="can('drivers:export')" :loading="exporting" @click="handleExport">导出</n-button>
+          <n-button v-if="can('drivers:create')" @click="openImport">Excel 导入</n-button>
+          <n-button v-if="can('drivers:create')" type="primary" @click="openForm(null)">新增司机</n-button>
         </div>
       </div>
       <PageTable

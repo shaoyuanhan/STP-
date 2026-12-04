@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车为提车地合肥或临沂 1 天、其余 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
-    "version": "2.15.0"
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车为提车地合肥或临沂 1 天、其余 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
+    "version": "2.16.0"
   },
   "servers": [
     {
@@ -92,7 +92,12 @@
           "01 通用"
         ],
         "summary": "工作台统计",
-        "description": "各状态任务数、今日新增、待对账笔数/金额、在途数、电子签待签署数、合作中承运商数、启用司机数",
+        "description": "需要 dashboard:view 权限。返回各状态任务数、今日新增、待对账笔数/金额、在途数、电子签待签署数、合作中承运商数、启用司机数。freightPending.amount 依次取 pending_freight → actual_calc_freight → carrier_reported_freight → stp_plan_freight → plan_freight → upstream_plan_freight → 0，不使用已对账后才写入的 actual_freight。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "统计结果",
@@ -337,6 +342,51 @@
           },
           "400": {
             "description": "A0001 参数校验失败 / A0002 提车点名称已存在"
+          }
+        }
+      }
+    },
+    "/api/pickup-points/enabled": {
+      "get": {
+        "tags": [
+          "02 基础数据·发运地点"
+        ],
+        "summary": "建单可选发运地点（提车点）",
+        "description": "用于创建发运任务时选择提车点。仅校验有效登录态，不要求 pickup-points:view 权限；返回全部未删除提车点，按工厂、提车点名称排序，最多 1000 条。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为未删除提车点数组，元素结构见 PickupPoint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "00000"
+                    },
+                    "message": {
+                      "type": "string",
+                      "example": "success"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PickupPoint"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A0003 未登录、Token 已失效或账号已停用"
           }
         }
       }
@@ -2292,7 +2342,12 @@
           "06 应付运费·结算管理"
         ],
         "summary": "运费单分页列表",
-        "description": "返回合计金额（amount 实际运费合计 / plan_amount 计划运费合计）",
+        "description": "需要 freight:view 权限。返回里程、上游预计运费、STP 计算运费、承运商到达回传运费、实际计算运费、待核运费及结算实际运费。amount/actual_amount 仅合计已写入的结算实际运费；待对账记录的 actual_freight 为 null。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "freight_no",
@@ -2369,24 +2424,69 @@
                         "order_no": "SO-261014-0001",
                         "carrier_name": "安捷整车运输有限公司",
                         "driver_name": "王海涛",
-                        "start_location": "合肥市",
-                        "end_location": "济南市",
+                        "start_location": "安徽省合肥市蜀山区锦绣社区江淮重卡厂",
+                        "end_location": "山东省济南市历城区临港街道交付中心",
                         "mileage": "640.00",
-                        "plan_freight": "9600.00",
-                        "actual_freight": "9600.00",
+                        "stp_plan_mileage": "638.50",
+                        "actual_mileage": "641.20",
+                        "upstream_plan_freight": "9600.00",
+                        "stp_plan_freight": "9577.50",
+                        "carrier_reported_freight": "9500.00",
+                        "actual_calc_freight": "9618.00",
+                        "pending_freight": "9618.00",
+                        "actual_freight": null,
                         "reconcile_status": 0,
                         "create_time": "2026-10-15 18:40:00"
                       }
                     ],
-                    "total": 2,
+                    "total": 1,
                     "page": 1,
                     "size": 10,
-                    "amount": 18800,
-                    "plan_amount": 19400
+                    "amount": 0,
+                    "actual_amount": 0,
+                    "exception_amount": 0,
+                    "plan_amount": 9577.5,
+                    "upstream_plan_amount": 9600,
+                    "stp_plan_amount": 9577.5,
+                    "carrier_reported_amount": 9500,
+                    "actual_calc_amount": 9618
                   }
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/freight-bills/export": {
+      "get": {
+        "tags": [
+          "06 应付运费·结算管理"
+        ],
+        "summary": "导出运费单",
+        "description": "需要 freight:export 权限。支持与列表相同的 freight_no、task_no、order_no、apply_no、vin、carrier_id、task_status、reconcile_status、start_time、end_time 查询参数，按当前筛选条件导出，不分页，最多 50000 行；同时支持 POST /api/freight-bills/export。导出列包含上游计划里程、STP 测算里程、实际里程、上游预计运费、STP 计算运费、实际计算运费、承运商到达回传运费、待核运费及结算实际运费。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Excel 文件，文件名前缀为「应付运费对账」",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A0002 已登录但无 freight:export 权限"
+          },
+          "401": {
+            "description": "A0003 未登录、Token 已失效或账号已停用"
           }
         }
       }
@@ -2397,7 +2497,12 @@
           "06 应付运费·结算管理"
         ],
         "summary": "费用明细",
-        "description": "运费单 + 调整记录（无修改则空数组）",
+        "description": "需要 freight:view 权限。返回完整标准里程/运费字段及调整记录（无修改则空数组）；调整记录的 before_freight/after_freight 均指待核运费。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2420,18 +2525,27 @@
                     "bill": {
                       "id": 2,
                       "freight_no": "YF202610130001",
+                      "mileage": "640.00",
+                      "stp_plan_mileage": "638.50",
+                      "actual_mileage": "641.20",
+                      "upstream_plan_freight": "9600.00",
+                      "stp_plan_freight": "9577.50",
+                      "carrier_reported_freight": "9500.00",
+                      "actual_calc_freight": "9618.00",
+                      "pending_freight": "9200.00",
                       "actual_freight": "9200.00",
                       "reconcile_status": 1,
-                      "reconciler": "系统管理员"
+                      "reconciler": "张三",
+                      "reconcile_time": "2026-10-16 10:30:00"
                     },
                     "adjustLogs": [
                       {
                         "freight_bill_id": 2,
                         "freight_no": "YF202610130001",
-                        "before_freight": "9800.00",
+                        "before_freight": "9618.00",
                         "after_freight": "9200.00",
                         "adjust_reason": "司机少走高速路段，运费按实际路线调整",
-                        "operator": "系统管理员"
+                        "operator": "张三"
                       }
                     ]
                   }
@@ -2451,7 +2565,12 @@
           "06 应付运费·结算管理"
         ],
         "summary": "修改运费",
-        "description": "仅「待对账」可修改（已对账返回 A0002）；每次修改生成一条调整记录；金额与新值一致时提示无需修改",
+        "description": "需要 freight:adjust 权限。仅「待对账」可修改（已对账返回 A0002）；请求字段 actual_freight 为兼容保留，实际写入 pending_freight（待核运费），不提前写结算 actual_freight。每次修改生成一条调整记录并记录当前登录操作人；金额与新值一致时提示无需修改。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2471,7 +2590,7 @@
                 "properties": {
                   "actual_freight": {
                     "type": "number",
-                    "description": "调整后实际运费（必填，>0，DECIMAL(12,2)）"
+                    "description": "调整后的待核运费（兼容字段名，必填，>0，DECIMAL(12,2)）；写入 pending_freight，不是结算实际运费"
                   },
                   "reason": {
                     "type": "string",
@@ -2497,13 +2616,13 @@
               "application/json": {
                 "example": {
                   "code": "00000",
-                  "message": "success",
+                  "message": "运费修改成功，已记录调整日志，确认对账后生效",
                   "data": {
                     "id": 2,
                     "freight_no": "YF202610130001",
-                    "before_freight": 9800,
+                    "before_freight": 9618,
                     "after_freight": 9200,
-                    "message": "运费修改成功，已记录调整日志"
+                    "actual_freight": null
                   }
                 }
               }
@@ -2524,7 +2643,12 @@
           "06 应付运费·结算管理"
         ],
         "summary": "确认对账",
-        "description": "待对账 0 → 已对账 1，对账人=系统管理员；重复对账返回 D0001",
+        "description": "需要 freight:reconcile 权限。待对账 0 → 已对账 1，将待核运费写入运费单 actual_freight，并在同一事务同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight；对账人取当前登录账号真实姓名，重复对账返回 D0001。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2542,13 +2666,13 @@
               "application/json": {
                 "example": {
                   "code": "00000",
-                  "message": "success",
+                  "message": "确认对账成功，结算实际运费已生成",
                   "data": {
                     "id": 1,
                     "freight_no": "YF202610140001",
+                    "actual_freight": 9200,
                     "reconcile_status": 1,
-                    "reconciler": "系统管理员",
-                    "message": "确认对账成功"
+                    "reconciler": "张三"
                   }
                 }
               }
@@ -3952,8 +4076,8 @@
             "description": "D0001 当前状态不允许该动作（状态机校验）"
           }
         },
-        "summary": "⑫ 司机到达（回填实际运费/里程）",
-        "description": "司机到达：仅 IN_TRANSIT 可调，IN_TRANSIT→ARRIVED，回填 arrive_time、实际运费与里程，并生成待对账运费单。里程优先级：本接口 mileage > 任务主表 mileage（CRM 下发）；缺省沿用任务里程。实际运费缺省取计划运费。arriveTime 须晚于提车发运时间与出库时间，且不得晚于当前时间；一车一单，vehicles 兼容传入但仅允许 1 台且 VIN/金额须与任务一致；到达后重复回传仅补记日志。",
+        "summary": "⑫ 司机到达（回传实际里程/运费并生成待核运费单）",
+        "description": "司机到达：仅 IN_TRANSIT 可调，IN_TRANSIT→ARRIVED，回填 arrive_time、actual_mileage，并生成待对账运费单。请求 actualFreight 表示承运商到达回传运费，保存到 carrier_reported_freight；系统按实际里程及承运商/默认计费规则计算 actual_calc_freight，待核运费 pending_freight 优先取实际计算运费，未算出时回退承运商回传运费、STP 计算运费。到达时不写 actual_freight，确认对账后才生成结算实际运费。响应中的 actualFreight 为兼容字段，返回当前待核运费试算值，不代表已对账。arriveTime 须晚于提车发运时间与出库时间，且不得晚于当前时间；一车一单，vehicles 兼容传入但仅允许 1 台且 VIN/金额须与任务一致；到达后重复回传仅补记日志。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3984,13 +4108,13 @@
                   },
                   "actualFreight": {
                     "type": "number",
-                    "description": "实际运费（action=ARRIVE 选填，不传按任务计划运费；一车一单直接写入该车）",
-                    "title": "实际运费"
+                    "description": "承运商到达回传运费（选填，保存到 carrier_reported_freight；不是结算 actual_freight。一车一单直接写入该车）",
+                    "title": "承运商到达回传运费"
                   },
                   "mileage": {
                     "type": "number",
-                    "description": "里程 km（选填，覆盖 CRM 下发里程并写入运费单；不传沿用任务主表里程）",
-                    "title": "里程"
+                    "description": "实际里程 km（选填，写入任务及运费单 actual_mileage，并作为实际计算运费的计费里程；不传时按既有里程/点位口径计算）",
+                    "title": "实际里程"
                   },
                   "arriveTime": {
                     "type": "string",
@@ -3999,7 +4123,7 @@
                   },
                   "vehicles": {
                     "type": "array",
-                    "description": "逐车实际运费（选填，一车一单仅允许 1 台）：VIN 须属于该任务且与 actualFreight 一致",
+                    "description": "逐车承运商到达回传运费（选填，一车一单仅允许 1 台）：VIN 须属于该任务且与 actualFreight 一致",
                     "maxItems": 1,
                     "items": {
                       "type": "object",
@@ -4015,12 +4139,12 @@
                         },
                         "actualFreight": {
                           "type": "number",
-                          "description": "该车实际运费",
-                          "title": "实际运费"
+                          "description": "该车承运商到达回传运费，不是结算 actual_freight",
+                          "title": "承运商到达回传运费"
                         }
                       }
                     },
-                    "title": "逐车实际运费"
+                    "title": "逐车到达回传运费"
                   }
                 }
               }
@@ -5170,6 +5294,14 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "门户登录后获取的 JWT。每次请求都会校验账号启用状态；默认有效期 24 小时。"
+      }
+    },
     "schemas": {
       "PickupPoint": {
         "type": "object",

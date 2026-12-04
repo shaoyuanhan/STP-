@@ -200,11 +200,13 @@ const columns: DataTableColumns<Carrier> = [
           { size: 'small', quaternary: true, type: 'primary', onClick: () => openDetail(row) },
           { default: () => '详情' },
         ),
-        h(
-          NButton,
-          { size: 'small', quaternary: true, type: 'primary', onClick: () => openForm(row) },
-          { default: () => '编辑' },
-        ),
+        can('carriers:edit')
+          ? h(
+              NButton,
+              { size: 'small', quaternary: true, type: 'primary', onClick: () => openForm(row) },
+              { default: () => '编辑' },
+            )
+          : null,
         can('carriers:freight-rules')
           ? h(
               NButton,
@@ -212,16 +214,18 @@ const columns: DataTableColumns<Carrier> = [
               { default: () => '计费标准' },
             )
           : null,
-        h(
-          NButton,
-          {
-            size: 'small',
-            quaternary: true,
-            type: row.status === 1 ? 'error' : 'primary',
-            onClick: () => openStatusConfirm(row),
-          },
-          { default: () => (row.status === 1 ? '停用' : '启用') },
-        ),
+        can('carriers:status')
+          ? h(
+              NButton,
+              {
+                size: 'small',
+                quaternary: true,
+                type: row.status === 1 ? 'error' : 'primary',
+                onClick: () => openStatusConfirm(row),
+              },
+              { default: () => (row.status === 1 ? '停用' : '启用') },
+            )
+          : null,
       ]),
   },
 ]
@@ -437,8 +441,8 @@ async function confirmStatusChange() {
       <div class="table-toolbar">
         <div class="table-toolbar__actions">
           <n-button v-if="can('carriers:freight-rules')" @click="openDefaultFreightRules">默认计费标准</n-button>
-          <n-button :loading="exporting" @click="handleExport">导出</n-button>
-          <n-button type="primary" @click="openForm(null)">新增承运商</n-button>
+          <n-button v-if="can('carriers:export')" :loading="exporting" @click="handleExport">导出</n-button>
+          <n-button v-if="can('carriers:create')" type="primary" @click="openForm(null)">新增承运商</n-button>
         </div>
       </div>
       <PageTable

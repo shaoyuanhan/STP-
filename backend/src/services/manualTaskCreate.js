@@ -1,5 +1,5 @@
 /**
- * 手工创建发运任务：一车一单，建单时只读库存并锁定 need_esign。
+ * 手工创建发运任务：一车一单。
  */
 const { withTransaction, nextSeq } = require('../db');
 const {
@@ -7,7 +7,6 @@ const {
 } = require('../helpers');
 const { geocodeAddress, drivingDistanceKm, fullAddress } = require('./amapRoute');
 const { predictedArriveTime } = require('./taskEstimate');
-const { checkWmsStock } = require('./wmsStock');
 const { resolveVehicleOrigin } = require('./taskOrigin');
 const { calcDefaultPlanFreight } = require('../freightCalc');
 
@@ -117,9 +116,6 @@ async function createManualTasks(body, operatorName) {
   const storageInput = text(field(pickup, 'storageLocation', 'storage_location') ?? field(b, 'storageLocation', 'storage_location'), 128);
   const shipLocationInput = text(field(pickup, 'shipLocation', 'ship_location') ?? field(b, 'shipLocation', 'ship_location'), 128);
 
-  const stocks = await checkWmsStock(normalized.map((item) => item.vin));
-  const stockByVin = new Map(stocks.map((item) => [item.vin, item]));
-
   const endAddress = fullAddress(deliveryArea, deliveryAddress);
   const end = await geocodeAddress(endAddress);
   const headerOrigin = {
@@ -166,8 +162,7 @@ async function createManualTasks(body, operatorName) {
         if (dup.length) throw errDup(`订单号 ${vehicle.orderNo} 已存在任务 ${dup[0].task_no}`);
       }
 
-      const stock = stockByVin.get(vehicle.vin);
-      const needEsign = stock.stockStatus === 'IN_STOCK' ? 1 : 0;
+      const needEsign = 1;
       const origin = resolveVehicleOrigin(vehicle, headerOrigin);
       const vehiclePickupArea = text(origin.pickupArea, 128);
       const vehiclePickupAddress = text(origin.pickupAddress, 255);
@@ -188,12 +183,11 @@ async function createManualTasks(body, operatorName) {
       // 未填计划运费时按导航里程×默认阶梯单价计算预计运费。
       const estimatedFreight = vehicle.planFreight ?? (await calcDefaultPlanFreight(km, conn))?.plan_freight ?? null;
       const shipLocation = text(origin.shipLocation, 128) || text(vehiclePickupAddress, 128);
-      const storageLocation = text(origin.storageLocation, 128) || text(stock.storageLocation, 128);
-      const taskFactory = text(origin.factory, 128) || text(stock.warehouseName, 128);
+      const storageLocation = text(origin.storageLocation, 128);
+      const taskFactory = text(origin.factory, 128);
       const now = new Date();
       const predicted = predictedArriveTime(now, km, vehiclePickupArea, deliveryArea);
       const taskNo = await nextSeq('FY', conn);
-      const policy = needEsign ? '提车时通知CRM创建电子签' : '无库存免创建电子签';
 
       const [inserted] = await conn.query(
         `INSERT INTO shipping_task
@@ -207,15 +201,15 @@ async function createManualTasks(body, operatorName) {
                  ?, ?, ?, ?, ?, ?,
                  '送车', ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, 'WAIT_DISPATCH', ?,
-                 ?, ?, ?, ?, ?)`,
+                 ?, ?, ?, ?, 'WAIT_DISPATCH', NULL,
+                 NULL, ?, ?, ?, ?)`,
         [
           taskNo, applyNo, vehicle.orderNo, customerName, region, salesPerson, salesPhone,
           deliveryArea, deliveryAddress, receiverName, receiverPhone, taskFactory, storageLocation,
           vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
           start ? start[0] : null, start ? start[1] : null, end ? end[0] : null, end ? end[1] : null, expected,
-          estimatedFreight, null, km, predicted, stock.stockStatus,
-          stock.checkedAt, needEsign, remark, operator, operator,
+          estimatedFreight, null, km, predicted,
+          needEsign, remark, operator, operator,
         ],
       );
       const taskId = inserted.insertId;
@@ -233,7 +227,7 @@ async function createManualTasks(body, operatorName) {
         `INSERT INTO task_status_log
           (task_id, task_no, from_status, to_status, source, operator, remark, create_name, update_name)
          VALUES (?, ?, NULL, 'WAIT_DISPATCH', 'STP', ?, ?, ?, ?)`,
-        [taskId, taskNo, operator, `手工创建发运任务，WMS库存 ${stock.stockStatus}，${policy}`, operator, operator],
+        [taskId, taskNo, operator, '手工创建发运任务', operator, operator],
       );
       tasks.push({
         task_id: taskId,
@@ -241,7 +235,6 @@ async function createManualTasks(body, operatorName) {
         vin: vehicle.vin,
         order_no: vehicle.orderNo,
         status: 'WAIT_DISPATCH',
-        wms_stock_status: stock.stockStatus,
         need_esign: needEsign,
         route_mileage: km,
         predicted_arrive_time: predicted,

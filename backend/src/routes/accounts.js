@@ -8,6 +8,7 @@ const { query, withTransaction } = require('../db');
 const { wrap, ok, pageOf, pageData, errParam, errBiz, errNotFound } = require('../helpers');
 const { requireAuth, hashPassword, normalizePhone } = require('../services/security');
 const { accountTypeOf, loadAccess } = require('../services/access');
+const { logRequestOperation } = require('../services/operationLogger');
 
 const router = Router();
 router.use(requireAuth(['ADMIN']));
@@ -17,11 +18,29 @@ async function assertAccountPerm(req, code) {
   if (!access.permissions.includes(code)) throw errBiz('当前角色没有该操作权限');
 }
 
-async function loadRole(roleId) {
-  const rows = await query('SELECT * FROM sys_role WHERE id = ? AND deleted = 0', [Number(roleId)]);
-  if (!rows.length) throw errNotFound('角色不存在');
-  if (Number(rows[0].status) !== 1) throw errBiz('该角色已停用');
-  return rows[0];
+async function loadRoles(roleIdsInput, fallbackRoleId) {
+  const rawList = Array.isArray(roleIdsInput) && roleIdsInput.length
+    ? roleIdsInput
+    : (fallbackRoleId ? [fallbackRoleId] : []);
+  const ids = [...new Set(rawList.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))];
+  if (!ids.length) throw errParam('请至少选择一个角色');
+  const rows = await query(
+    `SELECT * FROM sys_role WHERE id IN (${ids.map(() => '?').join(',')}) AND deleted = 0 ORDER BY builtin DESC, id ASC`,
+    ids
+  );
+  if (rows.length !== ids.length) throw errNotFound('存在无效或已删除的角色');
+  if (rows.some((r) => Number(r.status) !== 1)) throw errBiz('所选角色中包含已停用角色');
+  const kinds = new Set(rows.map((r) => r.role_kind));
+  if (kinds.has('DRIVER') && rows.length > 1) {
+    throw errBiz('司机角色不能与其他角色混选');
+  }
+  const hasCarrier = kinds.has('CARRIER');
+  const hasPlatform = kinds.has('SUPER') || kinds.has('PLATFORM');
+  if (hasCarrier && hasPlatform) {
+    throw errBiz('承运商角色与平台管理角色不能混选');
+  }
+  const primary = rows.find((r) => r.role_kind === 'SUPER') || rows[0];
+  return { roles: rows, primary, roleIds: rows.map((r) => Number(r.id)) };
 }
 
 async function assertRefs(role, carrierId, driverId) {
@@ -75,12 +94,39 @@ router.get('/', wrap(async (req, res) => {
      LIMIT ? OFFSET ?`,
     [...params, size, offset]
   );
+  if (list.length) {
+    const accIds = list.map((a) => a.id);
+    const rels = await query(
+      `SELECT ar.account_id, r.id AS role_id, r.role_name, r.role_kind
+       FROM sys_account_role ar
+       JOIN sys_role r ON r.id = ar.role_id AND r.deleted = 0
+       WHERE ar.account_id IN (${accIds.map(() => '?').join(',')})
+       ORDER BY r.builtin DESC, r.id ASC`,
+      accIds
+    );
+    const byAcc = new Map();
+    for (const rel of rels) {
+      if (!byAcc.has(rel.account_id)) byAcc.set(rel.account_id, []);
+      byAcc.get(rel.account_id).push(rel);
+    }
+    for (const item of list) {
+      const bound = byAcc.get(item.id) || [];
+      if (bound.length) {
+        item.role_ids = bound.map((b) => Number(b.role_id));
+        item.role_names = bound.map((b) => b.role_name);
+        item.role_name = item.role_names.join('、');
+      } else {
+        item.role_ids = item.role_id ? [Number(item.role_id)] : [];
+        item.role_names = item.role_name ? [item.role_name] : [];
+      }
+    }
+  }
   ok(res, pageData(list, Number(totalRows[0].n), page, size));
 }));
 
 router.post('/', wrap(async (req, res) => {
   await assertAccountPerm(req, 'accounts:create');
-  const role = await loadRole(req.body.role_id);
+  const { primary: role, roleIds } = await loadRoles(req.body.role_ids, req.body.role_id);
   // 司机账号由司机档案自动生成，避免与司机管理两条口径
   if (role.role_kind === 'DRIVER') {
     throw errBiz('司机账号由系统按司机档案自动生成，请在司机管理中启用/停用');
@@ -120,7 +166,18 @@ router.post('/', wrap(async (req, res) => {
     const id = result.insertId;
     const username = `U-${String(id).padStart(8, '0')}`;
     await conn.query('UPDATE sys_account SET username = ? WHERE id = ?', [username, id]);
+    for (const rid of roleIds) {
+      await conn.query('INSERT IGNORE INTO sys_account_role (account_id, role_id) VALUES (?, ?)', [id, rid]);
+    }
     return { id, username };
+  });
+  void logRequestOperation(req, {
+    bizType: 'ACCOUNT_CREATE',
+    bizName: '新增账号',
+    bizNo: created.username,
+    operator: req.auth.name || '平台管理员',
+    requestBody: { ...req.body, password: '***' },
+    responseBody: created,
   });
   ok(res, created, '账号已创建');
 }));
@@ -131,7 +188,7 @@ router.put('/:id', wrap(async (req, res) => {
   const rows = await query('SELECT * FROM sys_account WHERE id = ? AND deleted = 0', [id]);
   if (!rows.length) throw errNotFound('账号不存在');
   const current = rows[0];
-  const role = await loadRole(req.body.role_id ?? current.role_id);
+  const { primary: role, roleIds } = await loadRoles(req.body.role_ids, req.body.role_id ?? current.role_id);
   if (role.role_kind === 'DRIVER') {
     throw errBiz('司机账号由系统按司机档案自动生成，请在司机管理中启用/停用');
   }
@@ -171,13 +228,27 @@ router.put('/:id', wrap(async (req, res) => {
     values.push(hashPassword(password));
   }
   values.push(id);
-  await query(
-    `UPDATE sys_account
-     SET account_type = ?, username = ?, phone = ?, display_name = ?, carrier_id = ?, driver_id = ?,
-         role = ?, role_id = ?, status = ?, update_name = ?${passwordSql}
-     WHERE id = ?`,
-    values
-  );
+  await withTransaction(async (conn) => {
+    await conn.query(
+      `UPDATE sys_account
+       SET account_type = ?, username = ?, phone = ?, display_name = ?, carrier_id = ?, driver_id = ?,
+           role = ?, role_id = ?, status = ?, update_name = ?${passwordSql}
+       WHERE id = ?`,
+      values
+    );
+    await conn.query('DELETE FROM sys_account_role WHERE account_id = ?', [id]);
+    for (const rid of roleIds) {
+      await conn.query('INSERT IGNORE INTO sys_account_role (account_id, role_id) VALUES (?, ?)', [id, rid]);
+    }
+  });
+  void logRequestOperation(req, {
+    bizType: 'ACCOUNT_UPDATE',
+    bizName: '编辑账号',
+    bizNo: username,
+    operator: req.auth.name || '平台管理员',
+    requestBody: { ...req.body, password: password ? '***' : undefined },
+    responseBody: { id, username, status, role_id: role.id, role_ids: roleIds },
+  });
   ok(res, { id }, '账号已更新');
 }));
 
