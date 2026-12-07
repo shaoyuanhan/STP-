@@ -408,7 +408,6 @@ async function loadAccess(accountId) {
   const dataRules = mergeDataRules(perRoleRules);
   const legacy = legacyFromRules(dataRules);
   let carriers = legacy.carriers;
-  let allowUnassigned = dataRules.unassigned_task?.operator === 'ALL';
 
   const hasPlatformOrSuper = roleRows.some((r) => r.role_kind === 'SUPER' || r.role_kind === 'PLATFORM');
   if (!hasPlatformOrSuper && primaryRole.role_kind === 'CARRIER') {
@@ -417,15 +416,14 @@ async function loadAccess(accountId) {
     else if (carriers === 'ALL') carriers = [own];
     else carriers = carriers.filter((id) => id === own);
     dataRules.carrier_id = carriers.length ? { operator: 'IN', values: carriers } : { operator: 'NONE', values: [] };
-    allowUnassigned = false;
-    dataRules.unassigned_task = { operator: 'NONE', values: [] };
   }
   if (!hasPlatformOrSuper && primaryRole.role_kind === 'DRIVER') {
     carriers = [];
     dataRules.carrier_id = { operator: 'NONE', values: [] };
-    allowUnassigned = false;
-    dataRules.unassigned_task = { operator: 'NONE', values: [] };
   }
+
+  const permissions = superRole ? codesOf('SUPER') : perms.map((row) => row.perm_code);
+  const allowUnassigned = Boolean(hasPlatformOrSuper && (superRole || permissions.includes('tasks:dispatch')));
 
   return {
     roleId: Number(primaryRole.id),
@@ -435,7 +433,7 @@ async function loadAccess(accountId) {
     roleNames: roleRows.map((r) => r.role_name),
     roleKind: primaryRole.role_kind,
     accountName: account.display_name || '',
-    permissions: superRole ? codesOf('SUPER') : perms.map((row) => row.perm_code),
+    permissions,
     carriers,
     allowUnassigned,
     taskScope: legacy.taskScope,

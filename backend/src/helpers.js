@@ -172,6 +172,7 @@ async function attachDataScope(req, _res, next) {
         const { loadAccess } = require('./services/access');
         const access = await loadAccess(payload.sub);
         req.dataRules = access?.dataRules || null;
+        req.allowUnassigned = Boolean(access?.allowUnassigned);
         req.authUserName = access?.accountName || payload.name || '';
         if (access?.taskScope && access.taskScope !== 'ALL') {
           scope = access.taskScope;

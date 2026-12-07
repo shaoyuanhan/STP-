@@ -98,7 +98,7 @@ const detailDataItems = computed(() => {
   return detailDimensions.value.map((dim) => {
     const rule = rules[dim.key]
     if (!rule || rule.operator === 'NONE') {
-      return { key: dim.key, label: dim.label, text: dim.noneLabel || '未配置（无数据权限）' }
+      return { key: dim.key, label: dim.label, text: '未配置（无数据权限）' }
     }
     if (rule.operator === 'ALL') {
       return { key: dim.key, label: dim.label, text: dim.allLabel || '全部' }
@@ -640,7 +640,6 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
                   @update:value="(op) => setRuleOperator(dim.key, op)"
                 >
                   <n-radio-button value="ALL">{{ dim.allLabel }}</n-radio-button>
-                  <n-radio-button v-if="dim.operators.includes('NONE')" value="NONE">{{ dim.noneLabel || '不允许' }}</n-radio-button>
                   <n-radio-button v-if="dim.operators.includes('IN')" value="IN">指定</n-radio-button>
                   <n-radio-button v-if="dim.operators.includes('SELF')" value="SELF">仅本人</n-radio-button>
                 </n-radio-group>
@@ -661,9 +660,9 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
                   仅限当前登录人本人数据
                 </span>
                 <span v-else-if="dataRules[dim.key]?.operator === 'NONE'" class="data-matrix__self">
-                  {{ dim.noneDesc || '未配置（无数据权限，请在左侧选择）' }}
+                  未配置（无数据权限，请在左侧选择）
                 </span>
-                <span v-else class="data-matrix__all">{{ dim.operators.includes('NONE') && dim.allDesc ? dim.allDesc : '不限制（全部可见）' }}</span>
+                <span v-else class="data-matrix__all">不限制（全部可见）</span>
               </div>
             </div>
           </div>

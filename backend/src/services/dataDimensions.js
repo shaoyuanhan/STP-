@@ -40,20 +40,6 @@ const DATA_DIMENSIONS = [
     inDesc: '仅限查看下方所选承运商关联的运单数据',
     optionsSource: 'carriers',
   },
-  {
-    key: 'unassigned_task',
-    dataType: 'UNASSIGNED_TASK',
-    label: '待派单任务',
-    desc: '当「承运商运单」限定为指定承运商时，是否允许查看尚未分配承运商的待派单任务（仅平台端角色生效）',
-    column: null,
-    type: 'ENUM',
-    operators: ['ALL', 'NONE'],
-    allLabel: '允许查看',
-    allDesc: '可查看尚未分配承运商的待派单任务',
-    noneLabel: '不允许',
-    noneDesc: '仅查看已分配给指定承运商的任务',
-    options: [],
-  },
 ];
 
 const DIMENSION_BY_KEY = new Map(DATA_DIMENSIONS.map((d) => [d.key, d]));
@@ -92,12 +78,8 @@ function parseRoleDataRows(rows = []) {
       rules[dim.key] = { operator: 'NONE', values: [] };
       continue;
     }
-    if (matched.includes('*') || matched.includes('ALL') || matched.includes('ALLOW')) {
+    if (matched.includes('*') || matched.includes('ALL')) {
       rules[dim.key] = { operator: 'ALL', values: [] };
-      continue;
-    }
-    if (dim.key === 'unassigned_task') {
-      rules.unassigned_task = { operator: 'NONE', values: [] };
       continue;
     }
     if (dim.key === 'task_type') {
@@ -254,8 +236,6 @@ async function loadDimensionCatalog() {
       operators: dim.operators,
       allLabel: dim.allLabel,
       allDesc: dim.allDesc,
-      noneLabel: dim.noneLabel,
-      noneDesc: dim.noneDesc,
       inLabel: dim.inLabel,
       inDesc: dim.inDesc,
       selfLabel: dim.selfLabel,
@@ -295,10 +275,10 @@ function compileDataScope({ req, where, params, alias = 't' }) {
     params.push(scopeHeader === 'TRIAL_ONLY' ? 'TRIAL' : 'DELIVERY');
   }
 
-  const allowUnassigned = rules.unassigned_task?.operator === 'ALL';
+  const allowUnassigned = Boolean(req?.allowUnassigned);
 
   for (const dim of DATA_DIMENSIONS) {
-    if (dim.key === 'task_type' || dim.key === 'unassigned_task') continue;
+    if (dim.key === 'task_type') continue;
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
     if (dim.key === 'carrier_id') {
@@ -351,10 +331,10 @@ function assertTaskInDataScope(req, task) {
     throw errBiz('无权限操作非整车销售任务');
   }
 
-  const allowUnassigned = rules.unassigned_task?.operator === 'ALL';
+  const allowUnassigned = Boolean(req?.allowUnassigned);
 
   for (const dim of DATA_DIMENSIONS) {
-    if (dim.key === 'task_type' || dim.key === 'unassigned_task') continue;
+    if (dim.key === 'task_type') continue;
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
     const val = task?.[dim.column];
