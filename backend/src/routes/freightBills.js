@@ -78,7 +78,7 @@ const FREIGHT_EXPORT_COLUMNS = [
   { header: 'STP计算运费（元）', value: (r) => r.stp_plan_freight, type: 'number', width: 16 },
   { header: '实际计算运费（元）', value: (r) => r.actual_calc_freight, type: 'number', width: 16 },
   { header: '承运商到达回传运费（元）', value: (r) => r.carrier_reported_freight, type: 'number', width: 20 },
-  { header: '待核运费（元）', value: (r) => r.pending_freight, type: 'number', width: 16 },
+  { header: '待核运费（元）', value: (r) => pendingSettlementFreight(r), type: 'number', width: 16 },
   { header: '结算实际运费（元）', value: (r) => r.actual_freight, type: 'number', width: 16 },
   { header: '异常费用（元）', value: (r) => r.exception_fee, type: 'number', width: 12 },
   { header: '异常描述', value: (r) => text(r.exception_desc), width: 30 },
@@ -107,8 +107,8 @@ const BILL_SELECT = `
 function pendingSettlementFreight(bill) {
   return Number(
     bill.pending_freight
-    ?? bill.actual_calc_freight
     ?? bill.carrier_reported_freight
+    ?? bill.actual_calc_freight
     ?? bill.stp_plan_freight
     ?? bill.plan_freight
     ?? bill.upstream_plan_freight

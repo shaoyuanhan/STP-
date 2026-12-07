@@ -40,7 +40,7 @@ router.get('/', wrap(async (req, res) => {
     query(`SELECT COUNT(*) AS n FROM shipping_task WHERE ${taskSql} AND create_time >= CURDATE()`, taskParams),
     query(
       `SELECT COUNT(*) AS n,
-              COALESCE(SUM(COALESCE(f.pending_freight, f.actual_calc_freight, f.carrier_reported_freight, f.stp_plan_freight, f.plan_freight, f.upstream_plan_freight, 0)), 0) AS amount
+              COALESCE(SUM(COALESCE(f.pending_freight, f.carrier_reported_freight, f.actual_calc_freight, f.stp_plan_freight, f.plan_freight, f.upstream_plan_freight, 0)), 0) AS amount
          FROM freight_bill f
          LEFT JOIN shipping_task t ON t.id = f.task_id
         WHERE ${billWhere.join(' AND ')}`,

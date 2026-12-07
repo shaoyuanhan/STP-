@@ -191,25 +191,30 @@ function cancelRule(status) {
 /* ======================= ① CRM：发运申请任务接收 ======================= */
 function incomingTaskType(req) {
   const body = req.body || {};
-  const raw = String(body.taskType ?? body.task_type ?? '').trim().toUpperCase();
+  const rawVal = body.taskType ?? body.task_type;
+  const raw = rawVal === undefined || rawVal === null ? '' : String(rawVal).trim().toUpperCase();
   const trialPath = String(req.path || '').includes('trial-tasks');
   if (!raw) return trialPath ? 'TRIAL' : 'DELIVERY';
-  if (raw !== 'DELIVERY' && raw !== 'TRIAL') throw errParam('业务类型 taskType 仅支持 DELIVERY 或 TRIAL');
-  return raw;
+  if (raw === '1' || raw === 'DELIVERY') return 'DELIVERY';
+  if (raw === '2' || raw === 'TRIAL') return 'TRIAL';
+  throw errParam('业务类型 taskType 仅支持 1(整车销售)、2(试用车) 或 DELIVERY/TRIAL');
 }
 
 // POST /api/external/shipping-tasks/receive
 // 同时挂载 /api/external/crm/shipping-tasks/receive
 // 兼容 /trial-tasks/receive：未传 taskType 时按试用车。taskType 与 task_source 正交，缺省 DELIVERY。
-// 一个申请可含多个订单，每个订单一台车、一条任务。orderNo 全局幂等：同申请同 VIN 重复下发返回原任务。
+// 一个申请可含多个订单，每个订单一台车、一条任务。orderNo 非空时全局幂等：同申请同 VIN 重复下发返回原任务。
 router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-tasks/receive', '/crm/trial-tasks/receive'], wrap(async (req, res) => {
   const b = req.body || {};
   const taskType = incomingTaskType(req);
+  const isTrial = taskType === 'TRIAL';
   const applyNo = String(b.applyNo ?? '').trim();
   if (!applyNo) throw errParam('发运申请号 applyNo 必填');
   const customerName = String(b.customerName ?? '').trim();
   if (!customerName) throw errParam('客户名称 customerName 必填');
   const companyEntity = cutStr(String(b.companyEntity ?? b.companyName ?? b.company_entity ?? b.consignor ?? '').trim(), 128) || null;
+  const deliveryArea = normalizeRegion(b.deliveryArea);
+  if (isTrial && !deliveryArea) throw errParam('接车省市区 deliveryArea 必填');
   const deliveryAddress = String(b.deliveryAddress ?? '').trim();
   if (!deliveryAddress) throw errParam('交付地址 deliveryAddress 必填');
   if (!Array.isArray(b.vehicles) || !b.vehicles.length) throw errParam('车辆明细 vehicles 必填（至少一个订单）');
@@ -220,34 +225,37 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
   const orderNos = new Set();
   const vins = new Set();
   const vehicles = b.vehicles.map((vehicle, index) => {
-    const orderNo = String(vehicle?.orderNo ?? '').trim();
+    const rawOrderNo = String(vehicle?.orderNo ?? '').trim();
     const vin = String(vehicle?.vin ?? '').trim().toUpperCase();
-    if (!orderNo) throw errParam(`第 ${index + 1} 台车的订单号 orderNo 必填（一车一单）`);
-    if (orderNos.has(orderNo)) throw errParam(`订单号 ${orderNo} 在本次申请中重复`);
+    if (!isTrial && !rawOrderNo) throw errParam(`第 ${index + 1} 台车的订单号 orderNo 必填（一车一单）`);
+    if (rawOrderNo && orderNos.has(rawOrderNo)) throw errParam(`订单号 ${rawOrderNo} 在本次申请中重复`);
     if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) throw errParam(`第 ${index + 1} 台车的 VIN 格式不正确，应为 17 位`);
     if (vins.has(vin)) throw errParam(`VIN ${vin} 在本次申请中重复`);
-    orderNos.add(orderNo);
+    if (rawOrderNo) orderNos.add(rawOrderNo);
     vins.add(vin);
-    return { ...vehicle, orderNo: cutStr(orderNo, 64), vin };
+    return { ...vehicle, orderNo: rawOrderNo ? cutStr(rawOrderNo, 64) : null, vin };
   });
 
   const salesPhone = assertPhone(b.salesPhone, { label: '销售人员电话 salesPhone', required: false });
-  const receiverPhone = assertPhone(b.receiverPhone, { label: '接车人电话 receiverPhone', required: false });
+  const receiverPhone = assertPhone(b.receiverPhone, { label: '接车人电话 receiverPhone', required: isTrial });
   const receiverName = cutStr(String(b.receiverName ?? b.receiver ?? '').trim(), 64) || null;
+  if (isTrial && !receiverName) throw errParam('接车联系人 receiverName 必填');
   const factory = String(b.factory ?? '').trim();
-  if (!factory) throw errParam('生产工厂 factory 必填');
+  if (!isTrial && !factory) throw errParam('生产工厂 factory 必填');
   const storageLocation = String(b.storageLocation ?? '').trim();
-  if (!storageLocation) throw errParam('存放地点 storageLocation 必填');
+  if (!isTrial && !storageLocation) throw errParam('存放地点 storageLocation 必填');
   const pickupArea = normalizeRegion(b.pickupArea);
   const pickupAddress = cutStr(String(b.pickupAddress ?? '').trim(), 255) || null;
   const pickupContact = cutStr(String(b.pickupContact ?? '').trim(), 64) || null;
   const pickupPhone = assertPhone(b.pickupPhone, { label: '提车联系电话 pickupPhone', required: false });
   const headShipLocation = String(b.shipLocation ?? '').trim();
-  vehicles.forEach((vehicle, index) => {
-    if (!String(vehicle.shipLocation ?? '').trim() && !headShipLocation) {
-      throw errParam(`第 ${index + 1} 台车的发运地点 shipLocation 必填（或顶层 shipLocation 统一提供）`);
-    }
-  });
+  if (!isTrial) {
+    vehicles.forEach((vehicle, index) => {
+      if (!String(vehicle.shipLocation ?? '').trim() && !headShipLocation) {
+        throw errParam(`第 ${index + 1} 台车的发运地点 shipLocation 必填（或顶层 shipLocation 统一提供）`);
+      }
+    });
+  }
   // CRM 下发客户预计提车时间；兼容旧报文中的 planPickupDate，计划提车日期仅由承运商接单返回
   const customerExpectedPickupTime = parseDateTime(
     b.customerExpectedPickupTime ?? b.planPickupDate,
@@ -257,7 +265,44 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
   const startLongitude = optionalCoordinate(b.startLongitude, '起点经度 startLongitude', -180, 180);
   const startLatitude = optionalCoordinate(b.startLatitude, '起点纬度 startLatitude', -90, 90);
   const endLongitude = optionalCoordinate(b.endLongitude, '终点经度 endLongitude', -180, 180);
-  const endLatitude = optionalCoordinate(b.endLatitude, '终点纬度 endLatitude', -90, 90);
+  const endLatitude = optionalCoordinate(b.endLatitude, '终点纬度 startLatitude'.replace('start', 'end'), -90, 90);
+  if (isTrial && (endLongitude == null || endLatitude == null)) {
+    throw errParam('终点经纬度 endLongitude / endLatitude 必填');
+  }
+  const headerOrigin = {
+    pickupArea, pickupAddress, pickupContact, pickupPhone,
+    factory, storageLocation, shipLocation: headShipLocation,
+    startLongitude, startLatitude,
+  };
+  const resolvedVehicles = vehicles.map((vehicle, index) => {
+    const origin = resolveVehicleOrigin(vehicle, headerOrigin);
+    const vehiclePickupArea = normalizeRegion(origin.pickupArea);
+    const vehiclePickupAddress = cutStr(origin.pickupAddress || '', 255) || null;
+    const vehiclePickupContact = cutStr(origin.pickupContact || '', 64) || null;
+    const vehiclePickupPhone = assertPhone(origin.pickupPhone, { label: '提车联系电话 pickupPhone', required: isTrial });
+    const vehicleStartLon = optionalCoordinate(origin.startLongitude, '起点经度 startLongitude', -180, 180);
+    const vehicleStartLat = optionalCoordinate(origin.startLatitude, '起点纬度 startLatitude', -90, 90);
+    if (isTrial) {
+      if (!vehiclePickupArea) throw errParam(`第 ${index + 1} 台车的起点省市区 pickupArea 必填`);
+      if (!vehiclePickupAddress) throw errParam(`第 ${index + 1} 台车的起点详细地址 pickupAddress 必填`);
+      if (!vehiclePickupContact) throw errParam(`第 ${index + 1} 台车的起点联系人 pickupContact 必填`);
+      if (vehicleStartLon == null || vehicleStartLat == null) {
+        throw errParam(`第 ${index + 1} 台车的起点经纬度 startLongitude / startLatitude 必填`);
+      }
+    }
+    return {
+      vehicle,
+      origin: {
+        ...origin,
+        pickupArea: vehiclePickupArea,
+        pickupAddress: vehiclePickupAddress,
+        pickupContact: vehiclePickupContact,
+        pickupPhone: vehiclePickupPhone,
+        startLongitude: vehicleStartLon,
+        startLatitude: vehicleStartLat,
+      },
+    };
+  });
   const vehicleFreights = vehicles.map((vehicle) => (vehicle.planFreight === undefined || vehicle.planFreight === null || vehicle.planFreight === ''
     ? null : assertAmount(vehicle.planFreight, { label: '车辆计划运费 planFreight' })));
   const topLevelFreight = b.planFreight === undefined || b.planFreight === null || b.planFreight === ''
@@ -269,59 +314,64 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
   let result;
   try {
     result = await withTransaction(async (conn) => {
-      const placeholders = vehicles.map(() => '?').join(', ');
-      const [existingRows] = await conn.query(
-        `SELECT t.id, t.task_no, t.apply_no, t.order_no, t.status,
-                t.pickup_area, t.pickup_address, t.start_longitude, t.start_latitude,
-                (SELECT v.vin FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vin
-           FROM shipping_task t
-          WHERE t.order_no IN (${placeholders}) AND t.deleted = 0
-          FOR UPDATE`,
-        vehicles.map((vehicle) => vehicle.orderNo)
-      );
+      const nonEmptyOrderNos = vehicles.map((vehicle) => vehicle.orderNo).filter(Boolean);
+      let existingRows = [];
+      if (nonEmptyOrderNos.length) {
+        const orderPlaceholders = nonEmptyOrderNos.map(() => '?').join(', ');
+        [existingRows] = await conn.query(
+          `SELECT t.id, t.task_no, t.apply_no, t.order_no, t.status,
+                  t.pickup_area, t.pickup_address, t.start_longitude, t.start_latitude,
+                  (SELECT v.vin FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0 ORDER BY v.id LIMIT 1) AS vin
+             FROM shipping_task t
+            WHERE t.order_no IN (${orderPlaceholders}) AND t.deleted = 0
+            FOR UPDATE`,
+          nonEmptyOrderNos
+        );
+      }
       const existingByOrder = new Map(existingRows.map((row) => [row.order_no, row]));
+      const vinPlaceholders = vehicles.map(() => '?').join(', ');
       const orderByVin = new Map(vehicles.map((vehicle) => [vehicle.vin, vehicle.orderNo]));
       const [vinRows] = await conn.query(
-        `SELECT t.order_no, v.vin
+        `SELECT t.id, t.task_no, t.apply_no, t.order_no, t.status,
+                t.pickup_area, t.pickup_address, t.start_longitude, t.start_latitude, v.vin
            FROM shipping_task t
            JOIN shipping_task_vehicle v ON v.task_id = t.id AND v.deleted = 0
-          WHERE t.apply_no = ? AND t.deleted = 0 AND v.vin IN (${placeholders})
+          WHERE t.apply_no = ? AND t.deleted = 0 AND v.vin IN (${vinPlaceholders})
           FOR UPDATE`,
         [applyNo, ...vehicles.map((vehicle) => vehicle.vin)]
       );
+      const existingByVin = new Map();
       for (const row of vinRows) {
-        if (row.order_no !== orderByVin.get(String(row.vin).toUpperCase())) {
-          throw errDup(`VIN ${row.vin} 已绑定发运申请 ${applyNo} 的订单 ${row.order_no}，不可重复分配`);
+        const vinKey = String(row.vin).toUpperCase();
+        const incomingOrderNo = orderByVin.get(vinKey) ?? null;
+        if ((row.order_no ?? null) !== incomingOrderNo) {
+          throw errDup(`VIN ${row.vin} 已绑定发运申请 ${applyNo} 的订单 ${row.order_no ?? '（无订单号）'}，不可重复分配`);
+        }
+        if (!row.order_no) {
+          existingByVin.set(vinKey, row);
         }
       }
       const tasks = [];
       const exceptions = [];
-      const headerOrigin = {
-        pickupArea, pickupAddress, pickupContact, pickupPhone,
-        factory, storageLocation, shipLocation: headShipLocation,
-        startLongitude, startLatitude,
-      };
-      const deliveryArea = normalizeRegion(b.deliveryArea);
       let endPoint = endLongitude != null && endLatitude != null ? [endLongitude, endLatitude] : null;
       if (!endPoint) endPoint = await geocodeAddress(fullAddress(deliveryArea, deliveryAddress));
 
-      for (let index = 0; index < vehicles.length; index += 1) {
-        const vehicle = vehicles[index];
-        const origin = resolveVehicleOrigin(vehicle, headerOrigin);
-        const vehiclePickupArea = normalizeRegion(origin.pickupArea);
-        const vehiclePickupAddress = cutStr(origin.pickupAddress || '', 255) || null;
-        const vehiclePickupContact = cutStr(origin.pickupContact || '', 64) || null;
-        const vehiclePickupPhone = assertPhone(origin.pickupPhone, { label: '提车联系电话 pickupPhone', required: false });
+      for (let index = 0; index < resolvedVehicles.length; index += 1) {
+        const { vehicle, origin } = resolvedVehicles[index];
+        const vehiclePickupArea = origin.pickupArea;
+        const vehiclePickupAddress = origin.pickupAddress;
+        const vehiclePickupContact = origin.pickupContact;
+        const vehiclePickupPhone = origin.pickupPhone;
         const vehicleFactory = cutStr(origin.factory || '', 128) || null;
         const vehicleStorage = cutStr(origin.storageLocation || '', 128) || null;
-        const shipLocation = cutStr(origin.shipLocation || '', 128) || null;
+        const shipLocation = cutStr(origin.shipLocation || '', 128) || (isTrial ? (vehicleStorage || vehiclePickupAddress || null) : null);
         const incomingOrigin = {
           pickupArea: vehiclePickupArea,
           pickupAddress: vehiclePickupAddress,
           startLongitude: origin.startLongitude,
           startLatitude: origin.startLatitude,
         };
-        const existing = existingByOrder.get(vehicle.orderNo);
+        const existing = vehicle.orderNo ? existingByOrder.get(vehicle.orderNo) : existingByVin.get(vehicle.vin);
         if (existing) {
           if (existing.apply_no !== applyNo) throw errDup(`订单号 ${vehicle.orderNo} 已属于发运申请 ${existing.apply_no}`);
           if (String(existing.vin ?? '').toUpperCase() !== vehicle.vin) throw errDup(`订单号 ${vehicle.orderNo} 已绑定其他 VIN`);
@@ -393,7 +443,9 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         }
         await writeStatusLog(conn, {
           taskId, taskNo, fromStatus: null, toStatus: 'WAIT_DISPATCH', source: 'CRM', operator,
-          remark: `接收CRM发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`,
+          remark: vehicle.orderNo
+            ? `接收CRM发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`
+            : `接收CRM试用车申请，生成待派单任务（VIN ${vehicle.vin}）`,
         });
         tasks.push({ orderNo: vehicle.orderNo, taskNo, vin: vehicle.vin, status: 'WAIT_DISPATCH', created: true });
       }
@@ -1416,13 +1468,13 @@ async function runStatusAction(req, action) {
           `INSERT INTO freight_bill
             (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
              actual_mileage, actual_start_address, actual_end_address,
-             upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, actual_freight,
+             upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, pending_freight, actual_freight,
              exception_fee, exception_desc, reconcile_status, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
           [freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
            task.pickup_address || task.ship_location, task.delivery_address || task.delivery_area,
            task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
-           upstreamPlanFreight, stpPlanFreight, task.plan_freight, carrierReportedFreight, actualCalcFreight, null,
+           upstreamPlanFreight, stpPlanFreight, task.plan_freight, carrierReportedFreight, actualCalcFreight, carrierReportedFreight, null,
            actuals.exceptionFee, actuals.exceptionDesc, operatorName, operatorName]
         );
         billCreated = true;

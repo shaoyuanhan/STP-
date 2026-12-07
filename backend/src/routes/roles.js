@@ -192,6 +192,7 @@ router.put('/:id/data-scope', wrap(async (req, res) => {
   const rules = normalizeSaveRules(req.body);
   if (!scopeAll) {
     rules.carrier_id = { operator: 'ALL', values: [] };
+    rules.unassigned_task = { operator: 'NONE', values: [] };
   }
   const dbRows = rulesToRows(rules);
   await query('DELETE FROM sys_role_data WHERE role_id = ?', [id]);

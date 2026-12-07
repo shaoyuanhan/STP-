@@ -24,6 +24,7 @@ test('compileDataScope 统一生成多维度 SQL 条件', () => {
     data_rules: {
       task_type: { operator: 'IN', values: ['TRIAL'] },
       carrier_id: { operator: 'IN', values: [1, 3] },
+      unassigned_task: { operator: 'NONE', values: [] },
     },
   });
   const where = [];
@@ -50,12 +51,49 @@ test('assertTaskInDataScope 越权校验覆盖全部维度', () => {
     data_rules: {
       task_type: { operator: 'IN', values: ['TRIAL'] },
       carrier_id: { operator: 'IN', values: [2] },
+      unassigned_task: { operator: 'NONE', values: [] },
     },
   });
   const req = { dataRules: rules };
   assert.doesNotThrow(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 2 }));
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'DELIVERY', carrier_id: 2 }), /业务类型/);
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 5 }), /承运商运单/);
+  assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: null }), /待派单/);
+});
+
+test('待派单任务维度：允许查看时放行 carrier_id IS NULL，不允许时保持不可见', () => {
+  const allowed = normalizeSaveRules({
+    data_rules: {
+      carrier_id: { operator: 'IN', values: [2] },
+      unassigned_task: { operator: 'ALL', values: [] },
+    },
+  });
+  const where = [];
+  const params = [];
+  compileDataScope({ req: { dataRules: allowed }, where, params, alias: 't' });
+  assert.ok(where.includes('(t.carrier_id IN (?) OR t.carrier_id IS NULL)'));
+  assert.deepEqual(params, [2]);
+  assert.doesNotThrow(() => assertTaskInDataScope({ dataRules: allowed }, { task_type: 'DELIVERY', carrier_id: null }));
+  assert.throws(() => assertTaskInDataScope({ dataRules: allowed }, { task_type: 'DELIVERY', carrier_id: 5 }), /承运商运单/);
+
+  const denied = normalizeSaveRules({
+    data_rules: {
+      carrier_id: { operator: 'IN', values: [2] },
+      unassigned_task: { operator: 'NONE', values: [] },
+    },
+  });
+  const where2 = [];
+  compileDataScope({ req: { dataRules: denied }, where: where2, params: [], alias: 't' });
+  assert.ok(where2.includes('t.carrier_id IN (?)'));
+  assert.throws(() => assertTaskInDataScope({ dataRules: denied }, { task_type: 'DELIVERY', carrier_id: null }), /待派单/);
+
+  const parsed = parseRoleDataRows([{ data_type: 'CARRIER', data_value: '2' }]);
+  assert.deepEqual(parsed.unassigned_task, { operator: 'NONE', values: [] });
+  const parsedAllow = parseRoleDataRows([
+    { data_type: 'CARRIER', data_value: '2' },
+    { data_type: 'UNASSIGNED_TASK', data_value: 'ALLOW' },
+  ]);
+  assert.deepEqual(parsedAllow.unassigned_task, { operator: 'ALL', values: [] });
 });
 
 test('未配置数据权限的角色默认兜底为 NONE（无数据权限）', () => {

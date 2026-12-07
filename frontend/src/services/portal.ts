@@ -651,6 +651,8 @@ export interface DataDimension {
   operators: DataOperator[]
   allLabel: string
   allDesc: string
+  noneLabel?: string
+  noneDesc?: string
   inLabel?: string
   inDesc?: string
   selfLabel?: string

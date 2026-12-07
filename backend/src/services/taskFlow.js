@@ -312,14 +312,14 @@ async function arriveTask({ taskId, driverId, version, photos, actualFreight, lo
         `INSERT INTO freight_bill
           (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
            actual_mileage, actual_start_address, actual_end_address,
-           upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, actual_freight,
+           upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, pending_freight, actual_freight,
            exception_fee, exception_desc, reconcile_status, create_name, update_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         [
           freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
           task.pickup_address || task.ship_location, task.delivery_address || task.delivery_area,
           task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
-          upstreamPlanFreight, stpPlanFreight, task.plan_freight, freight, actualCalcFreight, null,
+          upstreamPlanFreight, stpPlanFreight, task.plan_freight, freight, actualCalcFreight, freight, null,
           actuals.exceptionFee, actuals.exceptionDesc, operator, operator,
         ]
       );

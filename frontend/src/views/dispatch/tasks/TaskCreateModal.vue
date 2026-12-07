@@ -78,10 +78,14 @@ const delivery = reactive({
 })
 const vehicles = ref<VehicleRow[]>([blankVehicle()])
 
+const POST_PICKUP_EDIT_STATUSES = new Set(['PICKED', 'OUTBOUND', 'IN_TRANSIT'])
 const isEdit = computed(() => props.editTaskId != null)
 const editDetail = ref<ShippingTaskDetail | null>(null)
-// CRM 下发任务：主数据（客户/销售/车辆/工厂等）以 CRM 为准只读，仅放开起终点物流信息
-const isCrmEdit = computed(() => isEdit.value && editDetail.value?.task.task_source === 'CRM')
+// CRM 下发任务或非待派单状态：主数据（客户/销售/车辆/工厂等）只读，仅放开起终点或终点物流信息
+const isDeliveryOnlyEdit = computed(() => isEdit.value && POST_PICKUP_EDIT_STATUSES.has(editDetail.value?.task.status || ''))
+const isCrmEdit = computed(() => (
+  isEdit.value && (editDetail.value?.task.task_source === 'CRM' || editDetail.value?.task.status !== 'WAIT_DISPATCH')
+))
 const editLoading = ref(false)
 const editError = ref('')
 /** 编辑详情未返回前不挂表格，避免关闭后列切回可编辑、再次打开时补丁打坏 */
@@ -562,7 +566,7 @@ async function submit() {
   try {
     await Promise.all([
       businessRef.value?.validate(),
-      pickupRef.value?.validate(),
+      isDeliveryOnlyEdit.value ? Promise.resolve() : pickupRef.value?.validate(),
       deliveryRef.value?.validate(),
     ])
   } catch (error) {
@@ -583,8 +587,12 @@ async function submit() {
       message.warning('车辆明细缺失或 VIN 无效')
       return
     }
-    if (!areaText(pickup.region) || !areaText(delivery.region)) {
-      message.warning('请选择有效的省、市、区')
+    if (!isDeliveryOnlyEdit.value && !areaText(pickup.region)) {
+      message.warning('请选择有效的起点省、市、区')
+      return
+    }
+    if (!areaText(delivery.region)) {
+      message.warning('请选择有效的终点省、市、区')
       return
     }
     submitting.value = true
@@ -592,17 +600,19 @@ async function submit() {
       if (isCrmEdit.value) {
         await updateTaskRoute(props.editTaskId as number, {
           version: editDetail.value.task.version,
-          section: 'all',
-          pickupArea: areaText(pickup.region),
-          pickupAddress: pickup.address.trim(),
-          pickupContact: pickup.contact.trim(),
-          pickupPhone: pickup.phone.trim(),
+          section: isDeliveryOnlyEdit.value ? 'delivery' : 'all',
+          ...(isDeliveryOnlyEdit.value ? {} : {
+            pickupArea: areaText(pickup.region),
+            pickupAddress: pickup.address.trim(),
+            pickupContact: pickup.contact.trim(),
+            pickupPhone: pickup.phone.trim(),
+          }),
           deliveryArea: areaText(delivery.region),
           deliveryAddress: delivery.address.trim(),
           receiverName: delivery.contact.trim(),
           receiverPhone: delivery.phone.trim(),
         })
-        message.success('起终点保存成功')
+        message.success(isDeliveryOnlyEdit.value ? '终点保存成功' : '起终点保存成功')
       } else {
         const result = await updateManualTask(props.editTaskId as number, {
           version: editDetail.value.task.version,
@@ -993,8 +1003,8 @@ onBeforeUnmount(() => {
 <template>
   <div v-show="show" class="task-create">
     <header class="task-create__header">
-      <h2 class="stp-page__title">{{ isEdit ? `编辑发运任务 · ${editDetail?.task.task_no ?? ''}` : '新建发运任务' }}</h2>
-      <p class="task-create__sub">{{ isCrmEdit ? '客户与车辆主数据以 CRM 下发为准，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，STP测算里程按起终点导航距离自动计算。' }}</p>
+      <h2 class="stp-page__title">{{ isEdit ? `${isDeliveryOnlyEdit ? '编辑终点' : '编辑发运任务'} · ${editDetail?.task.task_no ?? ''}` : '新建发运任务' }}</h2>
+      <p class="task-create__sub">{{ isDeliveryOnlyEdit ? '车辆已提车，仅可修改交付终点物流信息。' : isCrmEdit ? '主数据以任务下发/派单前为准只读，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，STP测算里程按起终点导航距离自动计算。' }}</p>
       <div v-if="isEdit && editError" class="task-create__edit-error">
         <span>{{ editError }}</span>
         <n-button size="small" type="primary" @click="loadEditDetail">重试</n-button>
@@ -1078,7 +1088,7 @@ onBeforeUnmount(() => {
               <RouteAddressFields
                 :model="pickup"
                 kind="pickup"
-                :disabled="submitting"
+                :disabled="submitting || isDeliveryOnlyEdit"
                 :disabled-fields="isCrmEdit ? ['point', 'factory'] : undefined"
                 :region-options="regionOptions"
                 :region-loading="regionLoading"

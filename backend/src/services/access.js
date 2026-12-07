@@ -353,6 +353,7 @@ async function loadAccess(accountId) {
       accountName: account?.display_name ?? '',
       permissions: [],
       carriers: [],
+      allowUnassigned: false,
       taskScope: 'NONE',
       dataRules: noneRules(),
     };
@@ -385,6 +386,7 @@ async function loadAccess(accountId) {
       accountName: account.display_name ?? '',
       permissions: [],
       carriers: [],
+      allowUnassigned: false,
       taskScope: 'NONE',
       dataRules: noneRules(),
     };
@@ -406,6 +408,7 @@ async function loadAccess(accountId) {
   const dataRules = mergeDataRules(perRoleRules);
   const legacy = legacyFromRules(dataRules);
   let carriers = legacy.carriers;
+  let allowUnassigned = dataRules.unassigned_task?.operator === 'ALL';
 
   const hasPlatformOrSuper = roleRows.some((r) => r.role_kind === 'SUPER' || r.role_kind === 'PLATFORM');
   if (!hasPlatformOrSuper && primaryRole.role_kind === 'CARRIER') {
@@ -414,10 +417,14 @@ async function loadAccess(accountId) {
     else if (carriers === 'ALL') carriers = [own];
     else carriers = carriers.filter((id) => id === own);
     dataRules.carrier_id = carriers.length ? { operator: 'IN', values: carriers } : { operator: 'NONE', values: [] };
+    allowUnassigned = false;
+    dataRules.unassigned_task = { operator: 'NONE', values: [] };
   }
   if (!hasPlatformOrSuper && primaryRole.role_kind === 'DRIVER') {
     carriers = [];
     dataRules.carrier_id = { operator: 'NONE', values: [] };
+    allowUnassigned = false;
+    dataRules.unassigned_task = { operator: 'NONE', values: [] };
   }
 
   return {
@@ -430,6 +437,7 @@ async function loadAccess(accountId) {
     accountName: account.display_name || '',
     permissions: superRole ? codesOf('SUPER') : perms.map((row) => row.perm_code),
     carriers,
+    allowUnassigned,
     taskScope: legacy.taskScope,
     dataRules,
   };
@@ -439,9 +447,11 @@ async function loadAccess(accountId) {
 function applyTaskScope(where, params, access) {
   if (!access) return;
   if (access.carriers !== 'ALL') {
-    if (!access.carriers.length) where.push('1 = 0');
-    else {
-      where.push(`t.carrier_id IN (${access.carriers.map(() => '?').join(',')})`);
+    if (!access.carriers.length) {
+      where.push(access.allowUnassigned ? 't.carrier_id IS NULL' : '1 = 0');
+    } else {
+      const inSql = `t.carrier_id IN (${access.carriers.map(() => '?').join(',')})`;
+      where.push(access.allowUnassigned ? `(${inSql} OR t.carrier_id IS NULL)` : inSql);
       params.push(...access.carriers);
     }
   }

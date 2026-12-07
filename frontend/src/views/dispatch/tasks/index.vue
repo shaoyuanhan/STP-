@@ -334,8 +334,14 @@ function renderActions(row: ShippingTaskListItem) {
   }
 
   const moreOptions: DropdownOption[] = []
-  if (row.status === 'WAIT_DISPATCH' && can(row.task_source === 'MANUAL' ? 'tasks:manual-edit' : 'tasks:edit-route')) {
-    moreOptions.push({ label: '编辑任务', key: 'edit-task' })
+  if (['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED'].includes(row.status)) {
+    if (row.status === 'WAIT_DISPATCH' && row.task_source === 'MANUAL' && can('tasks:manual-edit')) {
+      moreOptions.push({ label: '编辑任务', key: 'edit-task' })
+    } else if (can('tasks:edit-route')) {
+      moreOptions.push({ label: '编辑起终点', key: 'edit-task' })
+    }
+  } else if (['PICKED', 'OUTBOUND', 'IN_TRANSIT'].includes(row.status) && can('tasks:edit-route')) {
+    moreOptions.push({ label: '编辑终点', key: 'edit-task' })
   }
   if (row.status === 'DISPATCHED' && can('tasks:cancel')) {
     moreOptions.push({ label: '取消派单', key: 'cancel-dispatch' })

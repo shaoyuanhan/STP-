@@ -16,6 +16,8 @@ function receiveBody(orderNo, vin, taskType) {
   const body = {
     applyNo,
     customerName: '试用车验收临时客户',
+    receiverName: '试用接车人',
+    receiverPhone: '13900139001',
     deliveryAddress: '山东省临沂市兰山区验收路 1 号',
     deliveryArea: '山东省|临沂市|兰山区',
     factory: '合肥工厂',
@@ -23,6 +25,8 @@ function receiveBody(orderNo, vin, taskType) {
     shipLocation: '合肥提车点',
     pickupArea: '安徽省|合肥市|蜀山区',
     pickupAddress: '安徽省合肥市蜀山区验收路 8 号',
+    pickupContact: '试用发运人',
+    pickupPhone: '13700137001',
     mileage: 500,
     startLongitude: 117.227,
     startLatitude: 31.821,
@@ -356,4 +360,76 @@ test('试用车主链路、拦截和数据权限', { timeout: 180000 }, async (t
   const trialBills = await call(port, 'GET', `/api/freight-bills?task_no=${trial.task_no}&size=10`, { scope: 'TRIAL_ONLY' });
   assert.equal(trialBills.json.data.total >= 1, true);
   assert.equal(trialBills.json.data.list.every((row) => row.task_type === 'TRIAL'), true);
+
+  // 新口径验证：taskType=2 数字枚举、无 factory/storageLocation/shipLocation/orderNo 可下发，且缺失起点/接车必填项报错
+  const trialNoOrderVin = 'LTESTTRAL00000003';
+  const missingContact = await call(port, 'POST', '/api/external/trial-tasks/receive', {
+    body: {
+      applyNo,
+      taskType: 2,
+      customerName: '试用车新口径客户',
+      receiverName: '试用接车人',
+      receiverPhone: '13900139001',
+      deliveryArea: '山东省|临沂市|兰山区',
+      deliveryAddress: '山东省临沂市兰山区验收路 1 号',
+      pickupArea: '安徽省|合肥市|蜀山区',
+      pickupAddress: '安徽省合肥市蜀山区验收路 8 号',
+      startLongitude: 117.227,
+      startLatitude: 31.821,
+      endLongitude: 118.356,
+      endLatitude: 35.104,
+      vehicles: [{ vin: trialNoOrderVin, plateNo: '沪A22767D' }],
+    },
+  });
+  assert.equal(missingContact.json.code, 'A0001');
+
+  const trialNewReceive = await call(port, 'POST', '/api/external/trial-tasks/receive', {
+    body: {
+      applyNo,
+      taskType: 2,
+      customerName: '试用车新口径客户',
+      receiverName: '试用接车人',
+      receiverPhone: '13900139001',
+      deliveryArea: '山东省|临沂市|兰山区',
+      deliveryAddress: '山东省临沂市兰山区验收路 1 号',
+      pickupArea: '安徽省|合肥市|蜀山区',
+      pickupAddress: '安徽省合肥市蜀山区验收路 8 号',
+      pickupContact: '试用发运人',
+      pickupPhone: '13700137001',
+      startLongitude: 117.227,
+      startLatitude: 31.821,
+      endLongitude: 118.356,
+      endLatitude: 35.104,
+      vehicles: [{ vin: trialNoOrderVin, plateNo: '沪A22767D' }],
+    },
+  });
+  assert.equal(trialNewReceive.json.code, '00000', trialNewReceive.json.message);
+  assert.equal(trialNewReceive.json.data.tasks[0].orderNo, null);
+  assert.equal(trialNewReceive.json.data.tasks[0].created, true);
+  const noOrderTaskNo = trialNewReceive.json.data.tasks[0].taskNo;
+
+  // 同 applyNo + VIN 无 orderNo 幂等重推
+  const trialNewIdem = await call(port, 'POST', '/api/external/trial-tasks/receive', {
+    body: {
+      applyNo,
+      taskType: 2,
+      customerName: '试用车新口径客户',
+      receiverName: '试用接车人',
+      receiverPhone: '13900139001',
+      deliveryArea: '山东省|临沂市|兰山区',
+      deliveryAddress: '山东省临沂市兰山区验收路 1 号',
+      pickupArea: '安徽省|合肥市|蜀山区',
+      pickupAddress: '安徽省合肥市蜀山区验收路 8 号',
+      pickupContact: '试用发运人',
+      pickupPhone: '13700137001',
+      startLongitude: 117.227,
+      startLatitude: 31.821,
+      endLongitude: 118.356,
+      endLatitude: 35.104,
+      vehicles: [{ vin: trialNoOrderVin, plateNo: '沪A22767D' }],
+    },
+  });
+  assert.equal(trialNewIdem.json.code, '00000', trialNewIdem.json.message);
+  assert.equal(trialNewIdem.json.data.tasks[0].taskNo, noOrderTaskNo);
+  assert.equal(trialNewIdem.json.data.tasks[0].created, false);
 });

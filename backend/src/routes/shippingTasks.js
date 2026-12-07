@@ -33,12 +33,17 @@ const TASK_WRITE_ALIASES = {
   cancelReason: 'reason',
 };
 
+const PRE_PICKUP_ROUTE_EDIT_STATUSES = new Set(['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED']);
+const POST_PICKUP_DEST_EDIT_STATUSES = new Set(['PICKED', 'OUTBOUND', 'IN_TRANSIT']);
+
 /** 按状态计算前端可用操作（契约 3.1 版本控制节） */
 function allowedActions(taskOrStatus) {
   const status = typeof taskOrStatus === 'string' ? taskOrStatus : taskOrStatus?.status;
   const source = typeof taskOrStatus === 'string' ? '' : taskOrStatus?.task_source;
   const actions = [];
-  if (status === 'WAIT_DISPATCH') actions.push('DISPATCH', 'BATCH_DISPATCH', 'EDIT_ROUTE');
+  if (status === 'WAIT_DISPATCH') actions.push('DISPATCH', 'BATCH_DISPATCH');
+  if (PRE_PICKUP_ROUTE_EDIT_STATUSES.has(status)) actions.push('EDIT_ROUTE');
+  if (POST_PICKUP_DEST_EDIT_STATUSES.has(status)) actions.push('EDIT_DELIVERY');
   if (status === 'WAIT_DISPATCH' && source === 'MANUAL') actions.push('CANCEL_TASK', 'EDIT_TASK');
   if (status === 'DISPATCHED') actions.push('CANCEL_DISPATCH', 'REASSIGN');
   return actions;
@@ -481,7 +486,14 @@ router.put('/:id/route', wrap(async (req, res) => {
     const task = await lockTask(conn, taskId);
     assertTaskInScope(req, task);
     assertVersion(task, b.version);
-    if (task.status !== 'WAIT_DISPATCH') throw errState(`仅「待派单」状态的任务可以编辑${sectionLabel}`);
+    const canEditAll = PRE_PICKUP_ROUTE_EDIT_STATUSES.has(task.status);
+    const canEditDestOnly = POST_PICKUP_DEST_EDIT_STATUSES.has(task.status);
+    if (!canEditAll && !canEditDestOnly) {
+      throw errState(`当前任务状态不允许编辑${sectionLabel}`);
+    }
+    if (canEditDestOnly && section !== 'delivery') {
+      throw errState('车辆已提车，仅支持编辑终点信息');
+    }
 
     const editPickup = section !== 'delivery';
     const editDelivery = section !== 'pickup';
@@ -529,10 +541,14 @@ router.put('/:id/route', wrap(async (req, res) => {
     };
 
     const shipLocation = editPickup ? (pickupAddress || task.ship_location) : task.ship_location;
-    // 起终点变化后预计运费按新里程×默认阶梯单价重算；CRM 计划运费(crm_plan_freight)保持不变。
-    const estimatedFreight = pickupChanged || deliveryChanged
-      ? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? task.plan_freight
-      : task.plan_freight;
+    // 起终点变化后：已派单/提车后按承运商阶梯重算计划运费，待派单按默认阶梯重算；CRM 计划运费(crm_plan_freight)保持不变。
+    let estimatedFreight = task.plan_freight;
+    if (pickupChanged || deliveryChanged) {
+      const recalc = task.carrier_id
+        ? await calcCarrierPlanFreight(task.carrier_id, routeMileage, conn)
+        : await calcDefaultPlanFreight(routeMileage, conn);
+      estimatedFreight = recalc?.plan_freight ?? task.plan_freight;
+    }
     await conn.query(
       `UPDATE shipping_task
           SET pickup_area = ?, pickup_address = ?, pickup_contact = ?, pickup_phone = ?,
@@ -569,8 +585,8 @@ router.put('/:id/route', wrap(async (req, res) => {
     await writeStatusLog(conn, {
       taskId: task.id,
       taskNo: task.task_no,
-      fromStatus: 'WAIT_DISPATCH',
-      toStatus: 'WAIT_DISPATCH',
+      fromStatus: task.status,
+      toStatus: task.status,
       source: 'STP',
       operator,
       remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；STP测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；系统测算运费：${task.plan_freight ?? '—'} → ${estimatedFreight ?? '—'}；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
@@ -584,7 +600,7 @@ router.put('/:id/route', wrap(async (req, res) => {
   const responsePayload = {
     task_id: result.task.id,
     task_no: result.task.task_no,
-    status: 'WAIT_DISPATCH',
+    status: result.task.status,
     version: result.version,
     ...result.after,
     start_longitude: result.start?.[0] ?? null,
@@ -817,6 +833,9 @@ router.post('/dispatch', wrap(async (req, res) => {
     if (task.status !== 'WAIT_DISPATCH') throw errState(`仅「待派单」状态的任务可以派单，当前状态不允许该操作`);
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
+    if (access.carriers !== 'ALL' && !access.carriers.includes(carrierId)) {
+      throw errBiz('当前角色无权限派单给该承运商');
+    }
     const calc = await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn);
     const finalPlanFreight = calc?.plan_freight ?? task.plan_freight ?? task.crm_plan_freight;
     const dispatchedAt = shanghaiNowText();
@@ -891,6 +910,9 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
     // 承运商校验（存在 + 合作中）与批次号生成与首单绑定
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
+    if (access.carriers !== 'ALL' && !access.carriers.includes(carrierId)) {
+      throw errBiz('当前角色无权限派单给该承运商');
+    }
     resolvedCarrier = carrier;
     let batchNo = null;
 
@@ -1036,6 +1058,9 @@ router.post('/dispatch/reassign', wrap(async (req, res) => {
     if (task.status !== 'DISPATCHED') throw errState('仅「已派单」状态的任务可以改派');
     const carrier = await resolveCarrierDispatchable(conn, { carrierId: carrier_id, externalCarrierId: external_carrier_id });
     const carrierId = Number(carrier.id);
+    if (access.carriers !== 'ALL' && !access.carriers.includes(carrierId)) {
+      throw errBiz('当前角色无权限派单给该承运商');
+    }
     if (task.carrier_id === carrierId) throw errBiz('新承运商与原承运商相同，无需改派');
     const calc = await calcCarrierPlanFreight(carrierId, effectiveTaskMileage(task), conn);
     const finalPlanFreight = calc?.plan_freight ?? task.plan_freight ?? task.crm_plan_freight;

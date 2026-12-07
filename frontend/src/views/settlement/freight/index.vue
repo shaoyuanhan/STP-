@@ -197,8 +197,8 @@ function isPending(bill: { reconcile_status: number }): boolean {
 function pendingSettlementFreight(bill: FreightBillRow | null) {
   return Number(
     bill?.pending_freight
-    ?? bill?.actual_calc_freight
     ?? bill?.carrier_reported_freight
+    ?? bill?.actual_calc_freight
     ?? bill?.stp_plan_freight
     ?? bill?.plan_freight
     ?? bill?.upstream_plan_freight
@@ -352,7 +352,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     key: 'pending_freight',
     width: 144,
     resizable: true,
-    render: (row) => h(MoneyText, { value: row.pending_freight }),
+    render: (row) => h(MoneyText, { value: pendingSettlementFreight(row) }),
   },
   {
     title: '结算实际运费（元）',
@@ -565,7 +565,39 @@ const adjustFormRef = ref<FormInst | null>(null)
 const adjustTarget = ref<FreightBillRow | null>(null)
 const adjustFreightText = computed(() => {
   if (!adjustTarget.value) return '—'
-  return `¥${money(pendingSettlementFreight(adjustTarget.value))}`
+  return money(pendingSettlementFreight(adjustTarget.value))
+})
+const adjustSourceBadge = computed<{ label: string; type: 'info' | 'warning' | 'default' }>(() => {
+  const bill = adjustTarget.value
+  if (!bill) return { label: '—', type: 'default' }
+  if (bill.pending_freight != null) {
+    if (bill.carrier_reported_freight != null && Number(bill.pending_freight) === Number(bill.carrier_reported_freight)) {
+      return { label: '承运商上报', type: 'info' }
+    }
+    return { label: '人工调价后', type: 'warning' }
+  }
+  if (bill.carrier_reported_freight != null) return { label: '承运商上报', type: 'info' }
+  if (bill.actual_calc_freight != null) return { label: '系统计算', type: 'default' }
+  return { label: '计划运费', type: 'default' }
+})
+const adjustCalcFreightText = computed(() => {
+  const bill = adjustTarget.value
+  if (!bill) return '—'
+  const val = bill.actual_calc_freight ?? bill.stp_plan_freight ?? bill.plan_freight
+  return val != null ? money(val) : '—'
+})
+const adjustCalcSubLabel = computed(() => {
+  return adjustTarget.value?.actual_calc_freight != null ? '按实际里程计算' : '按计划里程计算'
+})
+const adjustHasExceptionFee = computed(() => {
+  const fee = adjustTarget.value?.exception_fee
+  return fee != null && Number(fee) > 0
+})
+const adjustExceptionFeeText = computed(() => {
+  return adjustHasExceptionFee.value ? money(adjustTarget.value?.exception_fee) : '—'
+})
+const adjustExceptionDescText = computed(() => {
+  return adjustTarget.value?.exception_desc?.trim() || '无异常说明'
 })
 const adjustForm = reactive({
   amount: null as number | null,
@@ -833,7 +865,7 @@ onActivated(() => {
               <n-descriptions-item label="STP计算运费（元）">{{ money(drawerBill.stp_plan_freight ?? drawerBill.plan_freight) }}</n-descriptions-item>
               <n-descriptions-item label="实际计算运费（元）">{{ money(drawerBill.actual_calc_freight) }}</n-descriptions-item>
               <n-descriptions-item label="承运商到达回传运费（元）">{{ money(drawerBill.carrier_reported_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="待核运费（元）">{{ money(drawerBill.pending_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="待核运费（元）">{{ money(pendingSettlementFreight(drawerBill)) }}</n-descriptions-item>
               <n-descriptions-item label="结算实际运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
               <n-descriptions-item label="异常费用（元）">{{ Number(drawerBill.exception_fee ?? 0) > 0 ? money(drawerBill.exception_fee) : '-' }}</n-descriptions-item>
               <n-descriptions-item label="异常描述" :span="2">{{ drawerBill.exception_desc || '-' }}</n-descriptions-item>
@@ -888,33 +920,65 @@ onActivated(() => {
     <n-modal
       v-model:show="showAdjustModal"
       preset="card"
-      class="form-modal"
+      class="form-modal freight-adjust-modal"
       title="修改运费"
       :bordered="false"
-      :style="{ width: '560px', maxWidth: '94vw' }"
+      :style="{ width: '640px', maxWidth: '94vw' }"
       :mask-closable="false"
     >
+      <table v-if="adjustTarget" class="freight-adjust-table" aria-label="核对参考">
+        <tbody>
+          <tr>
+            <th scope="row">运费单号</th>
+            <td translate="no">{{ adjustTarget.freight_no }}</td>
+          </tr>
+          <tr>
+            <th scope="row">当前待核运费（元）</th>
+            <td>
+              <span class="freight-adjust-table__number">{{ adjustFreightText }}</span>
+              <n-tag size="small" :bordered="false" class="freight-adjust-table__source">
+                {{ adjustSourceBadge.label }}
+              </n-tag>
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">系统计算费用（元）</th>
+            <td>
+              <span class="freight-adjust-table__number">{{ adjustCalcFreightText }}</span>
+              <span class="freight-adjust-table__note">（{{ adjustCalcSubLabel }}）</span>
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">异常费用（元）</th>
+            <td class="freight-adjust-table__number">{{ adjustExceptionFeeText }}</td>
+          </tr>
+          <tr>
+            <th scope="row">异常原因</th>
+            <td :class="{ 'freight-adjust-table__empty': !adjustTarget.exception_desc?.trim() }">
+              {{ adjustExceptionDescText }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
       <n-form
         ref="adjustFormRef"
         :model="adjustForm"
         :rules="adjustRules"
         label-placement="left"
-        label-width="132"
+        label-width="148"
         label-align="right"
         require-mark-placement="left"
+        autocomplete="off"
+        class="freight-adjust__form"
       >
-        <n-form-item label="运费单号">
-          <n-input :value="adjustTarget?.freight_no ?? ''" disabled />
-        </n-form-item>
-        <n-form-item label="当前待核运费（元）">
-          <n-input :value="adjustFreightText" disabled />
-        </n-form-item>
         <n-form-item label="修改后运费（元）" path="amount">
           <n-input-number
             v-model:value="adjustForm.amount"
             :min="0.01"
             :precision="2"
-            placeholder="请输入大于 0 的金额，最多两位小数"
+            placeholder="请输入金额，例如 700.00…"
+            :input-props="{ name: 'adjust-freight', inputmode: 'decimal', autocomplete: 'off' }"
             class="freight-adjust__num"
           />
         </n-form-item>
@@ -925,12 +989,13 @@ onActivated(() => {
             :rows="3"
             maxlength="255"
             show-count
-            placeholder="请说明调整原因"
+            placeholder="请说明调整原因…"
+            :input-props="{ name: 'adjust-reason', autocomplete: 'off' }"
           />
         </n-form-item>
       </n-form>
       <n-alert type="info" class="freight-adjust__tip">
-        修改仅保存待核金额并记录调整日志，确认对账后才写入结算实际运费。
+        确认对账后，修改金额才写入结算实际运费。
       </n-alert>
       <template #footer>
         <div class="modal-footer">
@@ -1013,11 +1078,87 @@ onActivated(() => {
   gap: 20px;
 }
 
+.freight-adjust-modal {
+  overscroll-behavior: contain;
+}
+
+.freight-adjust-table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
+  overflow: hidden;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.freight-adjust-table th,
+.freight-adjust-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid #e5e7eb;
+  line-height: 1.6;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.freight-adjust-table th {
+  width: 176px;
+  background: #fafafa;
+  border-right: 1px solid #e5e7eb;
+  color: #666666;
+  font-weight: 500;
+}
+
+.freight-adjust-table td {
+  color: #333333;
+  overflow-wrap: anywhere;
+}
+
+.freight-adjust-table tr:last-child th,
+.freight-adjust-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.freight-adjust-table__number {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.freight-adjust-table__source,
+.freight-adjust-table__note {
+  margin-left: 8px;
+}
+
+.freight-adjust-table__note {
+  color: #999999;
+  font-size: 12px;
+}
+
+.freight-adjust-table__empty {
+  color: #999999 !important;
+}
+
+.freight-adjust__form {
+  margin-top: 18px;
+}
+
 .freight-adjust__tip {
   margin-top: 4px;
 }
 
 .freight-adjust__num {
   width: 100%;
+}
+
+@media (max-width: 560px) {
+  .freight-adjust-table th {
+    width: 140px;
+  }
+
+  .freight-adjust-table th,
+  .freight-adjust-table td {
+    padding: 9px 10px;
+    font-size: 13px;
+  }
 }
 </style>

@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 24 小时 + 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车为提车地合肥或临沂 1 天、其余 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
-    "version": "2.16.0"
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 备车天数（提车市区为合肥或临沂 1 天、其他城市 2 天）+ 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 数据权限：角色管理按「业务类型」「承运商运单」维度配置范围模式（全部/指定/未配置）；未配置的维度默认无数据权限（NONE）。\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 承运商计费：阶梯计费标准按承运商配置，未配置时回退默认模板；派单/改派按承运商规则与里程重算 plan_freight 并回写任务与车辆。\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车按提车市区判定，合肥或临沂 1 天、其余城市 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
+    "version": "2.17.0"
   },
   "servers": [
     {
@@ -2823,7 +2823,7 @@
           "08 外部接口·CRM"
         ],
         "summary": "① 发运申请任务接收",
-        "description": "一个 CRM 申请可包含多个订单，vehicles 中每个订单对应一台车并生成独立任务；orderNo 必填且全局幂等，同一申请重复下发已存在订单时返回原任务（created=false），不重复创建。客户预计提车时间 customerExpectedPickupTime 可选（兼容旧字段 planPickupDate），计划提车日期由承运商接单返回。可传起终点经纬度。mileage 为线路里程，单车可用 vehicles[].mileage 覆盖。同路径另挂 POST /api/external/crm/shipping-tasks/receive。 taskType 取 DELIVERY 或 TRIAL，默认 DELIVERY。另挂 POST /api/external/trial-tasks/receive 与 /api/external/crm/trial-tasks/receive，未传 taskType 时按 TRIAL。",
+        "description": "一个 CRM 申请可包含多个订单，vehicles 中每个订单对应一台车并生成独立任务；orderNo 必填且全局幂等，同一申请重复下发已存在订单时返回原任务（created=false），不重复创建。客户预计提车时间 customerExpectedPickupTime 可选（兼容旧字段 planPickupDate），计划提车日期由承运商接单返回。可传起终点经纬度。mileage 为线路里程，单车可用 vehicles[].mileage 覆盖。同路径另挂 POST /api/external/crm/shipping-tasks/receive。 taskType 支持数字枚举 1（整车销售）/ 2（试用车），同时兼容字符串 DELIVERY / TRIAL；本路径未传时默认 DELIVERY，其他取值返回 A0001。试用车下发时 receiverName、receiverPhone、deliveryArea、deliveryAddress、endLongitude / endLatitude、pickupArea、pickupAddress、pickupContact、pickupPhone、startLongitude / startLatitude 必填；factory、storageLocation、shipLocation、vehicles[].orderNo 对试用车非必填（未传 shipLocation 时回退 storageLocation / pickupAddress，orderNo 为空存 NULL，按 applyNo + VIN 幂等判重）。整车销售仍要求 factory、storageLocation、vehicles[].orderNo。另挂 POST /api/external/trial-tasks/receive 与 /api/external/crm/trial-tasks/receive，未传 taskType 时按 TRIAL。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2947,8 +2947,7 @@
                     "items": {
                       "type": "object",
                       "required": [
-                        "vin",
-                        "orderNo"
+                        "vin"
                       ],
                       "properties": {
                         "vin": {
@@ -2958,7 +2957,7 @@
                         },
                         "orderNo": {
                           "type": "string",
-                          "description": "订单号（必填，一车一单全局唯一；重复下发 → C0001）",
+                          "description": "订单号（整车销售必填，一车一单全局唯一，重复下发 → C0001；试用车可空，空值存 NULL）",
                           "title": "订单号"
                         },
                         "reportNo": {
@@ -3012,20 +3011,29 @@
                     "description": "终点纬度，取值 -90 ~ 90"
                   },
                   "taskType": {
-                    "type": "string",
-                    "enum": [
-                      "DELIVERY",
-                      "TRIAL"
-                    ],
-                    "description": "业务类型。DELIVERY 整车销售（默认），TRIAL 试用车。与任务来源 task_source 正交。"
+                    "description": "业务类型：数字 1 或字符串 DELIVERY 表示整车销售（默认）；数字 2 或字符串 TRIAL 表示试用车。/trial-tasks/receive 路径未传时默认 TRIAL。与任务来源 task_source 正交。",
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "enum": [
+                          1,
+                          2
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "DELIVERY",
+                          "TRIAL"
+                        ]
+                      }
+                    ]
                   }
                 },
                 "required": [
                   "applyNo",
                   "customerName",
                   "deliveryAddress",
-                  "factory",
-                  "storageLocation",
                   "vehicles"
                 ]
               },
@@ -5198,6 +5206,82 @@
             "description": "A0003 未登录、登录失效或非平台管理员"
           }
         }
+      },
+      "get": {
+        "tags": [
+          "13 系统管理·账号"
+        ],
+        "summary": "后台账号分页列表",
+        "description": "需具有 accounts:view 权限。返回账号绑定的角色列表 role_ids / role_names。",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码，默认 1",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，默认 10，上限 100",
+            "schema": {
+              "type": "integer",
+              "default": 10
+            }
+          },
+          {
+            "name": "username",
+            "in": "query",
+            "required": false,
+            "description": "登录账号，模糊匹配",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "display_name",
+            "in": "query",
+            "required": false,
+            "description": "姓名，模糊匹配",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "phone",
+            "in": "query",
+            "required": false,
+            "description": "手机号，模糊匹配",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "description": "关键字，匹配账号、手机号或姓名",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为分页结构 { list, total, page, size }"
+          },
+          "400": {
+            "description": "A0001 参数校验失败；A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          }
+        }
       }
     },
     "/api/portal/accounts/{id}": {
@@ -5288,6 +5372,643 @@
         "responses": {
           "200": {
             "description": "文件元数据"
+          }
+        }
+      }
+    },
+    "/api/portal/roles": {
+      "get": {
+        "tags": [
+          "13 系统管理·角色"
+        ],
+        "summary": "角色分页列表",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 roles:view 权限。",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码，默认 1",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "description": "每页条数，默认 10，上限 100",
+            "schema": {
+              "type": "integer",
+              "default": 10
+            }
+          },
+          {
+            "name": "role_name",
+            "in": "query",
+            "required": false,
+            "description": "角色名称，模糊匹配",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role_code",
+            "in": "query",
+            "required": false,
+            "description": "角色编码，模糊匹配",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "状态：1 启用 / 0 停用",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ]
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "description": "关键字，匹配角色名称或编码",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为分页结构 { list, total, page, size }"
+          },
+          "400": {
+            "description": "A0001 参数校验失败；A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "13 系统管理·角色"
+        ],
+        "summary": "新增角色",
+        "description": "需具有 roles:create 权限。角色编码由系统按 PLATFORM + 三位流水生成，角色名称不可重复。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role_name"
+                ],
+                "properties": {
+                  "role_name": {
+                    "type": "string",
+                    "example": "调度员"
+                  },
+                  "remark": {
+                    "type": "string",
+                    "nullable": true,
+                    "example": "负责整车调度"
+                  },
+                  "status": {
+                    "type": "integer",
+                    "enum": [
+                      0,
+                      1
+                    ],
+                    "default": 1,
+                    "description": "1 启用 / 0 停用"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "创建成功，返回角色 ID 与自动生成的编码",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "角色已创建",
+                  "data": {
+                    "id": 8,
+                    "role_code": "PLATFORM004"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A0001 参数校验失败；A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          }
+        }
+      }
+    },
+    "/api/portal/roles/{id}": {
+      "get": {
+        "tags": [
+          "13 系统管理·角色"
+        ],
+        "summary": "角色详情",
+        "description": "需具有 roles:view 权限。返回角色基础信息、功能权限码，以及数据权限规则 data_rules。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为业务数据"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          },
+          "404": {
+            "description": "D0002 角色或承运商不存在"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "13 系统管理·角色"
+        ],
+        "summary": "编辑角色",
+        "description": "需具有 roles:edit 权限。内置超级管理员角色不能停用；角色名称变更时需通过重名校验。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role_name"
+                ],
+                "properties": {
+                  "role_name": {
+                    "type": "string",
+                    "example": "调度主管"
+                  },
+                  "remark": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "status": {
+                    "type": "integer",
+                    "enum": [
+                      0,
+                      1
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新成功"
+          },
+          "400": {
+            "description": "A0001 参数校验失败；A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          },
+          "404": {
+            "description": "D0002 角色或承运商不存在"
+          }
+        }
+      }
+    },
+    "/api/portal/roles/{id}/data-scope": {
+      "put": {
+        "tags": [
+          "13 系统管理·角色"
+        ],
+        "summary": "保存角色数据权限",
+        "description": "需具有 roles:perm 权限。按维度提交 data_rules：业务类型 task_type、承运商运单 carrier_id；operator 支持 ALL（全部）/ IN（指定值）/ NONE（未配置，无该维度数据权限）。未提交的维度按 NONE 处理；承运商角色强制全部承运商范围。兼容旧版 carrier_all、carrier_ids、task_scope 入参。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "data_rules": {
+                    "type": "object",
+                    "properties": {
+                      "task_type": {
+                        "type": "object",
+                        "properties": {
+                          "operator": {
+                            "type": "string",
+                            "enum": [
+                              "ALL",
+                              "IN",
+                              "NONE"
+                            ]
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "DELIVERY",
+                                "TRIAL"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "carrier_id": {
+                        "type": "object",
+                        "properties": {
+                          "operator": {
+                            "type": "string",
+                            "enum": [
+                              "ALL",
+                              "IN",
+                              "NONE"
+                            ]
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "data_rules": {
+                    "task_type": {
+                      "operator": "IN",
+                      "values": [
+                        "DELIVERY"
+                      ]
+                    },
+                    "carrier_id": {
+                      "operator": "ALL",
+                      "values": []
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "保存成功，data 回传 task_scope 与 data_rules"
+          },
+          "400": {
+            "description": "A0001 参数校验失败；A0002 当前角色没有该操作权限"
+          },
+          "401": {
+            "description": "A0003 未登录、登录失效或非管理端账号"
+          },
+          "404": {
+            "description": "D0002 角色或承运商不存在"
+          }
+        }
+      }
+    },
+    "/api/carriers/enabled": {
+      "get": {
+        "tags": [
+          "02 基础数据·承运商"
+        ],
+        "summary": "合作中承运商选项",
+        "description": "返回全部启用（status=1）承运商，不分页，用于派单下拉；不含时效统计。",
+        "responses": {
+          "200": {
+            "description": "成功，data 为承运商数组"
+          }
+        }
+      }
+    },
+    "/api/carriers/freight-rules/default": {
+      "get": {
+        "tags": [
+          "02 基础数据·承运商"
+        ],
+        "summary": "默认阶梯计费模板",
+        "description": "承运商未单独配置时的回退模板。",
+        "responses": {
+          "200": {
+            "description": "成功，data 为阶梯计费规则数组，含 rule_label 展示文案与计算后的数值字段"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "02 基础数据·承运商"
+        ],
+        "summary": "保存默认阶梯计费模板",
+        "description": "需 ADMIN 登录且具有 freight:adjust 等计费配置权限；全量覆盖，至少保留一个区间。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rules"
+                ],
+                "properties": {
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "min_mileage",
+                        "unit_price"
+                      ],
+                      "properties": {
+                        "min_mileage": {
+                          "type": "number",
+                          "description": "区间下限（km），0 表示不限"
+                        },
+                        "max_mileage": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "区间上限（km），null 表示不限"
+                        },
+                        "unit_price": {
+                          "type": "number",
+                          "description": "单价（元/km）"
+                        },
+                        "sort_order": {
+                          "type": "integer",
+                          "description": "排序号"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "example": {
+                "rules": [
+                  {
+                    "min_mileage": 0,
+                    "max_mileage": 500,
+                    "unit_price": 1.2,
+                    "sort_order": 1
+                  },
+                  {
+                    "min_mileage": 500,
+                    "max_mileage": null,
+                    "unit_price": 1,
+                    "sort_order": 2
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功，data 为阶梯计费规则数组，含 rule_label 展示文案与计算后的数值字段"
+          }
+        }
+      }
+    },
+    "/api/carriers/{id}/freight-rules": {
+      "get": {
+        "tags": [
+          "02 基础数据·承运商"
+        ],
+        "summary": "承运商阶梯计费标准",
+        "description": "返回指定承运商的计费规则；未单独配置时返回默认模板。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为阶梯计费规则数组，含 rule_label 展示文案与计算后的数值字段"
+          },
+          "404": {
+            "description": "D0002 承运商不存在"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "02 基础数据·承运商"
+        ],
+        "summary": "保存承运商阶梯计费标准",
+        "description": "需计费配置权限，且数据权限包含该承运商；全量覆盖该承运商规则。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "rules"
+                ],
+                "properties": {
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "min_mileage",
+                        "unit_price"
+                      ],
+                      "properties": {
+                        "min_mileage": {
+                          "type": "number",
+                          "description": "区间下限（km），0 表示不限"
+                        },
+                        "max_mileage": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "区间上限（km），null 表示不限"
+                        },
+                        "unit_price": {
+                          "type": "number",
+                          "description": "单价（元/km）"
+                        },
+                        "sort_order": {
+                          "type": "integer",
+                          "description": "排序号"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "example": {
+                "rules": [
+                  {
+                    "min_mileage": 0,
+                    "max_mileage": 500,
+                    "unit_price": 1.2,
+                    "sort_order": 1
+                  },
+                  {
+                    "min_mileage": 500,
+                    "max_mileage": null,
+                    "unit_price": 1,
+                    "sort_order": 2
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "保存成功，data 为 carrier_id、carrier_name 与 rules"
+          },
+          "404": {
+            "description": "D0002 承运商不存在"
+          }
+        }
+      }
+    },
+    "/api/carriers/{id}/calculate-freight": {
+      "post": {
+        "tags": [
+          "02 基础数据·承运商"
+        ],
+        "summary": "按承运商计费标准试算运费",
+        "description": "按里程命中该承运商阶梯区间并计算计划运费。mileage 与 task_id 至少传一个：传 task_id 时优先取任务 STP 测算里程 route_mileage，否则取计划里程 mileage；也可直接传 rules 覆盖已配置规则。未配置规则时返回 configured=false。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mileage": {
+                    "type": "number",
+                    "description": "试算里程（km）"
+                  },
+                  "task_id": {
+                    "type": "integer",
+                    "description": "发运任务 ID，未传 mileage 时用于取任务里程"
+                  },
+                  "rules": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "min_mileage",
+                        "unit_price"
+                      ],
+                      "properties": {
+                        "min_mileage": {
+                          "type": "number",
+                          "description": "区间下限（km），0 表示不限"
+                        },
+                        "max_mileage": {
+                          "type": "number",
+                          "nullable": true,
+                          "description": "区间上限（km），null 表示不限"
+                        },
+                        "unit_price": {
+                          "type": "number",
+                          "description": "单价（元/km）"
+                        },
+                        "sort_order": {
+                          "type": "integer",
+                          "description": "排序号"
+                        }
+                      }
+                    },
+                    "description": "可选，临时覆盖计费规则"
+                  }
+                }
+              },
+              "example": {
+                "mileage": 620
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。configured=true 时返回 mileage、unit_price、min_mileage、max_mileage、rule_label、plan_freight；未配置规则时 configured=false、plan_freight=null"
+          },
+          "400": {
+            "description": "A0001 里程无效；A0002 里程未匹配到任何计费区间"
+          },
+          "404": {
+            "description": "D0002 承运商或发运任务不存在"
           }
         }
       }
