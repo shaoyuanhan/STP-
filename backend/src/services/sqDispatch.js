@@ -2,6 +2,7 @@ function buildSQDispatchPayload(task, carrier) {
   return {
     taskNo: task.task_no,
     orderNo: task.order_no,
+    plateNo: task.plate_no ?? null,
     carrierNo: carrier.external_carrier_id || carrier.carrier_code || null,
     pickupArea: task.pickup_area,
     pickupAddress: task.pickup_address,

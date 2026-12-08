@@ -34,6 +34,7 @@ const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require(
 const { applyManualPickup } = require('../services/manualTaskPickup');
 const { applyTrialPickup } = require('../services/trialTaskPickup');
 const { pushEsignCreate } = require('../services/esignCreate');
+const { buildSQDispatchPayload } = require('../services/sqDispatch');
 const { buildArrivalActuals } = require('../services/taskActuals');
 const { planTrackRoute } = require('../services/trackRoute');
 const { geocodeAddress, drivingDistanceKm, fullAddress } = require('../services/amapRoute');
@@ -208,6 +209,8 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
   const b = req.body || {};
   const taskType = incomingTaskType(req);
   const isTrial = taskType === 'TRIAL';
+  const rawCarrierCode = String(b.defaultCarrierCode ?? b.default_carrier_code ?? b.carrierCode ?? b.carrier_code ?? '').trim();
+  const defaultCarrierCode = rawCarrierCode || (isTrial ? 'CAR-001' : '');
   const applyNo = String(b.applyNo ?? '').trim();
   if (!applyNo) throw errParam('发运申请号 applyNo 必填');
   const customerName = String(b.customerName ?? '').trim();
@@ -351,6 +354,18 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
           existingByVin.set(vinKey, row);
         }
       }
+      let defaultCarrier = null;
+      if (defaultCarrierCode) {
+        const [crows] = await conn.query(
+          'SELECT * FROM carrier WHERE carrier_code = ? AND deleted = 0 AND status = 1 LIMIT 1',
+          [defaultCarrierCode],
+        );
+        if (crows.length) {
+          defaultCarrier = crows[0];
+        } else if (rawCarrierCode) {
+          throw errNotFound(`默认承运商编码 ${rawCarrierCode} 不存在或已停用`);
+        }
+      }
       const tasks = [];
       const exceptions = [];
       let endPoint = endLongitude != null && endLatitude != null ? [endLongitude, endLatitude] : null;
@@ -399,16 +414,18 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         const routeMileage = chooseRouteMileage(drivenKm, plannedMileage);
         // CRM 未传计划运费时按里程×默认阶梯单价计算预计运费；crm_plan_freight 始终保留 CRM 原值。
         const estimatedFreight = planFreight ?? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? null;
+        const initStatus = defaultCarrier ? 'DISPATCHED' : 'WAIT_DISPATCH';
+        const initCarrierId = defaultCarrier ? Number(defaultCarrier.id) : null;
         const [inserted] = await conn.query(
           `INSERT INTO shipping_task
             (task_no, task_type, apply_no, order_no, customer_name, company_entity, region, sales_person, sales_phone, delivery_area, delivery_address,
              receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
              ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
-             plan_freight, crm_plan_freight, mileage, route_mileage, need_esign, status, remark, create_name, update_name)
+             plan_freight, crm_plan_freight, mileage, route_mileage, need_esign, carrier_id, status, remark, create_name, update_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, 'WAIT_DISPATCH', ?, 'CRM 系统', 'CRM 系统')`,
+                   ?, ?, ?, ?, ?, 'CRM 系统', 'CRM 系统')`,
           [taskNo, taskType, applyNo, vehicle.orderNo, cutStr(customerName, 128), companyEntity,
             cutStr(String(b.region ?? '').trim(), 64) || null,
             cutStr(String(b.salesPerson ?? '').trim(), 64) || null,
@@ -419,16 +436,17 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
             cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车',
             vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
             startPoint?.[0] ?? null, startPoint?.[1] ?? null, endPoint?.[0] ?? null, endPoint?.[1] ?? null, customerExpectedPickupTime,
-            estimatedFreight, planFreight, plannedMileage, routeMileage, taskType === 'TRIAL' ? 0 : 1, cutStr(String(b.remark ?? '').trim(), 500) || null]
+            estimatedFreight, planFreight, plannedMileage, routeMileage, taskType === 'TRIAL' ? 0 : 1, initCarrierId, initStatus, cutStr(String(b.remark ?? '').trim(), 500) || null]
         );
         const taskId = inserted.insertId;
+        const plateNoVal = vehicle.plateNo || vehicle.plate_no ? cutStr(String(vehicle.plateNo ?? vehicle.plate_no).trim(), 24) : null;
         await conn.query(
           `INSERT INTO shipping_task_vehicle
             (task_id, task_no, vin, plate_no, order_no, report_no, plan_freight, actual_freight, ship_location,
              vehicle_model, engine_config, cabin_type, create_name, update_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'CRM 系统', 'CRM 系统')`,
           [taskId, taskNo, vehicle.vin,
-            vehicle.plateNo || vehicle.plate_no ? cutStr(String(vehicle.plateNo ?? vehicle.plate_no).trim(), 24) : null,
+            plateNoVal,
             vehicle.orderNo,
             vehicle.reportNo ? cutStr(String(vehicle.reportNo).trim(), 64) : null,
             estimatedFreight, shipLocation,
@@ -436,18 +454,45 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
             vehicle.engineConfig ? cutStr(String(vehicle.engineConfig).trim(), 64) : null,
             vehicle.cabinType ? cutStr(String(vehicle.cabinType).trim(), 32) : null]
         );
-        const [createdRows] = await conn.query('SELECT create_time FROM shipping_task WHERE id = ?', [taskId]);
-        const predicted = predictedArriveTime(createdRows[0]?.create_time, routeMileage ?? plannedMileage, vehiclePickupArea, deliveryArea);
+        const [createdRows] = await conn.query('SELECT * FROM shipping_task WHERE id = ?', [taskId]);
+        const createdTask = createdRows[0];
+        const predicted = predictedArriveTime(createdTask?.create_time, routeMileage ?? plannedMileage, vehiclePickupArea, deliveryArea);
         if (predicted) {
-          await conn.query('UPDATE shipping_task SET predicted_arrive_time = ? WHERE id = ?', [predicted, taskId]);
+          await conn.query(
+            'UPDATE shipping_task SET predicted_arrive_time = ?, system_estimated_arrive_time = ? WHERE id = ?',
+            [predicted, defaultCarrier ? predicted : null, taskId],
+          );
+        }
+        let dispatchPayload = null;
+        if (defaultCarrier) {
+          await conn.query(
+            `INSERT INTO dispatch_record (task_id, task_no, action, carrier_id, batch_no, dispatch_person, dispatch_time, remark, create_name, update_name)
+             VALUES (?, ?, 'DISPATCH', ?, NULL, '系统自动', NOW(), ?, 'CRM 系统', 'CRM 系统')`,
+            [taskId, taskNo, initCarrierId, `CRM 默认承运商 ${defaultCarrier.carrier_code} 自动派单`],
+          );
+          dispatchPayload = buildSQDispatchPayload(
+            { ...createdTask, plate_no: plateNoVal, system_estimated_arrive_time: predicted ?? null },
+            defaultCarrier,
+          );
         }
         await writeStatusLog(conn, {
-          taskId, taskNo, fromStatus: null, toStatus: 'WAIT_DISPATCH', source: 'CRM', operator,
-          remark: vehicle.orderNo
-            ? `接收CRM发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`
-            : `接收CRM试用车申请，生成待派单任务（VIN ${vehicle.vin}）`,
+          taskId, taskNo, fromStatus: null, toStatus: initStatus, source: 'CRM', operator,
+          remark: defaultCarrier
+            ? `接收CRM${isTrial ? '试用车' : ''}申请（VIN ${vehicle.vin}），自动指派承运商 ${defaultCarrier.carrier_name} 并下发`
+            : (vehicle.orderNo
+              ? `接收CRM发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`
+              : `接收CRM试用车申请，生成待派单任务（VIN ${vehicle.vin}）`),
         });
-        tasks.push({ orderNo: vehicle.orderNo, taskNo, vin: vehicle.vin, status: 'WAIT_DISPATCH', created: true });
+        tasks.push({
+          orderNo: vehicle.orderNo,
+          taskNo,
+          vin: vehicle.vin,
+          status: initStatus,
+          carrierCode: defaultCarrier?.carrier_code ?? null,
+          carrierName: defaultCarrier?.carrier_name ?? null,
+          dispatchPayload,
+          created: true,
+        });
       }
       return { applyNo, mileage, total: tasks.length, tasks, exceptions };
     });
@@ -627,6 +672,144 @@ router.get(['/shipping-tasks/cancel-check', '/crm/shipping-tasks/cancel-check'],
   }
   const rule = cancelRule(task.status);
   ok(res, { taskNo: task.task_no, status: task.status, cancellable: rule.cancellable, message: rule.message });
+}));
+
+/* ======================= ③-B CRM：发运任务状态查询 & 起终点变更同步 ======================= */
+// GET /api/external/shipping-tasks/status?applyNo=&vin=&taskNo=
+router.get(['/shipping-tasks/status', '/crm/shipping-tasks/status'], wrap(async (req, res) => {
+  const applyNo = String(req.query.applyNo ?? '').trim();
+  const vin = String(req.query.vin ?? '').trim().toUpperCase();
+  const taskNo = String(req.query.taskNo ?? '').trim();
+  const orderNo = String(req.query.orderNo ?? '').trim();
+  let task = null;
+  if (applyNo && vin) {
+    const rows = await query(
+      `SELECT t.* FROM shipping_task t
+       INNER JOIN shipping_task_vehicle v ON v.task_id = t.id AND v.deleted = 0
+       WHERE t.apply_no = ? AND UPPER(v.vin) = ? AND t.deleted = 0 LIMIT 1`,
+      [applyNo, vin],
+    );
+    task = rows[0] || null;
+  }
+  if (!task) {
+    task = await resolveTask({ orderNo, applyNo, taskNo });
+  }
+  if (!task) throw errNotFound('未找到匹配的发运任务');
+  ok(res, {
+    taskNo: task.task_no,
+    applyNo: task.apply_no,
+    taskType: task.task_type,
+    status: task.status,
+    canEditRoute: ['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED'].includes(task.status),
+  });
+}));
+
+// POST /api/external/shipping-tasks/route-sync  （CRM 起终点变更同步，不写入运输时间轴）
+router.post(['/shipping-tasks/route-sync', '/crm/shipping-tasks/route-sync'], wrap(async (req, res) => {
+  const b = req.body || {};
+  const applyNo = String(b.applyNo ?? '').trim();
+  const vin = String(b.vin ?? '').trim().toUpperCase();
+  if (!applyNo) throw errParam('CRM 发运申请号 applyNo 必填');
+  if (!vin) throw errParam('VIN 车架号 vin 必填');
+
+  const result = await withTransaction(async (conn) => {
+    const [rows] = await conn.query(
+      `SELECT t.*, v.id AS vehicle_id, v.vin, v.plate_no
+         FROM shipping_task t
+         INNER JOIN shipping_task_vehicle v ON v.task_id = t.id AND v.deleted = 0
+        WHERE t.apply_no = ? AND UPPER(v.vin) = ? AND t.deleted = 0
+        LIMIT 1 FOR UPDATE`,
+      [applyNo, vin],
+    );
+    if (!rows.length) throw errNotFound(`未找到发运申请 ${applyNo} 下 VIN ${vin} 的任务`);
+    const task = rows[0];
+    if (!['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED'].includes(task.status)) {
+      throw errState(`当前任务状态（${task.status}）不允许修改起终点，仅提车前可改`);
+    }
+
+    const pickupArea = b.pickupArea !== undefined ? normalizeRegion(b.pickupArea) : task.pickup_area;
+    const pickupAddress = b.pickupAddress !== undefined ? (cutStr(String(b.pickupAddress ?? '').trim(), 255) || task.pickup_address) : task.pickup_address;
+    const pickupContact = b.pickupContact !== undefined ? (cutStr(String(b.pickupContact ?? '').trim(), 64) || null) : task.pickup_contact;
+    const pickupPhone = b.pickupPhone !== undefined ? assertPhone(b.pickupPhone, { label: '提车联系电话 pickupPhone', required: false }) : task.pickup_phone;
+    const startLongitude = b.startLongitude !== undefined && b.startLongitude !== null && b.startLongitude !== '' ? Number(b.startLongitude) : task.start_longitude;
+    const startLatitude = b.startLatitude !== undefined && b.startLatitude !== null && b.startLatitude !== '' ? Number(b.startLatitude) : task.start_latitude;
+
+    const deliveryArea = b.deliveryArea !== undefined ? normalizeRegion(b.deliveryArea) : task.delivery_area;
+    const deliveryAddress = b.deliveryAddress !== undefined ? (cutStr(String(b.deliveryAddress ?? '').trim(), 255) || task.delivery_address) : task.delivery_address;
+    const receiverName = b.receiverName !== undefined ? (cutStr(String(b.receiverName ?? '').trim(), 64) || null) : task.receiver_name;
+    const receiverPhone = b.receiverPhone !== undefined ? assertPhone(b.receiverPhone, { label: '接车人电话 receiverPhone', required: false }) : task.receiver_phone;
+    const endLongitude = b.endLongitude !== undefined && b.endLongitude !== null && b.endLongitude !== '' ? Number(b.endLongitude) : task.end_longitude;
+    const endLatitude = b.endLatitude !== undefined && b.endLatitude !== null && b.endLatitude !== '' ? Number(b.endLatitude) : task.end_latitude;
+
+    const rawMileage = b.latestMileage ?? b.mileage;
+    const mileage = rawMileage !== undefined && rawMileage !== null && rawMileage !== '' ? Number(rawMileage) : task.mileage;
+    const rawFreight = b.latestFreight ?? b.planFreight;
+    const planFreight = rawFreight !== undefined && rawFreight !== null && rawFreight !== '' ? assertAmount(rawFreight, { label: '最新运费' }) : task.plan_freight;
+    const crmPlanFreight = rawFreight !== undefined && rawFreight !== null && rawFreight !== '' ? planFreight : task.crm_plan_freight;
+
+    await conn.query(
+      `UPDATE shipping_task
+          SET pickup_area = ?, pickup_address = ?, pickup_contact = ?, pickup_phone = ?,
+              start_longitude = ?, start_latitude = ?,
+              delivery_area = ?, delivery_address = ?, receiver_name = ?, receiver_phone = ?,
+              end_longitude = ?, end_latitude = ?,
+              mileage = ?, route_mileage = ?, plan_freight = ?, crm_plan_freight = ?,
+              version = version + 1, update_name = 'CRM 系统'
+        WHERE id = ? AND version = ?`,
+      [
+        pickupArea, pickupAddress, pickupContact, pickupPhone,
+        startLongitude, startLatitude,
+        deliveryArea, deliveryAddress, receiverName, receiverPhone,
+        endLongitude, endLatitude,
+        mileage, mileage ?? task.route_mileage, planFreight, crmPlanFreight,
+        task.id, task.version,
+      ],
+    );
+    if (rawFreight !== undefined && rawFreight !== null && rawFreight !== '') {
+      await conn.query(
+        'UPDATE shipping_task_vehicle SET plan_freight = ?, update_name = ? WHERE id = ?',
+        [planFreight, 'CRM 系统', task.vehicle_id],
+      );
+    }
+
+    let sqSyncPayload = null;
+    if (task.carrier_id) {
+      const [crows] = await conn.query('SELECT * FROM carrier WHERE id = ? AND deleted = 0 LIMIT 1', [task.carrier_id]);
+      if (crows.length) {
+        sqSyncPayload = buildSQDispatchPayload(
+          {
+            ...task,
+            pickup_area: pickupArea,
+            pickup_address: pickupAddress,
+            pickup_contact: pickupContact,
+            pickup_phone: pickupPhone,
+            start_longitude: startLongitude,
+            start_latitude: startLatitude,
+            delivery_area: deliveryArea,
+            delivery_address: deliveryAddress,
+            receiver_name: receiverName,
+            receiver_phone: receiverPhone,
+            end_longitude: endLongitude,
+            end_latitude: endLatitude,
+          },
+          crows[0],
+        );
+      }
+    }
+
+    return {
+      taskNo: task.task_no,
+      applyNo,
+      vin,
+      status: task.status,
+      mileage,
+      planFreight,
+      sqSynced: Boolean(sqSyncPayload),
+      sqSyncPayload,
+    };
+  });
+
+  ok(res, result, '起终点变更同步成功');
 }));
 
 /* ======================= ④ 狮桥：电子签签收回执确认（幂等） ======================= */

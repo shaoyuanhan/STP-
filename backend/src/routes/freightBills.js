@@ -193,8 +193,8 @@ router.put('/:id/freight', wrap(async (req, res) => {
     const [rows] = await conn.query('SELECT * FROM freight_bill WHERE id = ? AND deleted = 0 FOR UPDATE', [id]);
     if (!rows.length) throw errNotFound('运费单不存在');
     const bill = rows[0];
-    const [tasks] = await conn.query('SELECT task_type FROM shipping_task WHERE id = ? AND deleted = 0', [bill.task_id]);
-    assertTaskInScope(req, tasks[0] || { task_type: 'DELIVERY' });
+    const [tasks] = await conn.query('SELECT task_type, carrier_id FROM shipping_task WHERE id = ? AND deleted = 0', [bill.task_id]);
+    assertTaskInScope(req, tasks[0] || { task_type: 'DELIVERY', carrier_id: bill.carrier_id });
     if (Number(bill.reconcile_status) === 1) throw errBiz('该运费单已对账，不可修改运费');
     const beforeFreight = pendingSettlementFreight(bill);
     if (beforeFreight === amount) throw errBiz('新运费与当前运费一致，无需修改');
@@ -237,8 +237,8 @@ router.post('/:id/reconcile', wrap(async (req, res) => {
     const [rows] = await conn.query('SELECT * FROM freight_bill WHERE id = ? AND deleted = 0 FOR UPDATE', [id]);
     if (!rows.length) throw errNotFound('运费单不存在');
     const bill = rows[0];
-    const [tasks] = await conn.query('SELECT task_type FROM shipping_task WHERE id = ? AND deleted = 0', [bill.task_id]);
-    assertTaskInScope(req, tasks[0] || { task_type: 'DELIVERY' });
+    const [tasks] = await conn.query('SELECT task_type, carrier_id FROM shipping_task WHERE id = ? AND deleted = 0', [bill.task_id]);
+    assertTaskInScope(req, tasks[0] || { task_type: 'DELIVERY', carrier_id: bill.carrier_id });
     if (Number(bill.reconcile_status) === 1) throw errState('该运费单已对账，请勿重复操作');
     const actualFreight = pendingSettlementFreight(bill);
 

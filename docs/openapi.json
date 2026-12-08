@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 备车天数（提车市区为合肥或临沂 1 天、其他城市 2 天）+ 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 数据权限：角色管理按「业务类型」「承运商运单」维度配置范围模式（全部/指定/未配置）；未配置的维度默认无数据权限（NONE）。\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 承运商计费：阶梯计费标准按承运商配置，未配置时回退默认模板；派单/改派按承运商规则与里程重算 plan_freight 并回写任务与车辆。\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车按提车市区判定，合肥或临沂 1 天、其余城市 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
-    "version": "2.17.0"
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 备车天数（提车市区为合肥或临沂 1 天、其他城市 2 天）+ 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 数据权限：角色管理按「业务类型」「承运商运单」维度配置范围模式（全部/指定/未配置）；未配置的维度默认无数据权限（NONE）。平台端/超管角色拥有派单权限（tasks:dispatch）时自动可见未分配承运商的待派单任务，承运商端与司机端始终不可见。\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 承运商计费：阶梯计费标准按承运商配置，未配置时回退默认模板；派单/改派按承运商规则与里程重算 plan_freight 并回写任务与车辆。\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车按提车市区判定，合肥或临沂 1 天、其余城市 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
+    "version": "2.18.0"
   },
   "servers": [
     {
@@ -2823,7 +2823,7 @@
           "08 外部接口·CRM"
         ],
         "summary": "① 发运申请任务接收",
-        "description": "一个 CRM 申请可包含多个订单，vehicles 中每个订单对应一台车并生成独立任务；orderNo 必填且全局幂等，同一申请重复下发已存在订单时返回原任务（created=false），不重复创建。客户预计提车时间 customerExpectedPickupTime 可选（兼容旧字段 planPickupDate），计划提车日期由承运商接单返回。可传起终点经纬度。mileage 为线路里程，单车可用 vehicles[].mileage 覆盖。同路径另挂 POST /api/external/crm/shipping-tasks/receive。 taskType 支持数字枚举 1（整车销售）/ 2（试用车），同时兼容字符串 DELIVERY / TRIAL；本路径未传时默认 DELIVERY，其他取值返回 A0001。试用车下发时 receiverName、receiverPhone、deliveryArea、deliveryAddress、endLongitude / endLatitude、pickupArea、pickupAddress、pickupContact、pickupPhone、startLongitude / startLatitude 必填；factory、storageLocation、shipLocation、vehicles[].orderNo 对试用车非必填（未传 shipLocation 时回退 storageLocation / pickupAddress，orderNo 为空存 NULL，按 applyNo + VIN 幂等判重）。整车销售仍要求 factory、storageLocation、vehicles[].orderNo。另挂 POST /api/external/trial-tasks/receive 与 /api/external/crm/trial-tasks/receive，未传 taskType 时按 TRIAL。",
+        "description": "一个 CRM 申请可包含多个订单，vehicles 中每个订单对应一台车并生成独立任务；orderNo 必填且全局幂等，同一申请重复下发已存在订单时返回原任务（created=false），不重复创建。客户预计提车时间 customerExpectedPickupTime 可选（兼容旧字段 planPickupDate），计划提车日期由承运商接单返回。可传起终点经纬度。mileage 为线路里程，单车可用 vehicles[].mileage 覆盖。同路径另挂 POST /api/external/crm/shipping-tasks/receive。 taskType 支持数字枚举 1（整车销售）/ 2（试用车），同时兼容字符串 DELIVERY / TRIAL；本路径未传时默认 DELIVERY，其他取值返回 A0001。试用车下发时 receiverName、receiverPhone、deliveryArea、deliveryAddress、endLongitude / endLatitude、pickupArea、pickupAddress、pickupContact、pickupPhone、startLongitude / startLatitude 必填；factory、storageLocation、shipLocation、vehicles[].orderNo 对试用车非必填（未传 shipLocation 时回退 storageLocation / pickupAddress，orderNo 为空存 NULL，按 applyNo + VIN 幂等判重）。整车销售仍要求 factory、storageLocation、vehicles[].orderNo。另挂 POST /api/external/trial-tasks/receive 与 /api/external/crm/trial-tasks/receive，未传 taskType 时按 TRIAL。 支持 defaultCarrierCode（兼容 carrierCode / default_carrier_code / carrier_code）：匹配到启用承运商后任务创建即置为 DISPATCHED（已派单），写入派单记录与状态日志、按派单口径计算 system_estimated_arrive_time，并在响应 tasks[].dispatchPayload 返回下发狮桥报文（含 plateNo）；试用车未传时默认 CAR-001（该编码不存在或停用时回退待派单）；显式传入的编码不存在或停用返回 D0002，不创建任务。",
         "requestBody": {
           "required": true,
           "content": {
@@ -3028,6 +3028,15 @@
                         ]
                       }
                     ]
+                  },
+                  "defaultCarrierCode": {
+                    "type": "string",
+                    "description": "默认承运商编码（如 CAR-001），可选；匹配到启用承运商时任务创建即自动派单（DISPATCHED）并返回下发狮桥报文；试用车未传时默认 CAR-001",
+                    "title": "默认承运商编码"
+                  },
+                  "carrierCode": {
+                    "type": "string",
+                    "description": "默认承运商编码别名，与 defaultCarrierCode 等价（defaultCarrierCode 优先）"
                   }
                 },
                 "required": [
@@ -3076,12 +3085,12 @@
         },
         "responses": {
           "200": {
-            "description": "接收成功，按 VIN 拆分生成多台车的任务",
+            "description": "接收成功，按 VIN 拆分生成多台车的任务；匹配默认承运商时直接已派单并返回下发狮桥报文 dispatchPayload",
             "content": {
               "application/json": {
                 "example": {
                   "code": "00000",
-                  "message": "发运申请接收成功，已生成 2 条待派单任务",
+                  "message": "发运申请接收成功，已生成 2 条任务",
                   "data": {
                     "applyNo": "APPLY-20261023-001",
                     "total": 2,
@@ -3089,12 +3098,40 @@
                       {
                         "taskNo": "FY202610230001",
                         "orderNo": "SO-261023-0001",
-                        "vin": "LZXBCGH48P1D20001"
+                        "vin": "LZXBCGH48P1D20001",
+                        "status": "DISPATCHED",
+                        "carrierCode": "CAR-001",
+                        "carrierName": "狮桥物流",
+                        "dispatchPayload": {
+                          "taskNo": "FY202610230001",
+                          "orderNo": "SO-261023-0001",
+                          "plateNo": null,
+                          "carrierNo": "CAR-001",
+                          "pickupArea": "安徽省|合肥市|蜀山区",
+                          "pickupAddress": "合肥工厂提车点",
+                          "pickupContact": "张提车",
+                          "pickupPhone": "13800000000",
+                          "shipLocation": "合肥工厂",
+                          "startLongitude": 117.2272,
+                          "startLatitude": 31.8206,
+                          "deliveryArea": "天津市|天津市|河东区",
+                          "deliveryAddress": "天津交付中心",
+                          "receiverName": "李接车",
+                          "receiverPhone": "13900000000",
+                          "endLongitude": 117.2519,
+                          "endLatitude": 39.1282,
+                          "taskType": "DELIVERY",
+                          "systemEstimatedArriveTime": "2026-10-25 10:00:00"
+                        }
                       },
                       {
                         "taskNo": "FY202610230002",
                         "orderNo": "SO-261023-0002",
-                        "vin": "LZXBCGH48P1D20002"
+                        "vin": "LZXBCGH48P1D20002",
+                        "status": "WAIT_DISPATCH",
+                        "carrierCode": null,
+                        "carrierName": null,
+                        "dispatchPayload": null
                       }
                     ]
                   }
@@ -3107,6 +3144,9 @@
           },
           "409": {
             "description": "C0001 发运申请号已下发过，或订单号已存在（幂等拦截），返回冲突的订单号与任务单号"
+          },
+          "404": {
+            "description": "D0002 显式传入的默认承运商编码不存在或已停用"
           }
         }
       }
@@ -3278,6 +3318,204 @@
           },
           "404": {
             "description": "D0002 任务不存在"
+          }
+        }
+      }
+    },
+    "/api/external/shipping-tasks/status": {
+      "get": {
+        "tags": [
+          "08 外部接口·CRM"
+        ],
+        "summary": "③-B 发运任务状态查询（CRM 改址前校验）",
+        "description": "供 CRM 修改起终点前校验任务状态。优先按 applyNo + vin 定位（一申请多车场景推荐），兼容 taskNo / orderNo / applyNo 单任务定位。canEditRoute=true 表示当前状态允许调用起终点变更同步接口（WAIT_DISPATCH / DISPATCHED / CARRIER_ACCEPTED，即提车前）。同路径另挂 GET /api/external/crm/shipping-tasks/status。",
+        "parameters": [
+          {
+            "name": "applyNo",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "发运申请号（与 vin 组合优先定位）"
+          },
+          {
+            "name": "vin",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "VIN 车架号（与 applyNo 组合使用，忽略大小写）"
+          },
+          {
+            "name": "taskNo",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "任务单号（兼容定位）"
+          },
+          {
+            "name": "orderNo",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "订单号（兼容定位，一车一单唯一）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "任务当前状态与是否允许改址",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "success",
+                  "data": {
+                    "taskNo": "FY202612080001",
+                    "applyNo": "APPLY-20261208-001",
+                    "taskType": "TRIAL",
+                    "status": "DISPATCHED",
+                    "canEditRoute": true
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "D0002 未找到匹配的发运任务"
+          }
+        }
+      }
+    },
+    "/api/external/shipping-tasks/route-sync": {
+      "post": {
+        "tags": [
+          "08 外部接口·CRM"
+        ],
+        "summary": "③-C 发运任务起终点变更同步（CRM 改址）",
+        "description": "CRM 修改提车/交付信息后同步 STP。按 applyNo + vin 定位任务并加行锁，仅提车前（WAIT_DISPATCH / DISPATCHED / CARRIER_ACCEPTED）允许修改，其余状态返回 D0001。可更新起终点省市区/详细地址/联系人/电话/经纬度；latestMileage（兼容 mileage）同步更新 mileage 与 route_mileage，latestFreight（兼容 planFreight）同步更新 plan_freight、crm_plan_freight 及车辆 plan_freight。所有字段可选，未传保持原值。按 PRD 口径不写入运输时间轴日志；乐观锁 version+1。任务已指派承运商时返回 sqSyncPayload 供推送狮桥（下发狮桥报文（buildSQDispatchPayload）：taskNo、orderNo、plateNo、carrierNo（external_carrier_id 优先，回退 carrier_code）、起终点省市区/地址/联系人/电话/经纬度、shipLocation、taskType、systemEstimatedArriveTime）。同路径另挂 POST /api/external/crm/shipping-tasks/route-sync。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "applyNo",
+                  "vin"
+                ],
+                "properties": {
+                  "applyNo": {
+                    "type": "string",
+                    "description": "发运申请号（必填）"
+                  },
+                  "vin": {
+                    "type": "string",
+                    "description": "VIN 车架号（必填，忽略大小写）"
+                  },
+                  "pickupArea": {
+                    "type": "string",
+                    "description": "提车地区，格式：省|市|区"
+                  },
+                  "pickupAddress": {
+                    "type": "string",
+                    "description": "提车详细地址"
+                  },
+                  "pickupContact": {
+                    "type": "string",
+                    "description": "提车联系人"
+                  },
+                  "pickupPhone": {
+                    "type": "string",
+                    "description": "提车联系电话"
+                  },
+                  "startLongitude": {
+                    "type": "number",
+                    "description": "起点经度"
+                  },
+                  "startLatitude": {
+                    "type": "number",
+                    "description": "起点纬度"
+                  },
+                  "deliveryArea": {
+                    "type": "string",
+                    "description": "交付地区，格式：省|市|区"
+                  },
+                  "deliveryAddress": {
+                    "type": "string",
+                    "description": "交付详细地址"
+                  },
+                  "receiverName": {
+                    "type": "string",
+                    "description": "接车联系人"
+                  },
+                  "receiverPhone": {
+                    "type": "string",
+                    "description": "接车人联系电话"
+                  },
+                  "endLongitude": {
+                    "type": "number",
+                    "description": "终点经度"
+                  },
+                  "endLatitude": {
+                    "type": "number",
+                    "description": "终点纬度"
+                  },
+                  "latestMileage": {
+                    "type": "number",
+                    "description": "最新线路里程 km（兼容 mileage），同步更新 mileage 与 route_mileage"
+                  },
+                  "latestFreight": {
+                    "type": "number",
+                    "description": "最新计划运费（兼容 planFreight），同步更新任务与车辆计划运费及 crm_plan_freight"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "起终点变更同步成功；已指派承运商时附带狮桥同步报文",
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "00000",
+                  "message": "起终点变更同步成功",
+                  "data": {
+                    "taskNo": "FY202612080001",
+                    "applyNo": "APPLY-20261208-001",
+                    "vin": "LZXBCGH48P1D20001",
+                    "status": "DISPATCHED",
+                    "mileage": 1050,
+                    "planFreight": 2100,
+                    "sqSynced": true,
+                    "sqSyncPayload": {
+                      "taskNo": "FY202612080001",
+                      "orderNo": null,
+                      "plateNo": null,
+                      "carrierNo": "CAR-001",
+                      "pickupArea": "安徽省|合肥市|蜀山区",
+                      "pickupAddress": "新提车地址",
+                      "deliveryArea": "江苏省|南京市|江宁区",
+                      "deliveryAddress": "新交付地址",
+                      "taskType": "TRIAL",
+                      "systemEstimatedArriveTime": "2026-12-10 10:00:00"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A0001 applyNo/vin 缺失，或电话/金额/地区格式错误"
+          },
+          "404": {
+            "description": "D0002 未找到发运申请下该 VIN 的任务"
+          },
+          "409": {
+            "description": "D0001 当前任务状态不允许修改起终点（仅提车前可改）"
           }
         }
       }

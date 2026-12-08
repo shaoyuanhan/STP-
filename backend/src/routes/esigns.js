@@ -194,20 +194,25 @@ router.get('/party-carriers', wrap(async (req, res) => {
   ok(res, rows.map((row) => String(row.name).trim()).filter(Boolean));
 }));
 
-/** 一台车的全部电子签流转，按写入顺序（PRD 口径） */
+/** 一台车的全部电子签流转，按写入顺序（PRD 口径），受数据权限与任务关联约束 */
 router.get('/flow', wrap(async (req, res) => {
   await requirePerm(req, 'esigns:view');
   const vin = String(req.query.vin ?? '').trim();
   if (!vin) throw errParam('VIN 必填');
+  const where = ['f.vin = ?'];
+  const params = [vin];
+  applyTypeScope(req, where, params, 't');
   const rows = await query(
     `SELECT f.id, f.vin, f.esign_id, f.sign_status, f.event_time,
             e.party_customer, e.sign_party, e.sign_type, e.sign_status AS record_status
        FROM esign_flow f
-       LEFT JOIN esign_record e
+       INNER JOIN esign_record e
          ON e.esign_id = f.esign_id AND e.vin = f.vin AND e.deleted = 0
-      WHERE f.vin = ?
+       INNER JOIN shipping_task t
+         ON t.id = e.task_id AND t.deleted = 0
+      WHERE ${where.join(' AND ')}
       ORDER BY f.id`,
-    [vin]
+    params
   );
   ok(res, rows);
 }));
