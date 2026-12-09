@@ -423,7 +423,14 @@ async function loadAccess(accountId) {
   }
 
   const permissions = superRole ? codesOf('SUPER') : perms.map((row) => row.perm_code);
-  const allowUnassigned = Boolean(hasPlatformOrSuper && (superRole || dataRules.wait_dispatch_visible?.operator === 'ALL'));
+  const carrierRule = dataRules.carrier_id;
+  const allowUnassigned = Boolean(
+    hasPlatformOrSuper && (
+      superRole
+      || carrierRule?.operator === 'ALL'
+      || (carrierRule?.operator === 'IN' && Array.isArray(carrierRule.values) && carrierRule.values.includes('UNASSIGNED'))
+    ),
+  );
 
   return {
     roleId: Number(primaryRole.id),

@@ -55,7 +55,7 @@ test('assertTaskInDataScope 越权校验覆盖全部维度', () => {
   const req = { dataRules: rules };
   assert.doesNotThrow(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 2 }));
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'DELIVERY', carrier_id: 2 }), /业务类型/);
-  assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 5 }), /承运商运单/);
+  assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: 5 }), /承运商/);
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: null }), /待派单/);
 });
 
@@ -72,7 +72,7 @@ test('待派单可见（req.allowUnassigned）时放行 carrier_id IS NULL，否
   assert.ok(where.includes('(t.carrier_id IN (?) OR t.carrier_id IS NULL)'));
   assert.deepEqual(params, [2]);
   assert.doesNotThrow(() => assertTaskInDataScope(allowedReq, { task_type: 'DELIVERY', carrier_id: null }));
-  assert.throws(() => assertTaskInDataScope(allowedReq, { task_type: 'DELIVERY', carrier_id: 5 }), /承运商运单/);
+  assert.throws(() => assertTaskInDataScope(allowedReq, { task_type: 'DELIVERY', carrier_id: 5 }), /承运商/);
 
   const deniedReq = { dataRules: rules };
   const where2 = [];
@@ -95,31 +95,38 @@ test('未配置数据权限的角色默认兜底为 NONE（无数据权限）', 
   assert.throws(() => assertTaskInDataScope({ dataRules: rules }, { task_type: 'TRIAL', carrier_id: 1 }), /暂未配置/);
 });
 
-test('待派单任务 BOOLEAN 维度：解析、保存落库与多角色并集', () => {
-  const visible = normalizeSaveRules({
-    data_rules: {
-      carrier_id: { operator: 'IN', values: [2] },
-      wait_dispatch_visible: { operator: 'ALL', values: [] },
-    },
+test('承运商维度 UNASSIGNED 选项：保存落库、解析与待派单放行', () => {
+  const rules = normalizeSaveRules({
+    data_rules: { carrier_id: { operator: 'IN', values: [2, 'UNASSIGNED'] } },
   });
-  assert.deepEqual(visible.wait_dispatch_visible, { operator: 'ALL', values: [] });
-  const rows = rulesToRows(visible);
-  assert.ok(rows.some(([t, v]) => t === 'WAIT_DISPATCH' && v === '*'));
-
+  assert.deepEqual(rules.carrier_id, { operator: 'IN', values: [2, 'UNASSIGNED'] });
+  const rows = rulesToRows(rules);
+  assert.ok(rows.some(([t, v]) => t === 'CARRIER' && v === 'UNASSIGNED'));
   const parsed = parseRoleDataRows(rows.map(([data_type, data_value]) => ({ data_type, data_value })));
-  assert.deepEqual(parsed.wait_dispatch_visible, { operator: 'ALL', values: [] });
-  assert.deepEqual(parsed.carrier_id, { operator: 'IN', values: [2] });
+  assert.deepEqual(parsed.carrier_id, { operator: 'IN', values: [2, 'UNASSIGNED'] });
 
-  const hidden = normalizeSaveRules({
-    data_rules: { wait_dispatch_visible: { operator: 'NONE', values: [] } },
+  const where = [];
+  const params = [];
+  compileDataScope({ req: { dataRules: rules }, where, params, alias: 't' });
+  assert.ok(where.includes('(t.carrier_id IN (?) OR t.carrier_id IS NULL)'));
+  assert.deepEqual(params, [2]);
+  assert.doesNotThrow(() => assertTaskInDataScope({ dataRules: rules }, { task_type: 'DELIVERY', carrier_id: null }));
+  assert.throws(() => assertTaskInDataScope({ dataRules: rules }, { task_type: 'DELIVERY', carrier_id: 5 }), /承运商/);
+
+  const onlyUnassigned = normalizeSaveRules({
+    data_rules: { carrier_id: { operator: 'IN', values: ['UNASSIGNED'] } },
   });
-  assert.deepEqual(hidden.wait_dispatch_visible, { operator: 'NONE', values: [] });
-  assert.ok(!rulesToRows(hidden).some(([t]) => t === 'WAIT_DISPATCH'));
-  assert.deepEqual(parseRoleDataRows([]).wait_dispatch_visible, { operator: 'NONE', values: [] });
+  const where2 = [];
+  const params2 = [];
+  compileDataScope({ req: { dataRules: onlyUnassigned }, where: where2, params: params2, alias: 't' });
+  assert.ok(where2.includes('t.carrier_id IS NULL'));
+  assert.deepEqual(params2, []);
 
-  const merged = mergeDataRules([hidden, visible]);
-  assert.deepEqual(merged.wait_dispatch_visible, { operator: 'ALL', values: [] });
-  assert.deepEqual(mergeDataRules([hidden, parseRoleDataRows([])]).wait_dispatch_visible, { operator: 'NONE', values: [] });
+  const merged = mergeDataRules([
+    parseRoleDataRows([{ data_type: 'CARRIER', data_value: '2' }]),
+    parseRoleDataRows([{ data_type: 'CARRIER', data_value: 'UNASSIGNED' }]),
+  ]);
+  assert.deepEqual(merged.carrier_id, { operator: 'IN', values: [2, 'UNASSIGNED'] });
 });
 
 test('mergeDataRules 多角色数据权限取并集', () => {

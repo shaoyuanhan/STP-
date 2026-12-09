@@ -29,28 +29,16 @@ const DATA_DIMENSIONS = [
   {
     key: 'carrier_id',
     dataType: 'CARRIER',
-    label: '承运商运单',
-    desc: '控制该角色可查看与调度的承运商运单范围',
+    label: '承运商',
+    desc: '控制可查看的承运商及待派单任务范围',
     column: 'carrier_id',
     type: 'ENTITY',
     operators: ['ALL', 'IN'],
     allLabel: '全部承运商',
-    allDesc: '不限制承运商，可查看全部承运商下的运单',
+    allDesc: '不限制承运商，可查看全部承运商及待派单运单',
     inLabel: '指定承运商',
-    inDesc: '仅限查看下方所选承运商关联的运单数据',
+    inDesc: '仅限查看下方所选承运商（或待派单）关联的运单数据',
     optionsSource: 'carriers',
-  },
-  {
-    key: 'wait_dispatch_visible',
-    dataType: 'WAIT_DISPATCH',
-    label: '待派单任务',
-    desc: '控制未分配承运商的待派单任务是否可见',
-    type: 'BOOLEAN',
-    operators: ['ALL', 'NONE'],
-    allLabel: '可见',
-    noneLabel: '不可见',
-    allDesc: '可查看权限内业务类型下的待派单任务',
-    noneDesc: '仅可查看已分配承运商的任务',
   },
 ];
 
@@ -107,18 +95,12 @@ function parseRoleDataRows(rows = []) {
           : { operator: 'ALL', values: [] };
       continue;
     }
-    if (dim.type === 'BOOLEAN') {
-      rules[dim.key] = (matched.includes('*') || matched.includes('ALL') || matched.includes('1') || matched.includes('TRUE'))
-        ? { operator: 'ALL', values: [] }
-        : { operator: 'NONE', values: [] };
-      continue;
-    }
     if (dim.type === 'SELF' && matched.includes('SELF')) {
       rules.sales_person = { operator: 'SELF', values: [] };
       continue;
     }
     const values = dim.type === 'ENTITY'
-      ? [...new Set(matched.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))]
+      ? [...new Set(matched.map((v) => (v === 'UNASSIGNED' ? 'UNASSIGNED' : Number(v))).filter((v) => v === 'UNASSIGNED' || (Number.isFinite(v) && v > 0)))]
       : [...new Set(matched.map((v) => v.trim()).filter(Boolean))];
     rules[dim.key] = values.length ? { operator: 'IN', values } : { operator: 'NONE', values: [] };
   }
@@ -196,7 +178,7 @@ function normalizeSaveRules(body = {}) {
       } else if (op === 'IN') {
         const rawVals = Array.isArray(rawRule.values) ? rawRule.values : [];
         const values = dim.type === 'ENTITY'
-          ? [...new Set(rawVals.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))]
+          ? [...new Set(rawVals.map((v) => (v === 'UNASSIGNED' ? 'UNASSIGNED' : Number(v))).filter((v) => v === 'UNASSIGNED' || (Number.isFinite(v) && v > 0)))]
           : [...new Set(rawVals.map((v) => String(v ?? '').trim()).filter(Boolean))];
         rules[dim.key] = values.length ? { operator: 'IN', values } : { operator: 'NONE', values: [] };
       }
@@ -244,7 +226,10 @@ async function loadDimensionCatalog() {
   const dimensions = DATA_DIMENSIONS.map((dim) => {
     let options = dim.options || [];
     if (dim.optionsSource === 'carriers') {
-      options = carriers.map((c) => ({ value: Number(c.id), label: c.carrier_name }));
+      options = [
+        { value: 'UNASSIGNED', label: '未分配承运商（待派单）' },
+        ...carriers.map((c) => ({ value: Number(c.id), label: c.carrier_name })),
+      ];
     }
     return {
       key: dim.key,
@@ -254,8 +239,6 @@ async function loadDimensionCatalog() {
       operators: dim.operators,
       allLabel: dim.allLabel,
       allDesc: dim.allDesc,
-      noneLabel: dim.noneLabel || '',
-      noneDesc: dim.noneDesc || '',
       inLabel: dim.inLabel,
       inDesc: dim.inDesc,
       selfLabel: dim.selfLabel,
@@ -302,12 +285,21 @@ function compileDataScope({ req, where, params, alias = 't' }) {
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
     if (dim.key === 'carrier_id') {
-      if (rule.operator === 'NONE' || (rule.operator === 'IN' && !rule.values?.length)) {
-        where.push(allowUnassigned ? `${col(dim.column)} IS NULL` : '1 = 0');
+      const hasUnassigned = rule.operator === 'IN' && Array.isArray(rule.values) && rule.values.includes('UNASSIGNED');
+      const carrierIds = rule.operator === 'IN' && Array.isArray(rule.values)
+        ? rule.values.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0)
+        : [];
+      const canNull = allowUnassigned || hasUnassigned;
+      if (rule.operator === 'NONE' || (rule.operator === 'IN' && !carrierIds.length && !hasUnassigned)) {
+        where.push(canNull ? `${col(dim.column)} IS NULL` : '1 = 0');
       } else if (rule.operator === 'IN') {
-        const inSql = `${col(dim.column)} IN (${rule.values.map(() => '?').join(',')})`;
-        where.push(allowUnassigned ? `(${inSql} OR ${col(dim.column)} IS NULL)` : inSql);
-        params.push(...rule.values);
+        if (!carrierIds.length) {
+          where.push(canNull ? `${col(dim.column)} IS NULL` : '1 = 0');
+        } else {
+          const inSql = `${col(dim.column)} IN (${carrierIds.map(() => '?').join(',')})`;
+          where.push(canNull ? `(${inSql} OR ${col(dim.column)} IS NULL)` : inSql);
+          params.push(...carrierIds);
+        }
       }
       continue;
     }
@@ -359,7 +351,7 @@ function assertTaskInDataScope(req, task) {
     if (!rule || rule.operator === 'ALL') continue;
     const val = task?.[dim.column];
     if (dim.key === 'carrier_id' && val == null) {
-      if (allowUnassigned) continue;
+      if (allowUnassigned || (rule.operator === 'IN' && Array.isArray(rule.values) && rule.values.includes('UNASSIGNED'))) continue;
       throw errBiz('当前角色无权限操作待派单（未分配承运商）任务');
     }
     if (rule.operator === 'NONE') {

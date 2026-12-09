@@ -318,7 +318,7 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
     <n-card class="table-card" :bordered="false">
       <div class="table-toolbar">
         <span class="table-toolbar__hint">
-          账号只绑定一个角色；可见模块、按钮与承运商运单范围在角色管理里配置
+          账号可绑定多个角色；可见模块、按钮与数据权限范围在角色管理里配置
         </span>
         <n-button v-if="can('accounts:create')" type="primary" @click="openCreate">新增账号</n-button>
       </div>
