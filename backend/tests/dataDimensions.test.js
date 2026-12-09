@@ -59,7 +59,7 @@ test('assertTaskInDataScope 越权校验覆盖全部维度', () => {
   assert.throws(() => assertTaskInDataScope(req, { task_type: 'TRIAL', carrier_id: null }), /待派单/);
 });
 
-test('拥有派单权限（req.allowUnassigned）时放行 carrier_id IS NULL，否则保持不可见', () => {
+test('待派单可见（req.allowUnassigned）时放行 carrier_id IS NULL，否则保持不可见', () => {
   const rules = normalizeSaveRules({
     data_rules: {
       carrier_id: { operator: 'IN', values: [2] },
@@ -93,6 +93,33 @@ test('未配置数据权限的角色默认兜底为 NONE（无数据权限）', 
   assert.deepEqual(params, []);
 
   assert.throws(() => assertTaskInDataScope({ dataRules: rules }, { task_type: 'TRIAL', carrier_id: 1 }), /暂未配置/);
+});
+
+test('待派单任务 BOOLEAN 维度：解析、保存落库与多角色并集', () => {
+  const visible = normalizeSaveRules({
+    data_rules: {
+      carrier_id: { operator: 'IN', values: [2] },
+      wait_dispatch_visible: { operator: 'ALL', values: [] },
+    },
+  });
+  assert.deepEqual(visible.wait_dispatch_visible, { operator: 'ALL', values: [] });
+  const rows = rulesToRows(visible);
+  assert.ok(rows.some(([t, v]) => t === 'WAIT_DISPATCH' && v === '*'));
+
+  const parsed = parseRoleDataRows(rows.map(([data_type, data_value]) => ({ data_type, data_value })));
+  assert.deepEqual(parsed.wait_dispatch_visible, { operator: 'ALL', values: [] });
+  assert.deepEqual(parsed.carrier_id, { operator: 'IN', values: [2] });
+
+  const hidden = normalizeSaveRules({
+    data_rules: { wait_dispatch_visible: { operator: 'NONE', values: [] } },
+  });
+  assert.deepEqual(hidden.wait_dispatch_visible, { operator: 'NONE', values: [] });
+  assert.ok(!rulesToRows(hidden).some(([t]) => t === 'WAIT_DISPATCH'));
+  assert.deepEqual(parseRoleDataRows([]).wait_dispatch_visible, { operator: 'NONE', values: [] });
+
+  const merged = mergeDataRules([hidden, visible]);
+  assert.deepEqual(merged.wait_dispatch_visible, { operator: 'ALL', values: [] });
+  assert.deepEqual(mergeDataRules([hidden, parseRoleDataRows([])]).wait_dispatch_visible, { operator: 'NONE', values: [] });
 });
 
 test('mergeDataRules 多角色数据权限取并集', () => {

@@ -423,7 +423,7 @@ async function loadAccess(accountId) {
   }
 
   const permissions = superRole ? codesOf('SUPER') : perms.map((row) => row.perm_code);
-  const allowUnassigned = Boolean(hasPlatformOrSuper && (superRole || permissions.includes('tasks:dispatch')));
+  const allowUnassigned = Boolean(hasPlatformOrSuper && (superRole || dataRules.wait_dispatch_visible?.operator === 'ALL'));
 
   return {
     roleId: Number(primaryRole.id),

@@ -40,6 +40,18 @@ const DATA_DIMENSIONS = [
     inDesc: '仅限查看下方所选承运商关联的运单数据',
     optionsSource: 'carriers',
   },
+  {
+    key: 'wait_dispatch_visible',
+    dataType: 'WAIT_DISPATCH',
+    label: '待派单任务',
+    desc: '控制未分配承运商的待派单任务是否可见',
+    type: 'BOOLEAN',
+    operators: ['ALL', 'NONE'],
+    allLabel: '可见',
+    noneLabel: '不可见',
+    allDesc: '可查看权限内业务类型下的待派单任务',
+    noneDesc: '仅可查看已分配承运商的任务',
+  },
 ];
 
 const DIMENSION_BY_KEY = new Map(DATA_DIMENSIONS.map((d) => [d.key, d]));
@@ -93,6 +105,12 @@ function parseRoleDataRows(rows = []) {
         : vals.size < 2
           ? { operator: 'IN', values: [...vals] }
           : { operator: 'ALL', values: [] };
+      continue;
+    }
+    if (dim.type === 'BOOLEAN') {
+      rules[dim.key] = (matched.includes('*') || matched.includes('ALL') || matched.includes('1') || matched.includes('TRUE'))
+        ? { operator: 'ALL', values: [] }
+        : { operator: 'NONE', values: [] };
       continue;
     }
     if (dim.type === 'SELF' && matched.includes('SELF')) {
@@ -236,6 +254,8 @@ async function loadDimensionCatalog() {
       operators: dim.operators,
       allLabel: dim.allLabel,
       allDesc: dim.allDesc,
+      noneLabel: dim.noneLabel || '',
+      noneDesc: dim.noneDesc || '',
       inLabel: dim.inLabel,
       inDesc: dim.inDesc,
       selfLabel: dim.selfLabel,
@@ -278,7 +298,7 @@ function compileDataScope({ req, where, params, alias = 't' }) {
   const allowUnassigned = Boolean(req?.allowUnassigned);
 
   for (const dim of DATA_DIMENSIONS) {
-    if (dim.key === 'task_type') continue;
+    if (dim.key === 'task_type' || dim.type === 'BOOLEAN') continue;
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
     if (dim.key === 'carrier_id') {
@@ -334,7 +354,7 @@ function assertTaskInDataScope(req, task) {
   const allowUnassigned = Boolean(req?.allowUnassigned);
 
   for (const dim of DATA_DIMENSIONS) {
-    if (dim.key === 'task_type') continue;
+    if (dim.key === 'task_type' || dim.type === 'BOOLEAN') continue;
     const rule = rules[dim.key];
     if (!rule || rule.operator === 'ALL') continue;
     const val = task?.[dim.column];

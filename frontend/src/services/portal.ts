@@ -647,10 +647,12 @@ export interface DataDimension {
   key: string
   label: string
   desc: string
-  type: 'ENUM' | 'ENTITY' | 'STRING' | 'SELF'
+  type: 'ENUM' | 'ENTITY' | 'STRING' | 'SELF' | 'BOOLEAN'
   operators: DataOperator[]
   allLabel: string
   allDesc: string
+  noneLabel?: string
+  noneDesc?: string
   inLabel?: string
   inDesc?: string
   selfLabel?: string

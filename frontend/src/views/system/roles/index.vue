@@ -97,6 +97,14 @@ const detailDataItems = computed(() => {
   const rules = detailRole.value?.data_rules ?? {}
   return detailDimensions.value.map((dim) => {
     const rule = rules[dim.key]
+    if (dim.type === 'BOOLEAN') {
+      const visible = rule?.operator === 'ALL'
+      return {
+        key: dim.key,
+        label: dim.label,
+        text: visible ? (dim.allDesc || dim.allLabel || '可见') : (dim.noneDesc || dim.noneLabel || '不可见'),
+      }
+    }
     if (!rule || rule.operator === 'NONE') {
       return { key: dim.key, label: dim.label, text: '未配置（无数据权限）' }
     }
@@ -640,13 +648,17 @@ function remote({ page, pageSize }: { page: number; pageSize: number }) {
                   @update:value="(op) => setRuleOperator(dim.key, op)"
                 >
                   <n-radio-button value="ALL">{{ dim.allLabel }}</n-radio-button>
+                  <n-radio-button v-if="dim.operators.includes('NONE')" value="NONE">{{ dim.noneLabel || '不可见' }}</n-radio-button>
                   <n-radio-button v-if="dim.operators.includes('IN')" value="IN">指定</n-radio-button>
                   <n-radio-button v-if="dim.operators.includes('SELF')" value="SELF">仅本人</n-radio-button>
                 </n-radio-group>
               </div>
               <div class="data-matrix__val">
+                <span v-if="dim.type === 'BOOLEAN'" class="data-matrix__all">
+                  {{ dataRules[dim.key]?.operator === 'ALL' ? (dim.allDesc || dim.allLabel) : (dim.noneDesc || dim.noneLabel || '不可见') }}
+                </span>
                 <n-select
-                  v-if="dataRules[dim.key]?.operator === 'IN'"
+                  v-else-if="dataRules[dim.key]?.operator === 'IN'"
                   size="small"
                   :value="dataRules[dim.key]?.values || []"
                   multiple

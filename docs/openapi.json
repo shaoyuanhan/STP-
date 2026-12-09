@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "STP 智能运输管理平台 API（重构版）",
-    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 备车天数（提车市区为合肥或临沂 1 天、其他城市 2 天）+ 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 数据权限：角色管理按「业务类型」「承运商运单」维度配置范围模式（全部/指定/未配置）；未配置的维度默认无数据权限（NONE）。平台端/超管角色拥有派单权限（tasks:dispatch）时自动可见未分配承运商的待派单任务，承运商端与司机端始终不可见。\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 承运商计费：阶梯计费标准按承运商配置，未配置时回退默认模板；派单/改派按承运商规则与里程重算 plan_freight 并回写任务与车辆。\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车按提车市区判定，合肥或临沂 1 天、其余城市 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
-    "version": "2.18.0"
+    "description": "整车发运业务全流程接口，依据《重构统一契约 v2》。覆盖：内部管理接口（/api，snake_case）、外部系统接口（/api/external，camelCase，CRM/狮桥/WMS 调用，均幂等、不走登录态）。\n\n**通用约定**：\n- 统一响应信封 `{ code, message, data }`；code=00000 成功，A0001 参数校验失败，A0002 业务校验失败（重名/VIN 不匹配等），B0001 系统内部异常，C0001 重复请求（幂等拦截，HTTP 409），D0001 状态不允许该操作/版本冲突（HTTP 409），D0002 数据不存在（HTTP 404）\n- 分页 `?page=1&size=10`（size 上限 100），`data` 为 `{ list, total, page, size }`\n- 任务状态机（线性主链，司机先办提车、仓库后出库，出库完成即进在途）：WAIT_DISPATCH 待派单 → DISPATCHED 已派单 → CARRIER_ACCEPTED 承运商已接单 → PICKED 已提车 → OUTBOUND 已出库 → IN_TRANSIT 在途 → ARRIVED 已到达 → FINISHED 已完结；WAIT_DISPATCH → CANCELLED 已取消（CRM 取消）；DISPATCHED → WAIT_DISPATCH（取消派单）；DISPATCHED → DISPATCHED（改派）\n- 单号规则：任务单号 FY+yyyyMMdd+4 位（按日重置），运费单号 YF+yyyyMMdd+4 位（按日重置），批量派单批次号 PD+yyyyMMdd+4 位，承运商编码 CAR-3 位（全局），异常编号 YC+yyyyMMdd+6 位（按日重置，STP 自动生成，外部不传）；任务单号由 STP 自动生成，CRM 不传\n- 派单/取消派单/改派须携带 version 乐观锁，不匹配返回 D0001「任务状态已变化，请刷新后重试」\n- 外部回调统一定位：orderNo（订单号，一车一单唯一）优先，其次 taskNo，兼容 applyNo（须唯一对应单任务，多任务时提示改用 orderNo）；都无 → A0001\n- 金额 DECIMAL(12,2)，接口可能返回字符串，前端展示/计算前 Number()\n- 一车一单：一个发运申请可含多台车（单次 ≤200 台），每台车一个全局唯一订单号 orderNo 并生成独立任务；shipping_task.apply_no 为普通索引、order_no 为非空唯一索引；里程 mileage 由 CRM 发运申请下发（同申请多车共用线路里程），司机到达回传可按车覆盖，结算运费单继承\n- 订单号全链路：发运任务、承运商任务、司机任务、电子签台账、应付运费、在途监控均展示订单号，详情页订单号排在发运申请号之前\n- 在途点位：STP 定时拉取狮桥（配置 LQ_TRACKING_URL 启用，默认每 5 分钟，LQ_TRACKING_INTERVAL_MS 可调），按订单号→任务单号→VIN 匹配任务，去重后写入 transport_track 供运输监控地图与轨迹使用；原 /api/external/tracking/report 推送接口仅保留兼容，后续停用\n- 管理端兼容：列表支持 POST {资源}/queryPage，导出支持 POST {资源}/export；分页同时接受 size 与 pageSize，筛选字段同时接受 snake_case 与 camelCase\n- 外部路径别名：CRM 接口另挂 /api/external/crm/...，狮桥与承运商回传另挂 /api/external/sq/...，处理函数与原路径相同\n- 承运商接单可回填 transportNo、planPickupDate、estimatedArriveTime；POST /api/external/shipping-tasks/cancel-accept 取消接单。客户预计提车时间可由 CRM 下发，计划提车日期由承运商接单返回\n- 公共支撑：GET /api/app/allCities、GET /api/app/allEnums、POST /api/bos/file/upload、POST /api/operationLog/queryPage、POST /api/drivers/import\n- 基础数据：工厂支持分页、新增、详情、编辑及 Excel 导入导出；发运地点支持分页、新增、编辑、启停及省市区和工厂选项\n- 报表口径：当月总量与任务状态按出库月（/api/reports/overview）；承运商考核按到达月归口（/api/reports/carriers 及导出，跨月任务记入到达当月），在途晚点、超时不计入考核。时效为订单全链路履约口径：预测到达 = 任务创建时间 + 备车天数（提车市区为合肥或临沂 1 天、其他城市 2 天）+ 里程/500 公里 × 24 小时（任务创建时写入，之后不变）；在途对照当前时间、已到达对照实际到达，晚不足 1 分钟为准点，晚 1 分钟至 24 小时为晚点，超过 24 小时为超时，查询时计算不落库\n- 登录与鉴权：内部管理、承运商后台和司机端接口使用 Authorization: Bearer <JWT>；Token 默认有效期 24 小时。每次请求均校验账号存在且 status=1，账号停用或删除后旧 Token 立即失效；未登录、Token 失效或账号停用返回 A0003（HTTP 401），已登录但无功能权限返回 A0002（HTTP 400）。外部 /api/external 接口沿用既有集成鉴权方式，不使用门户登录 Token\n- 功能权限：PLATFORM001 超级管理员默认拥有全部权限，其他角色按管理员配置的权限码放行，权限列表缺失时默认拒绝。主要权限编码：工作台 dashboard:view；发运地点 pickup-points:view/create/edit/delete；承运商 carriers:view/create/edit/status/export；司机 drivers:view/create/edit/status/export；发运任务 tasks:view/create/dispatch/cancel/reassign/edit-route/manual-edit/manual-cancel/export；在途监控 tracking:view；结算 freight:view/adjust/reconcile/export；电子签 esigns:view/export；报表 reports:view/export；账号 accounts:view/create/edit；角色 roles:view/create/edit/perm；系统日志 outboundRecords:view；承运商后台和司机端分别使用 portal.*、mini.* 权限码\n- 数据权限：角色管理按「业务类型」「承运商运单」维度配置范围模式（全部/指定/未配置）；未配置的维度默认无数据权限（NONE）。另含「待派单任务」BOOLEAN 维度（wait_dispatch_visible，可见/不可见，落库 WAIT_DISPATCH）：平台端角色配置为可见（或超管）时可查看未分配承运商的待派单任务，多角色取并集；承运商端与司机端始终不可见。\n- 运费标准字段：mileage=上游计划里程，stp_plan_mileage=STP 测算里程；upstream_plan_freight=上游预计运费，stp_plan_freight=STP 计算运费，carrier_reported_freight=承运商到达回传运费，actual_calc_freight=按实际里程及计费规则得出的实际计算运费，pending_freight=对账前待核运费，actual_freight=结算实际运费。到达时不写 actual_freight；修改运费仅调整 pending_freight；确认对账时才写入运费单 actual_freight，并同步回写 shipping_task.actual_freight 与 shipping_task_vehicle.actual_freight\n- 承运商计费：阶梯计费标准按承运商配置，未配置时回退默认模板；派单/改派按承运商规则与里程重算 plan_freight 并回写任务与车辆。\n- 文档维护：任何接口新增、变更或删除，必须在同一提交中同步更新本文件\n- 试用车：shipping_task.task_type 与 task_source 正交，默认 DELIVERY。试用车提车后同事务进入在途，不走 WMS、不走电子签。系统预计到达 system_estimated_arrive_time = 派单时刻 + 备车天数 + 里程/500 天；备车按提车市区判定，合肥或临沂 1 天、其余城市 2 天；里程优先计划里程，没有再用导航里程；算不出留空且派单不失败；取消派单清空。整车与试用车同一函数。请求头 X-Data-Scope：ALL / TRIAL_ONLY / DELIVERY_ONLY（后者仅预留）。",
+    "version": "2.19.0"
   },
   "servers": [
     {
@@ -5049,7 +5049,7 @@
           "13 系统管理·角色"
         ],
         "summary": "角色功能权限目录",
-        "description": "需携带有效 ADMIN Bearer Token，并具有 roles:view 权限。传入 role_kind 时按角色端类型过滤权限模块；SUPER 返回全部模块。",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 roles:view 权限。传入 role_kind 时按角色端类型过滤权限模块；SUPER 返回全部模块。 响应另含 dimensions 数据权限维度目录（task_type、carrier_id、wait_dispatch_visible），BOOLEAN 维度附 noneLabel/noneDesc 供前端渲染「可见/不可见」两态。",
         "parameters": [
           {
             "name": "role_kind",
@@ -5856,7 +5856,7 @@
           "13 系统管理·角色"
         ],
         "summary": "保存角色数据权限",
-        "description": "需具有 roles:perm 权限。按维度提交 data_rules：业务类型 task_type、承运商运单 carrier_id；operator 支持 ALL（全部）/ IN（指定值）/ NONE（未配置，无该维度数据权限）。未提交的维度按 NONE 处理；承运商角色强制全部承运商范围。兼容旧版 carrier_all、carrier_ids、task_scope 入参。",
+        "description": "需具有 roles:perm 权限。按维度提交 data_rules：业务类型 task_type、承运商运单 carrier_id、待派单任务 wait_dispatch_visible（BOOLEAN，ALL=可见 / NONE=不可见，控制未分配承运商的待派单任务是否可见，落库 sys_role_data data_type=WAIT_DISPATCH）。operator 支持 ALL（全部）/ IN（指定值）/ NONE（未配置，无该维度数据权限）；BOOLEAN 维度仅 ALL/NONE。未提交的维度默认 ALL（不限制），前端配置弹窗始终全量提交。多角色账号按维度取并集（任一角色可见即可见）；承运商端/司机端账号待派单任务始终不可见；承运商角色强制全部承运商范围。兼容旧版 carrier_all、carrier_ids、task_scope 入参。",
         "parameters": [
           {
             "name": "id",
@@ -5918,6 +5918,26 @@
                             }
                           }
                         }
+                      },
+                      "wait_dispatch_visible": {
+                        "type": "object",
+                        "properties": {
+                          "operator": {
+                            "type": "string",
+                            "enum": [
+                              "ALL",
+                              "NONE"
+                            ],
+                            "description": "ALL=可见待派单任务，NONE=不可见（默认）"
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "BOOLEAN 维度无需值，传空数组"
+                          }
+                        }
                       }
                     }
                   }
@@ -5931,6 +5951,10 @@
                       ]
                     },
                     "carrier_id": {
+                      "operator": "ALL",
+                      "values": []
+                    },
+                    "wait_dispatch_visible": {
                       "operator": "ALL",
                       "values": []
                     }
