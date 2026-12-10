@@ -12,6 +12,17 @@ cd "$APP_DIR"
 DB_PASS=$(grep ^DB_PASSWORD= .env | cut -d= -f2-)
 DB_NAME=$(grep ^DB_NAME= .env | cut -d= -f2-)
 
+# 防覆盖保护：域名已切到备机时（故障切换期间），主机不得再向备机推旧数据
+# 代理模式下 dig 返回 CF 边缘 IP，须用 CF API 读记录里的真实回源 IP
+TOKEN=$(cat /opt/stp/scripts/.cf-token)
+CF_API=https://api.cloudflare.com/client/v4
+Z=$(curl -s -m 15 "$CF_API/zones?name=siqihan.site" -H "Authorization: Bearer $TOKEN" | python3 -c "import json,sys; print(json.load(sys.stdin)['result'][0]['id'])")
+CUR_IP=$(curl -s -m 15 "$CF_API/zones/$Z/dns_records?type=A&name=www.siqihan.site" -H "Authorization: Bearer $TOKEN" | python3 -c "import json,sys; print(json.load(sys.stdin)['result'][0]['content'])")
+if [ "$CUR_IP" != "1.15.102.131" ]; then
+  echo "$(date '+%F %T') skip sync: domain points to ${CUR_IP:-unknown}"
+  exit 0
+fi
+
 DUMP=/tmp/stp_sync.sql.gz
 mysqldump -h127.0.0.1 -uroot -p"$DB_PASS" \
   --single-transaction --routines --triggers --default-character-set=utf8mb4 \
