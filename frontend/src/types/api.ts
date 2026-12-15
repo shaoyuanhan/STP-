@@ -349,6 +349,9 @@ export interface SystemLogEntry {
   bizType: string
   bizTypeLabel: string
   bizNo?: string | null
+  taskType?: string | null
+  taskTypeLabel?: string | null
+  vin?: string | null
   sourceSystem: string
   sourceSystemLabel: string
   targetSystem: string

@@ -49,6 +49,10 @@
       "name": "11 系统管理·操作日志"
     },
     {
+      "name": "11 系统管理·系统日志",
+      "description": "外呼＋入站＋平台操作三侧合并的统一系统日志，按业务单号检索全链路调用"
+    },
+    {
       "name": "12 外部接口·承运商通用"
     },
     {
@@ -3142,11 +3146,11 @@
           "400": {
             "description": "A0001 参数校验失败（applyNo/customerName/deliveryAddress/vehicles/vin/orderNo/factory/storageLocation/shipLocation 缺失或格式错误，或 customerExpectedPickupTime 格式错误；本次申请内订单号重复）"
           },
-          "409": {
-            "description": "C0001 发运申请号已下发过，或订单号已存在（幂等拦截），返回冲突的订单号与任务单号"
-          },
           "404": {
             "description": "D0002 显式传入的默认承运商编码不存在或已停用"
+          },
+          "409": {
+            "description": "C0001 发运申请号已下发过，或订单号已存在（幂等拦截），返回冲突的订单号与任务单号"
           }
         }
       }
@@ -6264,6 +6268,188 @@
           }
         }
       }
+    },
+    "/api/systemLogs": {
+      "get": {
+        "tags": [
+          "11 系统管理·系统日志"
+        ],
+        "summary": "系统日志分页列表（GET）",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 outboundRecords:view 权限。 外呼＋入站＋平台操作三侧合并，按业务单号可检索该单全链路调用；条目含关联任务业务类型与 VIN。",
+        "parameters": [
+          {
+            "name": "direction",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "OUTBOUND",
+                "INBOUND",
+                "INTERNAL"
+              ]
+            },
+            "description": "方向；缺省合并三侧"
+          },
+          {
+            "name": "biz_no",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "业务单号，模糊匹配"
+          },
+          {
+            "name": "biz_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "业务类型编码，精确匹配"
+          },
+          {
+            "name": "source_system",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "STP",
+                "CRM",
+                "SHIQIAO",
+                "WMS"
+              ]
+            }
+          },
+          {
+            "name": "target_system",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "STP",
+                "CRM",
+                "SHIQIAO",
+                "WMS"
+              ]
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "结果状态"
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "关键字模糊匹配"
+          },
+          {
+            "name": "start_time",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "调用时间起"
+          },
+          {
+            "name": "end_time",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "调用时间止（含当日）"
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "desc"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 SystemLog"
+          }
+        }
+      }
+    },
+    "/api/systemLogs/queryPage": {
+      "post": {
+        "tags": [
+          "11 系统管理·系统日志"
+        ],
+        "summary": "系统日志分页查询（POST）",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 outboundRecords:view 权限。 与 GET 列表同口径，条件走请求体，snake_case/camelCase 均接受。",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SystemLogQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功，data 为 {list,total,page,size}，list 元素结构见 SystemLog"
+          }
+        }
+      }
+    },
+    "/api/systemLogs/operations/{id}": {
+      "get": {
+        "tags": [
+          "11 系统管理·系统日志"
+        ],
+        "summary": "平台操作日志详情",
+        "description": "需携带有效 ADMIN Bearer Token，并具有 outboundRecords:view 权限。 按 ID 返回单条平台操作（INTERNAL）日志详情。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功，data 为平台操作日志详情（camelCase）"
+          },
+          "404": {
+            "description": "D0002 平台操作日志不存在"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6834,6 +7020,230 @@
               "type": "integer"
             },
             "title": "承运商ID列表"
+          }
+        }
+      },
+      "SystemLog": {
+        "type": "object",
+        "description": "统一系统日志条目（camelCase）。direction=OUTBOUND 外呼／INBOUND 入站／INTERNAL 平台操作。外呼侧带重试字段，入站/平台侧带 apiPath/apiName/duration/sourceIp。taskType/taskTypeLabel/vin 由业务单号关联发运任务与车辆带出，无关联时为 null。",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "OUTBOUND",
+              "INBOUND",
+              "INTERNAL"
+            ]
+          },
+          "directionLabel": {
+            "type": "string",
+            "nullable": true,
+            "description": "方向中文：外呼／入站／平台操作"
+          },
+          "bizType": {
+            "type": "string",
+            "nullable": true,
+            "description": "业务类型编码"
+          },
+          "bizTypeLabel": {
+            "type": "string",
+            "nullable": true,
+            "description": "业务类型中文名"
+          },
+          "bizNo": {
+            "type": "string",
+            "nullable": true,
+            "description": "业务单号"
+          },
+          "taskType": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "TRIAL",
+              "DELIVERY",
+              null
+            ],
+            "description": "关联任务的业务类型：TRIAL 试用车／DELIVERY 整车销售；无关联为 null"
+          },
+          "taskTypeLabel": {
+            "type": "string",
+            "nullable": true,
+            "description": "任务业务类型中文：试用车／整车销售；无关联为 null"
+          },
+          "vin": {
+            "type": "string",
+            "nullable": true,
+            "description": "关联车辆 VIN；无关联为 null"
+          },
+          "sourceSystem": {
+            "type": "string",
+            "nullable": true
+          },
+          "sourceSystemLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "targetSystem": {
+            "type": "string",
+            "nullable": true
+          },
+          "targetSystemLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "resultStatus": {
+            "type": "string",
+            "nullable": true,
+            "description": "外呼 WAIT/SUCCESS/FAIL；入站/平台 SUCCESS/FAIL"
+          },
+          "resultStatusLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "errorText": {
+            "type": "string",
+            "nullable": true,
+            "description": "失败原因/最近错误"
+          },
+          "createAt": {
+            "type": "string",
+            "nullable": true,
+            "description": "调用时间"
+          },
+          "createName": {
+            "type": "string",
+            "nullable": true,
+            "description": "操作人/创建人"
+          },
+          "retryCount": {
+            "type": "integer",
+            "nullable": true,
+            "description": "外呼已重试次数；非外呼为 null"
+          },
+          "maxRetryCount": {
+            "type": "integer",
+            "nullable": true,
+            "description": "外呼最大自动重试次数；非外呼为 null"
+          },
+          "nextRetryTime": {
+            "type": "string",
+            "nullable": true,
+            "description": "外呼下次重试时间；非外呼为 null"
+          },
+          "requestUrl": {
+            "type": "string",
+            "nullable": true,
+            "description": "外呼请求地址；非外呼为 null"
+          },
+          "canRetry": {
+            "type": "boolean",
+            "description": "是否可人工重试（仅外呼达上限失败时为 true）"
+          },
+          "retryDisabledReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "不可重试原因"
+          },
+          "apiPath": {
+            "type": "string",
+            "nullable": true,
+            "description": "入站接口路径；非入站为 null"
+          },
+          "apiName": {
+            "type": "string",
+            "nullable": true,
+            "description": "入站接口中文名/平台操作业务名"
+          },
+          "duration": {
+            "type": "integer",
+            "nullable": true,
+            "description": "入站/平台耗时（ms）；外呼为 null"
+          },
+          "sourceIp": {
+            "type": "string",
+            "nullable": true,
+            "description": "入站来源 IP"
+          }
+        }
+      },
+      "SystemLogQuery": {
+        "type": "object",
+        "description": "系统日志查询条件，snake_case 与 camelCase 均接受。direction 指定时只查对应一侧，缺省合并三侧。",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "OUTBOUND",
+              "INBOUND",
+              "INTERNAL"
+            ],
+            "description": "方向；缺省合并三侧"
+          },
+          "bizNo": {
+            "type": "string",
+            "description": "业务单号，模糊匹配，检索该单全链路"
+          },
+          "bizType": {
+            "type": "string",
+            "description": "业务类型编码，精确匹配"
+          },
+          "sourceSystem": {
+            "type": "string",
+            "enum": [
+              "STP",
+              "CRM",
+              "SHIQIAO",
+              "WMS"
+            ],
+            "description": "来源系统"
+          },
+          "targetSystem": {
+            "type": "string",
+            "enum": [
+              "STP",
+              "CRM",
+              "SHIQIAO",
+              "WMS"
+            ],
+            "description": "目标系统"
+          },
+          "result": {
+            "type": "string",
+            "description": "结果状态：外呼 WAIT/SUCCESS/FAIL；入站/平台 SUCCESS/FAIL"
+          },
+          "keyword": {
+            "type": "string",
+            "description": "关键字模糊匹配（单号/地址/错误等）"
+          },
+          "startTime": {
+            "type": "string",
+            "example": "2026-12-01",
+            "description": "调用时间起（含）"
+          },
+          "endTime": {
+            "type": "string",
+            "example": "2026-12-31",
+            "description": "调用时间止（含当日）"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "desc"
+          },
+          "page": {
+            "type": "integer",
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "default": 10,
+            "maximum": 100
           }
         }
       }

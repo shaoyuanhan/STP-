@@ -39,6 +39,8 @@ Cloudflare API Token 存放于两机 `/opt/stp/scripts/.cf-token`（chmod 600，
 代码变更需**两机都部署**（数据由 cron 自动同步，代码不会）：
 
 1. 主机：同步 `backend/src` 等变更 → `pm2 restart stp-backend`；前端变更则切换 `frontend/dist`。
+   - **云端前端构建须带隐藏开关**（暂时隐藏「发运地点管理」「承运商月报」菜单，本机开发不隐藏）：
+     `VITE_HIDE_MENU=/pickup-points,/carrier-report npm run build`。恢复显示时去掉该环境变量重新构建部署即可。
 2. 备机：同样操作（可从主机 `/opt/stp` 拉取，主机→备机 SSH 已互信；备机→主机方向受限）。
 3. 接口变更同步更新 `docs/openapi.json` 并推送 GitHub。
 

@@ -340,7 +340,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
     render: (row) => directionTag(row.direction),
   },
   {
-    title: '业务类型',
+    title: '操作类型',
     key: 'bizTypeLabel',
     width: 165,
     render: (row) => bizTypeLabel(row.bizType),
@@ -351,6 +351,19 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
     width: 145,
     ellipsis: { tooltip: true },
     render: (row) => row.bizNo || '-',
+  },
+  {
+    title: '业务类型',
+    key: 'taskTypeLabel',
+    width: 110,
+    render: (row) => row.taskTypeLabel || '-',
+  },
+  {
+    title: 'VIN',
+    key: 'vin',
+    width: 190,
+    ellipsis: { tooltip: true },
+    render: (row) => row.vin || '-',
   },
   {
     title: '来源系统',
@@ -478,7 +491,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
       <QueryField label="业务单号">
         <n-input v-model:value="filters.biz_no" clearable placeholder="任务单号，检索该单全链路调用" @keyup.enter="search" />
       </QueryField>
-      <QueryField label="接口名称（业务类型）">
+      <QueryField label="接口名称">
         <n-select v-model:value="filters.biz_type" :options="bizTypeOptions" clearable placeholder="全部接口" />
       </QueryField>
       <QueryField label="结果">
@@ -520,7 +533,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
           <template v-if="detailDirection === 'OUTBOUND' && outboundDetail">
             <DetailSection title="调用信息" :column="2">
               <n-descriptions-item label="方向">外呼</n-descriptions-item>
-              <n-descriptions-item label="业务类型">{{ bizTypeLabel(outboundDetail.bizType) }}</n-descriptions-item>
+              <n-descriptions-item label="操作类型">{{ bizTypeLabel(outboundDetail.bizType) }}</n-descriptions-item>
               <n-descriptions-item label="业务单号">{{ outboundDetail.bizNo }}</n-descriptions-item>
               <n-descriptions-item label="来源系统">STP</n-descriptions-item>
               <n-descriptions-item label="目标系统">{{ systemLabel(outboundDetail.targetSystem) }}</n-descriptions-item>
@@ -560,7 +573,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
               <n-descriptions-item label="目标系统">STP</n-descriptions-item>
               <n-descriptions-item label="接口">{{ inboundDetail.apiName || '-' }}</n-descriptions-item>
               <n-descriptions-item label="接口路径">{{ inboundDetail.apiPath }}</n-descriptions-item>
-              <n-descriptions-item label="业务类型">{{ inboundDetail.bizTypeLabel || bizTypeLabel(inboundDetail.bizType) }}</n-descriptions-item>
+              <n-descriptions-item label="操作类型">{{ inboundDetail.bizTypeLabel || bizTypeLabel(inboundDetail.bizType) }}</n-descriptions-item>
               <n-descriptions-item label="业务单号">{{ inboundDetail.bizNo || '-' }}</n-descriptions-item>
               <n-descriptions-item label="结果">
                 <n-tag :type="INBOUND_RESULT_META[inboundDetail.resultStatus].type" size="small" :bordered="false">
@@ -593,7 +606,7 @@ const columns = computed<DataTableColumns<SystemLogEntry>>(() => [
             <DetailSection title="操作信息" :column="2">
               <n-descriptions-item label="方向">平台操作</n-descriptions-item>
               <n-descriptions-item label="操作人">{{ operationDetail.operator || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="业务类型">{{ operationDetail.bizTypeLabel || bizTypeLabel(operationDetail.bizType) }}</n-descriptions-item>
+              <n-descriptions-item label="操作类型">{{ operationDetail.bizTypeLabel || bizTypeLabel(operationDetail.bizType) }}</n-descriptions-item>
               <n-descriptions-item label="业务单号">{{ operationDetail.bizNo || '-' }}</n-descriptions-item>
               <n-descriptions-item label="结果">
                 <n-tag :type="INTERNAL_RESULT_META[operationDetail.resultStatus].type" size="small" :bordered="false">

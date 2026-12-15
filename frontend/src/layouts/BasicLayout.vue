@@ -176,7 +176,13 @@ const CARRIER_MENU: MenuGroup[] = [
 const isCarrierAccount = computed(() => String(session.user.role).startsWith('CARRIER'))
 const homePath = isCarrierAccount.value ? '/portal/carrier/tasks' : '/dashboard'
 
+// 云端演示环境暂时隐藏部分菜单：构建时注入 VITE_HIDE_MENU（逗号分隔路径），本机开发不注入则全部显示
+const HIDDEN_MENU_PATHS = new Set(
+  String(import.meta.env.VITE_HIDE_MENU ?? '').split(',').map((p) => p.trim()).filter(Boolean),
+)
+
 function allowed(item: MenuLeaf, granted?: string[] | null) {
+  if (HIDDEN_MENU_PATHS.has(item.path)) return false
   if (!item.perm) return true
   return Array.isArray(granted) && granted.includes(item.perm)
 }

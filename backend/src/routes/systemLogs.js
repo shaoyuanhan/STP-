@@ -283,6 +283,7 @@ function decorate(row) {
   }
   record.directionLabel = DIRECTION_LABELS[record.direction] || record.direction;
   record.bizTypeLabel = BIZ_TYPE_LABELS[record.bizType] || record.bizType;
+  record.taskTypeLabel = record.taskType ? (record.taskType === 'TRIAL' ? '试用车' : '整车销售') : null;
   record.sourceSystemLabel = systemLabel(record.sourceSystem);
   record.targetSystemLabel = systemLabel(record.targetSystem);
   record.resultStatusLabel = outbound
@@ -301,7 +302,13 @@ async function listSystemLogs(req, res) {
   const direction = String(input.order).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
   const totalRows = await query(`SELECT COUNT(*) AS n FROM (${sql}) AS t`, params);
   const rows = await query(
-    `SELECT * FROM (${sql}) AS t ORDER BY create_at ${direction}, id ${direction} LIMIT ? OFFSET ?`,
+    `SELECT u.*, t.task_type AS task_type, v.vin AS vin
+     FROM (${sql}) AS u
+     LEFT JOIN shipping_task t
+       ON t.deleted = 0
+      AND (t.task_no = u.biz_no OR t.apply_no = u.biz_no OR t.order_no = u.biz_no OR t.transport_no = u.biz_no)
+     LEFT JOIN shipping_task_vehicle v ON v.task_id = t.id AND v.deleted = 0
+     ORDER BY u.create_at ${direction}, u.id ${direction} LIMIT ? OFFSET ?`,
     [...params, size, offset]
   );
   ok(res, pageData(rows.map(decorate), Number(totalRows[0].n), page, size));
