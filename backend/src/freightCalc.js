@@ -69,7 +69,7 @@ function normalizeFreightRules(rawRules) {
       throw errParam(`第 ${idx + 1} 档截止里程必须大于起始里程`);
     }
     if (!Number.isFinite(price) || price <= 0) {
-      throw errParam(`第 ${idx + 1} 档上游单价必须为大于 0 的数字`);
+      throw errParam(`第 ${idx + 1} 档单价必须为大于 0 的数字`);
     }
     return {
       min_mileage: Number(min.toFixed(2)),

@@ -131,18 +131,13 @@ async function handleSave() {
         <thead>
           <tr>
             <th style="width: 56px; text-align: center">序号</th>
-            <th>起始里程 (km)</th>
-            <th>截止里程 (km, 留空=以上)</th>
-            <th>上游单价 (元/km)</th>
+            <th>起始里程（km）</th>
+            <th>截止里程（km，留空=以上）</th>
+            <th>单价（元/km）</th>
             <th style="width: 72px; text-align: center">操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-if="!rules.length">
-            <td colspan="5" style="text-align: center; color: #8c8c8c; padding: 20px">
-              暂未配置计费标准，可点击上方「套用默认阶梯模板」或「新增区间」
-            </td>
-          </tr>
           <tr v-for="(row, index) in rules" :key="index">
             <td style="text-align: center">{{ index + 1 }}</td>
             <td>
