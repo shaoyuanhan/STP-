@@ -41,10 +41,20 @@ const props = withDefaults(
 
 const resolvedColumn = computed(() => props.column)
 const resolvedLabelStyle = computed(() => props.labelStyle)
+const resolvedLabelWidth = computed(() => {
+  const w = props.labelStyle?.width
+  if (typeof w === 'number') return `${w}px`
+  if (typeof w === 'string' && w.trim()) return w.trim()
+  return '136px'
+})
+const sectionVars = computed(() => ({
+  '--detail-col-count': String(Math.max(1, props.column)),
+  '--detail-label-width': resolvedLabelWidth.value,
+}))
 </script>
 
 <template>
-  <section class="detail-section">
+  <section class="detail-section" :style="sectionVars">
     <div class="detail-section__header">
       <span class="detail-section__bar"></span>
       <h3 class="detail-section__title">{{ title }}</h3>
@@ -94,12 +104,13 @@ const resolvedLabelStyle = computed(() => props.labelStyle)
 }
 
 .detail-section :deep(.n-descriptions-table) {
-  table-layout: fixed;
   width: 100%;
+  table-layout: auto;
 }
 
 .detail-section :deep(.n-descriptions-table-header),
 .detail-section :deep(.n-descriptions-item__label) {
+  width: var(--detail-label-width);
   color: #666666 !important;
   font-size: 14px;
   white-space: nowrap;
@@ -108,6 +119,10 @@ const resolvedLabelStyle = computed(() => props.labelStyle)
 .detail-section :deep(.n-descriptions-table-content) {
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+.detail-section :deep(.n-descriptions-table-content[colspan='1']) {
+  width: calc((100% / var(--detail-col-count)) - var(--detail-label-width));
 }
 
 .detail-section__extra {
