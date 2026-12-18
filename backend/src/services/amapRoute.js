@@ -139,7 +139,7 @@ async function resolveOrigin(input) {
  * 已完结、未出库且无轨迹、或缺起点/终点时 km 为 null 且 definitive。
  */
 async function fetchRemainingKm(input) {
-  if (input.status === 'FINISHED') return { km: null, definitive: true };
+  if (['FINISHED', 'CANCELLED', 'ABNORMAL_END'].includes(input.status)) return { km: null, definitive: true };
 
   const origin = await resolveOrigin(input);
   if (!origin) return { km: null, definitive: true };

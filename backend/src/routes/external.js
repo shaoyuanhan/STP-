@@ -35,7 +35,7 @@ const { applyManualPickup } = require('../services/manualTaskPickup');
 const { applyTrialPickup } = require('../services/trialTaskPickup');
 const { pushEsignCreate } = require('../services/esignCreate');
 const {
-  VDM_ACCEPT_PUSH, VDM_ARRIVE_PUSH, VDM_PHOTOS_PUSH, VDM_STATUS_PUSH,
+  VDM_ACCEPT_PUSH, VDM_ARRIVE_PUSH, VDM_PHOTOS_PUSH, VDM_STATUS_PUSH, VDM_ABNORMAL_END_PUSH,
   isVdmTask, insertVdmOutbound, dispatchVdmOutbound,
 } = require('../services/vdmOutbound');
 const { buildSQDispatchPayload } = require('../services/sqDispatch');
@@ -188,7 +188,12 @@ function cancelRule(status) {
       return { cancellable: false, message: '承运商已接单，需联系承运商取消接单后再同步取消', done: false };
     case 'CANCELLED':
       return { cancellable: false, message: '该任务已取消，无需重复操作', done: true };
-    default: // OUTBOUND / PICKED / IN_TRANSIT / ARRIVED / FINISHED（已出库发运及之后）
+    case 'IN_TRANSIT':
+    case 'TERMINATING':
+      return { cancellable: false, message: '任务已在途产生运费，不可取消，请走异常结束流程', done: false };
+    case 'ABNORMAL_END':
+      return { cancellable: false, message: '该任务已异常结束，不可取消', done: false };
+    default: // OUTBOUND / PICKED / ARRIVED / FINISHED
       return { cancellable: false, message: '车辆已出库发运，不可取消', done: false };
   }
 }
@@ -1023,6 +1028,7 @@ router.post('/wms/outbound-status', wrap(async (req, res) => {
   ok(res, result, result.message);
 }));
 
+
 /* ======================= ⑩ 狮桥：司机信息同步（身份证号 UPSERT，支持单条/批量） ======================= */
 /**
  * 入参归一化：兼容 camelCase（狮桥标准）与 snake_case（内部管理接口同款）两种命名
@@ -1252,7 +1258,7 @@ router.post(['/tracking/report', '/sq/tracking/report'], wrap(async (req, res) =
     if (['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED'].includes(task.status)) {
       throw errState(`当前任务状态不允许上报位置（${task.status}），车辆尚未提车`);
     }
-    if (['ARRIVED', 'FINISHED', 'CANCELLED'].includes(task.status)) {
+    if (['ARRIVED', 'FINISHED', 'CANCELLED', 'ABNORMAL_END'].includes(task.status)) {
       throw errState(`当前任务状态不允许上报位置（${task.status}），运输已结束`);
     }
 
@@ -1897,25 +1903,30 @@ router.post(['/shipping-tasks/accept', '/sq/shipping-tasks/accept'], wrap(async 
   ok(res, result, result.message);
 }));
 
+
 router.post(['/shipping-tasks/cancel-accept', '/sq/shipping-tasks/cancel-accept'], wrap(async (req, res) => {
   const result = await runStatusAction(req, 'CANCEL_ACCEPT');
   ok(res, result, result.message);
 }));
+
 
 router.post(['/shipping-tasks/pickup', '/sq/shipping-tasks/pickup'], wrap(async (req, res) => {
   const result = await runStatusAction(req, 'PICKUP');
   ok(res, result, result.message);
 }));
 
+
 router.post(['/shipping-tasks/arrive', '/sq/shipping-tasks/arrive'], wrap(async (req, res) => {
   const result = await runStatusAction(req, 'ARRIVE');
   ok(res, result, result.message);
 }));
 
+
 router.post(['/shipping-tasks/finish', '/sq/shipping-tasks/finish'], wrap(async (req, res) => {
   const result = await runStatusAction(req, 'FINISH');
   ok(res, result, result.message);
 }));
+
 
 /**
  * 提车/到达照片按节点全量覆盖更新（支持所有任务类型；不向运输日志轴追加节点，历史记录由入站日志和原始节点留存）。
@@ -1936,8 +1947,8 @@ router.post(['/shipping-tasks/photos/update', '/sq/shipping-tasks/photos/update'
 
   const result = await withTransaction(async (conn) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
-    if (['FINISHED', 'CANCELLED'].includes(task.status)) {
-      throw errState(`当前任务状态为「${task.status}」，已完结或已取消的任务不允许更新照片`);
+    if (['FINISHED', 'CANCELLED', 'ABNORMAL_END'].includes(task.status)) {
+      throw errState(`当前任务状态为「${task.status}」，已完结、已取消或已异常结束的任务不允许更新照片`);
     }
     if (stage === 'PICKUP' && !['PICKED', 'OUTBOUND', 'IN_TRANSIT', 'ARRIVED'].includes(task.status)) {
       throw errState(`当前任务尚未提车（${task.status}），不可更新提车照片`);
@@ -1947,11 +1958,26 @@ router.post(['/shipping-tasks/photos/update', '/sq/shipping-tasks/photos/update'
     }
 
     const col = stage === 'PICKUP' ? 'pickup_photos' : 'arrive_photos';
+    const photosJson = JSON.stringify(photos);
     await conn.query(
       `UPDATE shipping_task
           SET ${col} = ?, version = version + 1, update_name = ?
         WHERE id = ? AND version = ?`,
-      [JSON.stringify(photos), operatorName, task.id, task.version],
+      [photosJson, operatorName, task.id, task.version],
+    );
+    // 同步覆盖日志轴中对应节点（PICKED / ARRIVED）的照片，不追加新日志节点
+    const targetStatus = stage === 'PICKUP' ? 'PICKED' : 'ARRIVED';
+    await conn.query(
+      `UPDATE task_status_log
+          SET photos = ?, update_name = ?
+        WHERE id = (
+          SELECT id FROM (
+            SELECT id FROM task_status_log
+             WHERE task_id = ? AND to_status = ?
+             ORDER BY id DESC LIMIT 1
+          ) AS latest_log
+        )`,
+      [photosJson, operatorName, task.id, targetStatus],
     );
 
     let vdmOutboundId = null;
@@ -1986,6 +2012,218 @@ router.post(['/shipping-tasks/photos/update', '/sq/shipping-tasks/photos/update'
       await dispatchVdmOutbound(result.vdmOutboundId);
     } catch (error) {
       console.error(`[VDM照片同步] ${result.taskNo} 失败：${error.message}`);
+    }
+  }
+  ok(res, result, result.message);
+}));
+
+/**
+ * 狮桥/司机端异常结束上报（路径 1 闭环 & 路径 2 手机端直通）。
+ * POST /api/external/shipping-tasks/abnormal-end（同时挂 /sq/shipping-tasks/abnormal-end）
+ * 允许状态：IN_TRANSIT / TERMINATING（ABNORMAL_END 幂等）
+ * 入参：taskNo/applyNo/orderNo, actualFreight(必填, >=0), reason(路径2必填), feeDesc, endTime, longitude, latitude, locationDesc, photos
+ * 结果：转终态 ABNORMAL_END、停拉轨迹、生成待对账运费单 YF、VDM 任务自动回传通知对应人。
+ */
+router.post(['/shipping-tasks/abnormal-end', '/sq/shipping-tasks/abnormal-end'], wrap(async (req, res) => {
+  const b = req.body || {};
+  const reportedFreight = assertAmount(b.actualFreight ?? b.abnormalFreight, { label: '异常产生运费 actualFreight', required: true });
+  const endTime = parseDateTime(b.endTime ?? b.abnormalEndTime, '异常结束时间 endTime');
+  assertNotFuture(endTime, '异常结束时间 endTime');
+  const photos = normalizePhotos(b.photos ?? b.abnormalEndPhotos);
+  const inputReason = cutStr(String(b.reason ?? b.abnormalEndReason ?? '').trim(), 500);
+  const feeDesc = cutStr(String(b.feeDesc ?? b.exceptionDesc ?? '').trim(), 500);
+  const operatorName = cutStr(String(b.operator ?? '').trim(), 64) || '狮桥物流';
+  const logSource = String(req.path || '').includes('/sq/') ? 'SQ' : 'SQ';
+
+  let newEndTrackId = null;
+  const result = await withTransaction(async (conn) => {
+    const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
+    if (!['IN_TRANSIT', 'TERMINATING', 'ABNORMAL_END'].includes(task.status)) {
+      throw errState(`当前任务状态为「${task.status}」，仅在途或终止确认中任务可上报异常结束`);
+    }
+    assertNotBefore(endTime, task.ship_time, { label: '异常结束时间', prevLabel: '提车发运时间' });
+
+    const finalReason = inputReason || task.abnormal_end_reason || '';
+    if (!finalReason) throw errParam('请填写异常结束原因 reason');
+
+    const [vehicleRows] = await conn.query(
+      'SELECT id, vin, internal_no, vehicle_owner FROM shipping_task_vehicle WHERE task_id = ? AND deleted = 0 ORDER BY id LIMIT 1',
+      [task.id],
+    );
+    const vehicle = vehicleRows[0] || {};
+
+    if (task.status === 'ABNORMAL_END') {
+      const [bills] = await conn.query('SELECT freight_no FROM freight_bill WHERE task_id = ? AND deleted = 0 LIMIT 1', [task.id]);
+      return {
+        taskNo: task.task_no,
+        status: 'ABNORMAL_END',
+        freightNo: bills[0]?.freight_no ?? null,
+        billCreated: false,
+        actualFreight: reportedFreight,
+        idempotent: true,
+        message: '异常结束重复回传，幂等返回',
+      };
+    }
+
+    const storedEndTime = endTime || nowStr();
+    const combinedDesc = cutStr(`[异常结束] ${finalReason}${feeDesc ? `；费用说明：${feeDesc}` : ''}`, 500);
+    const actuals = await buildArrivalActuals(task, {
+      longitude: b.longitude ?? b.endLongitude,
+      latitude: b.latitude ?? b.endLatitude,
+      locationDesc: b.locationDesc ?? b.endLocationDesc,
+      exceptionFee: 0,
+      exceptionDesc: combinedDesc,
+    }, true);
+    const actualCalc = await calcActualFreight(task.carrier_id, actuals.actualMileage, conn);
+    const actualCalcFreight = actualCalc?.plan_freight ?? null;
+    const upstreamPlanFreight = task.task_source === 'MANUAL' ? null : (task.crm_plan_freight ?? null);
+    const stpPlanFreight = task.plan_freight ?? null;
+
+    await conn.query(
+      `UPDATE shipping_task
+          SET status = 'ABNORMAL_END',
+              abnormal_end_reason = ?,
+              abnormal_end_time = ?,
+              abnormal_end_photos = COALESCE(?, abnormal_end_photos),
+              carrier_reported_freight = ?,
+              actual_calc_freight = ?,
+              actual_mileage = ?,
+              actual_start_address = ?,
+              actual_start_longitude = ?,
+              actual_start_latitude = ?,
+              actual_end_address = ?,
+              actual_end_longitude = ?,
+              actual_end_latitude = ?,
+              exception_desc = ?,
+              remaining_minutes = NULL,
+              delay_minutes = NULL,
+              version = version + 1,
+              update_name = ?
+        WHERE id = ? AND version = ?`,
+      [
+        finalReason,
+        storedEndTime,
+        photos ? JSON.stringify(photos) : null,
+        reportedFreight,
+        actualCalcFreight,
+        actuals.actualMileage,
+        actuals.actualStartAddress,
+        actuals.actualStartLongitude,
+        actuals.actualStartLatitude,
+        actuals.actualEndAddress,
+        actuals.actualEndLongitude,
+        actuals.actualEndLatitude,
+        combinedDesc,
+        operatorName,
+        task.id,
+        task.version,
+      ],
+    );
+
+    if (actuals.actualEndLongitude != null && actuals.actualEndLatitude != null) {
+      const [insertedTrack] = await conn.query(
+        `INSERT INTO transport_track
+          (task_id, task_no, transport_no, longitude, latitude, location_desc, speed, report_time, create_name, update_name)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+        [
+          task.id, task.task_no, task.transport_no,
+          actuals.actualEndLongitude, actuals.actualEndLatitude, actuals.actualEndAddress,
+          storedEndTime, operatorName, operatorName,
+        ],
+      );
+      newEndTrackId = insertedTrack.insertId;
+    }
+
+    await writeStatusLog(conn, {
+      taskId: task.id,
+      taskNo: task.task_no,
+      fromStatus: task.status,
+      toStatus: 'ABNORMAL_END',
+      source: logSource,
+      operator: operatorName,
+      photos,
+      remark: cutStr(`任务异常结束，上报运费 ¥${reportedFreight.toFixed(2)}${actuals.actualMileage != null ? `，实际里程 ${actuals.actualMileage} km` : ''}；原因：${finalReason}${feeDesc ? `（${feeDesc}）` : ''}`, 255),
+    });
+
+    // 生成待对账运费单（FOR UPDATE 幂等）
+    let freightNo = null;
+    let billCreated = false;
+    const [bills] = await conn.query('SELECT * FROM freight_bill WHERE task_id = ? AND deleted = 0 FOR UPDATE', [task.id]);
+    if (bills.length) {
+      freightNo = bills[0].freight_no;
+    } else {
+      freightNo = await nextSeq('YF', conn);
+      await conn.query(
+        `INSERT INTO freight_bill
+          (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
+           actual_mileage, actual_start_address, actual_end_address,
+           upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, pending_freight, actual_freight,
+           exception_fee, exception_desc, reconcile_status, create_name, update_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
+        [
+          freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
+          task.pickup_address || task.ship_location, actuals.actualEndAddress || task.delivery_address || task.delivery_area,
+          task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+          upstreamPlanFreight, stpPlanFreight, task.plan_freight, reportedFreight, actualCalcFreight, reportedFreight, null,
+          combinedDesc, operatorName, operatorName,
+        ],
+      );
+      billCreated = true;
+    }
+
+    let vdmOutboundId = null;
+    if (isVdmTask(task)) {
+      vdmOutboundId = await insertVdmOutbound(conn, {
+        bizType: VDM_ABNORMAL_END_PUSH,
+        taskNo: task.task_no,
+        carrierId: task.carrier_id,
+        payload: {
+          event: 'ABNORMAL_END',
+          notify: true,
+          taskNo: task.task_no,
+          applyNo: task.apply_no || null,
+          vin: vehicle.vin || null,
+          internalNo: vehicle.internal_no || null,
+          abnormalEndTime: storedEndTime,
+          abnormalEndReason: finalReason,
+          feeDesc: feeDesc || null,
+          actualFreight: reportedFreight,
+          actualMileage: actuals.actualMileage ?? null,
+          actualEndAddress: actuals.actualEndAddress || null,
+          photos: photos || [],
+          applicantName: task.applicant_name || null,
+          applicantId: task.applicant_id || null,
+          vehicleOwner: vehicle.vehicle_owner || null,
+          receiverName: task.receiver_name || null,
+          receiverPhone: task.receiver_phone || null,
+        },
+      });
+    }
+
+    return {
+      taskNo: task.task_no,
+      status: 'ABNORMAL_END',
+      freightNo,
+      billCreated,
+      actualFreight: reportedFreight,
+      actualMileage: actuals.actualMileage,
+      vdmOutboundId,
+      message: `异常结束确认成功${billCreated ? `，已生成待对账运费单 ${freightNo}` : `，运费单 ${freightNo} 已存在`}`,
+    };
+  });
+
+  if (newEndTrackId) {
+    try {
+      await planTrackRoute(newEndTrackId);
+    } catch (error) {
+      console.error(`[轨迹路线] 异常结束点 ${newEndTrackId} 规划失败：${error.message}`);
+    }
+  }
+  if (result?.vdmOutboundId) {
+    try {
+      await dispatchVdmOutbound(result.vdmOutboundId);
+    } catch (error) {
+      console.error(`[VDM异常结束通知] ${result.taskNo} 失败：${error.message}`);
     }
   }
   ok(res, result, result.message);

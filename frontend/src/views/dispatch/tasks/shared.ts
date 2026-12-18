@@ -49,6 +49,8 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   ARRIVED: '已到达',
   FINISHED: '已完结',
   CANCELLED: '已取消',
+  TERMINATING: '终止确认中',
+  ABNORMAL_END: '异常结束',
 }
 
 /** 统一描述接口错误（供派单/取消派单/改派等操作的 D0001 乐观锁冲突判断） */

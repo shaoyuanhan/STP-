@@ -46,6 +46,7 @@ function allowedActions(taskOrStatus) {
   if (POST_PICKUP_DEST_EDIT_STATUSES.has(status)) actions.push('EDIT_DELIVERY');
   if (status === 'WAIT_DISPATCH' && source === 'MANUAL') actions.push('CANCEL_TASK', 'EDIT_TASK');
   if (status === 'DISPATCHED') actions.push('CANCEL_DISPATCH', 'REASSIGN');
+  if (status === 'IN_TRANSIT') actions.push('ABNORMAL_END');
   return actions;
 }
 
@@ -144,6 +145,8 @@ const TASK_STATUS_BY_CODE = {
   7: 'ARRIVED',
   8: 'FINISHED',
   9: 'CANCELLED',
+  10: 'TERMINATING',
+  11: 'ABNORMAL_END',
 };
 
 function taskQuery(req) {
@@ -216,6 +219,8 @@ const TASK_STATUS_LABELS = {
   ARRIVED: '已到达',
   FINISHED: '已完结',
   CANCELLED: '已取消',
+  TERMINATING: '终止确认中',
+  ABNORMAL_END: '异常结束',
 };
 
 /** 导出列（与列表展示一致） */
@@ -1152,6 +1157,89 @@ router.post('/:id/cancel', wrap(async (req, res) => {
     });
   }
   ok(res, result, result.idempotent ? '该任务已取消' : '手工任务已取消');
+}));
+
+/**
+ * 路径 1：STP 调度发起在途异常结束（IN_TRANSIT → TERMINATING），通知狮桥回传实际产生运费。
+ * 狮桥回传运费后由 /api/external/shipping-tasks/abnormal-end 推进到终态 ABNORMAL_END 并生成待对账运费单。
+ */
+router.post('/:id/abnormal-end', wrap(async (req, res) => {
+  const access = await requirePerm(req, 'tasks:cancel');
+  const operator = access.accountName || operatorNameOf(req);
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) throw errParam('任务 ID 不正确');
+  const reason = cutStr(String(req.body?.reason ?? '').trim(), 500);
+  if (!reason) throw errParam('请填写异常结束原因');
+
+  const result = await withTransaction(async (conn) => {
+    const task = await lockTask(conn, id);
+    assertTaskInScope(req, task);
+    assertVersion(task, req.body?.version);
+    if (task.status === 'TERMINATING') {
+      return { task_id: task.id, task_no: task.task_no, status: 'TERMINATING', version: Number(task.version), idempotent: true };
+    }
+    if (task.status !== 'IN_TRANSIT') {
+      throw errState(`当前任务状态为「${TASK_STATUS_LABELS[task.status] || task.status}」，仅在途任务可发起异常结束`);
+    }
+
+    await conn.query(
+      `UPDATE shipping_task
+          SET status = 'TERMINATING', abnormal_end_reason = ?, version = version + 1, update_name = ?
+        WHERE id = ? AND version = ?`,
+      [reason, operator, task.id, task.version],
+    );
+    await writeStatusLog(conn, {
+      taskId: task.id,
+      taskNo: task.task_no,
+      fromStatus: 'IN_TRANSIT',
+      toStatus: 'TERMINATING',
+      source: 'STP',
+      operator,
+      remark: `发起在途异常结束，已通知承运商回传产生运费：${reason}`,
+    });
+
+    const outboundPayload = {
+      event: 'ABNORMAL_END_REQUEST',
+      taskNo: task.task_no,
+      transportNo: task.transport_no || null,
+      applyNo: task.apply_no || null,
+      reason,
+      operator,
+    };
+    await conn.query(
+      `INSERT INTO outbound_retry_record
+        (biz_type, biz_no, target_system, request_url, request_body, response_body,
+         retry_count, max_retry_count, next_retry_time, status, carrier_id, create_name, update_name)
+       VALUES ('TASK_ABNORMAL_END_PUSH_SQ', ?, 'SQ', NULL, ?, ?, 0, 5, NULL, 'SUCCESS', ?, ?, ?)`,
+      [
+        task.task_no,
+        JSON.stringify(outboundPayload),
+        JSON.stringify({ code: '00000', message: '已同步狮桥异常终止通知，等待回传运费' }),
+        task.carrier_id || null,
+        operator,
+        operator,
+      ],
+    );
+
+    return {
+      task_id: task.id,
+      task_no: task.task_no,
+      status: 'TERMINATING',
+      version: Number(task.version) + 1,
+      idempotent: false,
+    };
+  });
+
+  if (!result.idempotent) {
+    void logRequestOperation(req, {
+      bizType: 'TASK_ABNORMAL_END',
+      bizName: '发起在途异常结束',
+      bizNo: result.task_no,
+      operator,
+      responseBody: result,
+    });
+  }
+  ok(res, result, result.idempotent ? '已发起异常结束，等待承运商回传运费' : '已通知承运商异常结束，等待回传产生运费');
 }));
 
 module.exports = router;

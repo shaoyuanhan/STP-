@@ -92,6 +92,13 @@ export function cancelManualTask(
   return postEnvelope(`/shipping-tasks/${id}/cancel`, payload)
 }
 
+export function abnormalEndTask(
+  id: number,
+  payload: { version: number; reason: string },
+): Promise<ApiEnvelope<{ task_id: number; task_no: string; status: string; version: number }>> {
+  return postEnvelope(`/shipping-tasks/${id}/abnormal-end`, payload)
+}
+
 /** 手工任务编辑 payload（仅待派单；VIN 只读，不传 vin） */
 export interface ManualTaskEditPayload {
   version: number

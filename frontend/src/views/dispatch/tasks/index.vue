@@ -25,7 +25,7 @@ import TaskCreateModal from './TaskCreateModal.vue'
 import { splitVins } from './shared'
 import { can } from '@/services/portal'
 import { listAllCarriers } from '@/services/carriers'
-import { exportShippingTasks, listShippingTasks, cancelManualTask } from '@/services/tasks'
+import { abnormalEndTask, exportShippingTasks, listShippingTasks, cancelManualTask } from '@/services/tasks'
 import { useDictionaryStore } from '@/stores/dictionary'
 import { useSessionStore } from '@/stores/session'
 import { dateOnly, datetime } from '@/utils/format'
@@ -293,6 +293,40 @@ function handleMoreAction(key: string | number, row: ShippingTaskListItem) {
   if (key === 'cancel-dispatch') openCancel(row)
   if (key === 'cancel-task') confirmCancelTask(row)
   if (key === 'edit-task') openEdit(row)
+  if (key === 'abnormal-end') openAbnormalEnd(row)
+}
+
+// ---------------- 在途异常结束弹窗（路径 1） ----------------
+const showAbnormalEndModal = ref(false)
+const abnormalEndRow = ref<ShippingTaskListItem | null>(null)
+const abnormalEndReason = ref('')
+const abnormalEndSubmitting = ref(false)
+
+function openAbnormalEnd(row: ShippingTaskListItem) {
+  abnormalEndRow.value = row
+  abnormalEndReason.value = ''
+  showAbnormalEndModal.value = true
+}
+
+async function submitAbnormalEnd() {
+  const row = abnormalEndRow.value
+  if (!row) return
+  const reason = abnormalEndReason.value.trim()
+  if (!reason) {
+    message.warning('请填写异常结束原因')
+    return
+  }
+  abnormalEndSubmitting.value = true
+  try {
+    const result = await abnormalEndTask(row.id, { version: row.version, reason })
+    message.success(result.message || '已通知承运商异常结束')
+    showAbnormalEndModal.value = false
+    refreshList()
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '操作失败')
+  } finally {
+    abnormalEndSubmitting.value = false
+  }
 }
 
 function confirmCancelTask(row: ShippingTaskListItem) {
@@ -355,6 +389,9 @@ function renderActions(row: ShippingTaskListItem) {
   }
   if (row.task_source === 'MANUAL' && row.status === 'WAIT_DISPATCH' && can('tasks:manual-cancel')) {
     moreOptions.push({ label: '取消任务', key: 'cancel-task' })
+  }
+  if (row.status === 'IN_TRANSIT' && can('tasks:cancel')) {
+    moreOptions.push({ label: '异常结束', key: 'abnormal-end' })
   }
   if (moreOptions.length) {
     buttons.push(
@@ -421,16 +458,16 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
   {
     title: '任务来源',
     key: 'task_source',
-    width: 88,
+    width: 96,
     render: (row) =>
       h(
         NTag,
         {
           size: 'small',
           bordered: false,
-          type: row.task_source === 'MANUAL' ? 'info' : row.task_source === 'VDM' ? 'success' : 'default',
+          type: row.task_source === 'MANUAL' ? 'info' : 'default',
         },
-        { default: () => (row.task_source === 'MANUAL' ? '手工' : row.task_source === 'VDM' ? 'VDM' : 'CRM') },
+        { default: () => (row.task_source === 'MANUAL' ? '手工创建' : row.task_source === 'VDM' ? 'VDM 下发' : 'CRM 下发') },
       ),
   },
   {
@@ -782,6 +819,38 @@ function refreshList() {
       @conflict="refreshList"
     />
 
+    <!-- 在途异常结束弹窗 -->
+    <n-modal
+      v-model:show="showAbnormalEndModal"
+      preset="card"
+      title="异常结束"
+      :style="{ width: '480px' }"
+      :mask-closable="false"
+    >
+      <n-form label-placement="left" :label-width="96" require-mark-placement="left">
+        <n-form-item label="任务单号">
+          <span>{{ abnormalEndRow?.task_no || '-' }}</span>
+        </n-form-item>
+        <n-form-item label="异常结束原因" required>
+          <n-input
+            v-model:value="abnormalEndReason"
+            type="textarea"
+            :rows="3"
+            maxlength="500"
+            show-count
+            placeholder="请输入异常结束原因"
+          />
+        </n-form-item>
+      </n-form>
+      <div class="abnormal-end-risk">终止后不可恢复，将通知承运商回传实际产生运费。</div>
+      <template #footer>
+        <div class="abnormal-end-footer">
+          <n-button @click="showAbnormalEndModal = false">取消</n-button>
+          <n-button type="error" :loading="abnormalEndSubmitting" @click="submitAbnormalEnd">确认异常结束</n-button>
+        </div>
+      </template>
+    </n-modal>
+
     <!-- 任务详情抽屉 -->
     <TaskDetailDrawer v-model:show="showDetailDrawer" :task-id="detailTaskId" />
   </div>
@@ -805,5 +874,18 @@ function refreshList() {
   white-space: normal;
   word-break: break-all;
   line-height: 1.5;
+}
+
+.abnormal-end-risk {
+  margin-left: 96px;
+  color: #d03050;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.abnormal-end-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 </style>

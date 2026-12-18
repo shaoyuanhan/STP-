@@ -88,22 +88,6 @@ const isTrial = computed(() => task.value?.task_type === 'TRIAL')
 const isValidation = computed(() => task.value?.task_type === 'VALIDATION')
 const isDelivery = computed(() => !isTrial.value && !isValidation.value)
 
-function parsePhotoList(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw.map((item) => String(item || '').trim()).filter(Boolean)
-  if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) return parsed.map((item) => String(item || '').trim()).filter(Boolean)
-    } catch {
-      return []
-    }
-  }
-  return []
-}
-
-const pickupPhotos = computed(() => parsePhotoList(task.value?.pickup_photos))
-const arrivePhotos = computed(() => parsePhotoList(task.value?.arrive_photos))
-
 function taskSourceLabel(source?: string | null): string {
   if (source === 'MANUAL') return '手工创建'
   if (source === 'VDM') return 'VDM 下发'
@@ -196,7 +180,9 @@ function formatDelay(value: unknown): string | null {
               <StatusTag type="task" :value="task.status" />
             </n-descriptions-item>
             <n-descriptions-item label="任务来源">
-              {{ taskSourceLabel(task.task_source) }}
+              <n-tag size="small" :bordered="false" :type="task.task_source === 'MANUAL' ? 'info' : 'default'">
+                {{ taskSourceLabel(task.task_source) }}
+              </n-tag>
             </n-descriptions-item>
             <n-descriptions-item label="业务类型">
               <n-tag size="small" :bordered="false" :type="taskTypeTagType(task.task_type)">
@@ -300,7 +286,13 @@ function formatDelay(value: unknown): string | null {
               <StatusTag type="timeliness" :value="task.timeliness" />
             </n-descriptions-item>
             <n-descriptions-item label="预计剩余时间">
-              {{ task.status === 'ARRIVED' || task.status === 'FINISHED' ? '已到达' : (formatRemaining(task.remaining_minutes) || '-') }}
+              {{
+                task.status === 'ARRIVED' || task.status === 'FINISHED'
+                  ? '已到达'
+                  : task.status === 'ABNORMAL_END'
+                    ? '已异常结束'
+                    : (formatRemaining(task.remaining_minutes) || '-')
+              }}
             </n-descriptions-item>
             <n-descriptions-item label="司机提车时间">
               {{ task.ship_time ? datetime(task.ship_time) : '-' }}
@@ -316,6 +308,12 @@ function formatDelay(value: unknown): string | null {
             </n-descriptions-item>
             <n-descriptions-item label="取消时间">
               {{ task.cancel_time ? datetime(task.cancel_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item v-if="task.abnormal_end_time || task.status === 'ABNORMAL_END'" label="异常结束时间">
+              {{ task.abnormal_end_time ? datetime(task.abnormal_end_time) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item v-if="task.abnormal_end_reason || task.status === 'TERMINATING' || task.status === 'ABNORMAL_END'" label="异常结束原因" :span="3">
+              <span class="pre-wrap">{{ task.abnormal_end_reason || '-' }}</span>
             </n-descriptions-item>
             <n-descriptions-item label="延期时间">
               {{ formatDelay(task.delay_minutes) || '-' }}
@@ -338,60 +336,25 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="实际终点" :span="3">
               {{ task.actual_end_address || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item v-if="pickupPhotos.length" label="提车照片" :span="3">
-              <n-image-group>
-                <div class="detail-photos">
-                  <n-image
-                    v-for="(url, idx) in pickupPhotos"
-                    :key="`pickup-${idx}-${url}`"
-                    :src="url"
-                    :width="68"
-                    :height="68"
-                    object-fit="cover"
-                  />
-                </div>
-              </n-image-group>
-            </n-descriptions-item>
-            <n-descriptions-item v-if="arrivePhotos.length" label="到达照片" :span="3">
-              <n-image-group>
-                <div class="detail-photos">
-                  <n-image
-                    v-for="(url, idx) in arrivePhotos"
-                    :key="`arrive-${idx}-${url}`"
-                    :src="url"
-                    :width="68"
-                    :height="68"
-                    object-fit="cover"
-                  />
-                </div>
-              </n-image-group>
-            </n-descriptions-item>
           </DetailSection>
 
           <!-- 承运信息 -->
           <DetailSection title="承运信息" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
-            <n-descriptions-item :label="isValidation ? '承运公司' : '承运商'">
+            <n-descriptions-item label="承运商">
               <span v-if="task.carrier_name">
                 {{ task.carrier_name }}<template v-if="task.carrier_code">（{{ task.carrier_code }}）</template>
               </span>
               <span v-else>-</span>
             </n-descriptions-item>
-            <n-descriptions-item :label="isValidation ? '运单号' : '承运单号'">{{ task.transport_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item :label="isValidation ? '司机预计提车时间' : '司机计划提车日期'">
-              {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item :label="isValidation ? '驾驶员姓名' : '司机'">{{ task.driver_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="isValidation || task.driver_license_no" label="驾驶证编号">
-              {{ task.driver_license_no || '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item :label="isValidation ? '驾驶员联系方式' : '司机电话'">
+            <n-descriptions-item label="司机">{{ task.driver_name || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="司机电话">
               {{ task.driver_phone ? formatPhone(task.driver_phone) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item
-              v-if="(isValidation && Number(task.transport_mode) === 2) || task.carrier_plate_no"
-              label="托运车牌号"
-              :span="3"
-            >
+            <n-descriptions-item label="承运单号">{{ task.transport_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item label="司机计划提车日期" :span="isValidation || task.carrier_plate_no ? 1 : 2">
+              {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item v-if="isValidation || task.carrier_plate_no" label="车牌号">
               {{ task.carrier_plate_no || '-' }}
             </n-descriptions-item>
           </DetailSection>
@@ -427,16 +390,5 @@ function formatDelay(value: unknown): string | null {
 .pre-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.detail-photos {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.detail-photos :deep(img) {
-  border-radius: 4px;
-  cursor: pointer;
 }
 </style>

@@ -16,7 +16,7 @@ const {
 const { ESIGN_CREATE_PUSH_CRM, postCrmEsign } = require('./esignCreate');
 const { VDM_BIZ_TYPES, postVdmCallback } = require('./vdmOutbound');
 
-const SQ_BIZ_TYPES = new Set(['TASK_PUSH_SQ', 'TASK_CANCEL_PUSH_SQ']);
+const SQ_BIZ_TYPES = new Set(['TASK_PUSH_SQ', 'TASK_CANCEL_PUSH_SQ', 'TASK_ABNORMAL_END_PUSH_SQ']);
 const RETRY_BACKOFF_MS = 5 * 60 * 1000;
 const inFlight = new Set();
 
@@ -78,6 +78,9 @@ async function simulateOutcome(record) {
   }
   if (record.biz_type === 'TASK_CANCEL_PUSH_SQ' && task.status !== 'CANCELLED') {
     return { success: false, message: '目标系统返回业务错误：发运任务未取消，不允许推送取消' };
+  }
+  if (record.biz_type === 'TASK_ABNORMAL_END_PUSH_SQ' && !['TERMINATING', 'ABNORMAL_END'].includes(task.status)) {
+    return { success: false, message: '目标系统返回业务错误：发运任务未发起异常结束，不允许推送' };
   }
   return { success: true, message: '目标系统已正常响应' };
 }

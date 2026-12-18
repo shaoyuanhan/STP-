@@ -63,6 +63,8 @@ const ALL_ENUMS = {
       { value: 'ARRIVED', label: '已到达' },
       { value: 'FINISHED', label: '已完结' },
       { value: 'CANCELLED', label: '已取消' },
+      { value: 'TERMINATING', label: '终止确认中' },
+      { value: 'ABNORMAL_END', label: '异常结束' },
     ],
     carrierStatus: [
       { value: 1, label: '合作中' },

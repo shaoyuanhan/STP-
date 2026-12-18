@@ -65,6 +65,8 @@ const TASK_STATUS_MAP: Record<TaskStatus, StatusDisplay> = {
   ARRIVED: { label: '已到达', color: 'orange' },
   FINISHED: { label: '已完结', color: 'green' },
   CANCELLED: { label: '已取消', color: 'red' },
+  TERMINATING: { label: '终止确认中', color: 'orange' },
+  ABNORMAL_END: { label: '异常结束', color: 'red' },
 }
 
 /** 准点情况（与后端 TIMELINESS_LABELS 一致） */

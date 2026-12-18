@@ -31,7 +31,7 @@ router.get('/', wrap(async (req, res) => {
   const esignWhere = [
     'e.deleted = 0',
     "e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已过期/已废弃')",
-    "(t.id IS NULL OR t.status <> 'CANCELLED')",
+    "(t.id IS NULL OR t.status NOT IN ('CANCELLED','ABNORMAL_END'))",
   ];
   const esignParams = [];
   if (!noEsignScope) applyTaskScope(req, esignWhere, esignParams, 't');

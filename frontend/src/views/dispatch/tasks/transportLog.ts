@@ -43,12 +43,15 @@ const RESULT_TITLES: Record<string, string> = {
   ARRIVED: '已到达',
   FINISHED: '已完结',
   CANCELLED: '已取消',
+  TERMINATING: '终止确认中',
+  ABNORMAL_END: '异常结束',
 }
 
 /** 来源在前。STP/CRM/WMS 用系统代号，与日志轴示例「来源：STP」一致 */
 const SOURCE_LABELS: Record<string, string> = {
   STP: 'STP',
   CRM: 'CRM',
+  VDM: 'VDM',
   SQ: '狮桥物流',
   CARRIER: '承运商',
   WMS: 'WMS',

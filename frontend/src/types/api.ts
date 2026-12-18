@@ -51,6 +51,8 @@ export type TaskStatus =
   | 'ARRIVED' // 已到达
   | 'FINISHED' // 已完结
   | 'CANCELLED' // 已取消
+  | 'TERMINATING' // 终止确认中（等待承运商回传产生运费）
+  | 'ABNORMAL_END' // 异常结束
 
 /** 任务状态全集（线性主链 + 终态） */
 export const TASK_STATUSES: TaskStatus[] = [
@@ -63,6 +65,8 @@ export const TASK_STATUSES: TaskStatus[] = [
   'ARRIVED',
   'FINISHED',
   'CANCELLED',
+  'TERMINATING',
+  'ABNORMAL_END',
 ]
 
 export const PRE_ARRIVAL_TASK_STATUSES: TaskStatus[] = [
@@ -624,6 +628,9 @@ export interface ShippingTask extends ShippingTaskListItem {
   finish_time?: string | null
   cancel_reason?: string | null
   cancel_time?: string | null
+  abnormal_end_reason?: string | null
+  abnormal_end_time?: string | null
+  abnormal_end_photos?: string[] | string | null
   remark?: string | null
 }
 
