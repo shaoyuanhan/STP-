@@ -37,7 +37,7 @@ const props = withDefaults(
     size: 'small',
     bordered: true,
     labelPlacement: 'left',
-    labelStyle: () => ({ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }),
+    labelStyle: () => ({ width: '152px', background: '#f7f8fa', whiteSpace: 'nowrap' }),
   },
 )
 
@@ -123,7 +123,7 @@ const resolvedLabelWidth = computed(() => {
   const w = props.labelStyle?.width
   if (typeof w === 'number') return `${w}px`
   if (typeof w === 'string' && w.trim()) return w.trim()
-  return '136px'
+  return '152px'
 })
 
 const gridStyle = computed<CSSProperties>(() => ({
@@ -254,25 +254,25 @@ const DetailGridBody = defineComponent({
   margin-left: auto;
 }
 
-.detail-grid {
+.detail-section :deep(.detail-grid) {
   display: grid;
-  grid-template-columns: repeat(var(--detail-col-count, 2), var(--detail-label-width, 136px) minmax(0, 1fr));
+  grid-template-columns: repeat(var(--detail-col-count, 2), var(--detail-label-width, 152px) minmax(0, 1fr));
   width: 100%;
   box-sizing: border-box;
   border-radius: 3px;
   overflow: hidden;
 }
 
-.detail-grid--top {
+.detail-section :deep(.detail-grid--top) {
   grid-template-columns: repeat(var(--detail-col-count, 2), minmax(0, 1fr));
 }
 
-.detail-grid--bordered {
+.detail-section :deep(.detail-grid--bordered) {
   border-top: 1px solid #efeff5;
   border-left: 1px solid #efeff5;
 }
 
-.detail-grid__label {
+.detail-section :deep(.detail-grid__label) {
   display: flex;
   align-items: center;
   padding: 8px 12px;
@@ -284,7 +284,7 @@ const DetailGridBody = defineComponent({
   box-sizing: border-box;
 }
 
-.detail-grid__value {
+.detail-section :deep(.detail-grid__value) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -299,23 +299,23 @@ const DetailGridBody = defineComponent({
   box-sizing: border-box;
 }
 
-.detail-grid--medium .detail-grid__label,
-.detail-grid--medium .detail-grid__value {
+.detail-section :deep(.detail-grid--medium .detail-grid__label),
+.detail-section :deep(.detail-grid--medium .detail-grid__value) {
   padding: 10px 14px;
 }
 
-.detail-grid--large .detail-grid__label,
-.detail-grid--large .detail-grid__value {
+.detail-section :deep(.detail-grid--large .detail-grid__label),
+.detail-section :deep(.detail-grid--large .detail-grid__value) {
   padding: 12px 16px;
 }
 
-.detail-grid--bordered .detail-grid__label,
-.detail-grid--bordered .detail-grid__value {
+.detail-section :deep(.detail-grid--bordered .detail-grid__label),
+.detail-section :deep(.detail-grid--bordered .detail-grid__value) {
   border-right: 1px solid #efeff5;
   border-bottom: 1px solid #efeff5;
 }
 
-.detail-grid__cell-top {
+.detail-section :deep(.detail-grid__cell-top) {
   display: flex;
   flex-direction: column;
   min-width: 0;

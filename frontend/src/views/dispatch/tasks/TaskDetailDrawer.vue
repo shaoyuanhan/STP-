@@ -249,7 +249,7 @@ function formatDelay(value: unknown): string | null {
               <n-descriptions-item v-if="isDelivery" label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
-              <n-descriptions-item v-if="isDelivery" label="报单号" :span="vehicle.plate_no ? 1 : 2">{{ vehicle.report_no || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="发运地点" :span="2">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
             </template>
           </DetailSection>
