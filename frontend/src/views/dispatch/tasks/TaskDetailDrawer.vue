@@ -84,6 +84,49 @@ function close() {
 const task = computed<TaskHeadExt | null>(() => (detail.value?.task ?? null) as TaskHeadExt | null)
 const vehicles = computed<ShippingTaskVehicle[]>(() => detail.value?.vehicles ?? [])
 const statusLogs = computed<TaskStatusLog[]>(() => detail.value?.statusLogs ?? [])
+const isTrial = computed(() => task.value?.task_type === 'TRIAL')
+const isValidation = computed(() => task.value?.task_type === 'VALIDATION')
+const isDelivery = computed(() => !isTrial.value && !isValidation.value)
+
+function parsePhotoList(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((item) => String(item || '').trim()).filter(Boolean)
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return parsed.map((item) => String(item || '').trim()).filter(Boolean)
+    } catch {
+      return []
+    }
+  }
+  return []
+}
+
+const pickupPhotos = computed(() => parsePhotoList(task.value?.pickup_photos))
+const arrivePhotos = computed(() => parsePhotoList(task.value?.arrive_photos))
+
+function taskSourceLabel(source?: string | null): string {
+  if (source === 'MANUAL') return '手工创建'
+  if (source === 'VDM') return 'VDM 下发'
+  return 'CRM 下发'
+}
+
+function taskTypeLabel(type?: string | null): string {
+  if (type === 'TRIAL') return '试用车'
+  if (type === 'VALIDATION') return '验证车'
+  return '整车销售'
+}
+
+function taskTypeTagType(type?: string | null): 'warning' | 'success' | 'info' {
+  if (type === 'TRIAL') return 'warning'
+  if (type === 'VALIDATION') return 'success'
+  return 'info'
+}
+
+function transportModeLabel(t: TaskHeadExt): string {
+  if (Number(t.transport_mode) === 1) return '人工驾送'
+  if (Number(t.transport_mode) === 2) return '物流托运'
+  return t.ship_method || '-'
+}
 
 /** 金额/里程等数值字段的空值判断（DECIMAL 可能以字符串返回） */
 function hasValue(value: unknown): boolean {
@@ -153,74 +196,101 @@ function formatDelay(value: unknown): string | null {
               <StatusTag type="task" :value="task.status" />
             </n-descriptions-item>
             <n-descriptions-item label="任务来源">
-              {{ task.task_source === 'MANUAL' ? '手工创建' : 'CRM 下发' }}
+              {{ taskSourceLabel(task.task_source) }}
             </n-descriptions-item>
             <n-descriptions-item label="业务类型">
-              <n-tag size="small" :bordered="false" :type="task.task_type === 'TRIAL' ? 'warning' : 'info'">
-                {{ task.task_type === 'TRIAL' ? '试用车' : '整车销售' }}
+              <n-tag size="small" :bordered="false" :type="taskTypeTagType(task.task_type)">
+                {{ taskTypeLabel(task.task_type) }}
               </n-tag>
             </n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="电子签策略">
+            <n-descriptions-item v-if="isDelivery" label="电子签策略">
               {{ Number(task.need_esign) === 0 ? '免创建电子签' : '提车触发 CRM 建签' }}
             </n-descriptions-item>
-            <n-descriptions-item label="发运申请单号">{{ task.apply_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item :label="task.task_type === 'TRIAL' ? '试用客户' : '客户名称（合同主体）'">{{ task.customer_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="大区">{{ task.region || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="销售人员姓名">{{ task.sales_person || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="销售人员联系方式">
-              {{ task.sales_phone ? formatPhone(task.sales_phone) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item label="创建时间">
-              {{ task.create_time ? datetime(task.create_time) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="客户预计提车时间">
-              {{ task.customer_expected_pickup_time ? dateOnly(task.customer_expected_pickup_time) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item label="备注" :span="3">
-              <span class="pre-wrap">{{ task.remark || '-' }}</span>
-            </n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '申请单号' : '发运申请单号'">{{ task.apply_no || '-' }}</n-descriptions-item>
+            <template v-if="isValidation">
+              <n-descriptions-item label="申请时间">{{ task.apply_time ? datetime(task.apply_time) : '-' }}</n-descriptions-item>
+              <n-descriptions-item label="申请人">{{ task.applicant_name || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="申请人ID">{{ task.applicant_id || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="预计运送日期">
+                {{ task.customer_expected_pickup_time ? dateOnly(task.customer_expected_pickup_time) : '-' }}
+              </n-descriptions-item>
+              <n-descriptions-item label="运送方式">{{ transportModeLabel(task) }}</n-descriptions-item>
+              <n-descriptions-item label="创建时间">
+                {{ task.create_time ? datetime(task.create_time) : '-' }}
+              </n-descriptions-item>
+              <n-descriptions-item label="申请备注" :span="3">
+                <span class="pre-wrap">{{ task.remark || '-' }}</span>
+              </n-descriptions-item>
+            </template>
+            <template v-else>
+              <n-descriptions-item :label="isTrial ? '试用客户' : '客户名称（合同主体）'">{{ task.customer_name || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="大区">{{ task.region || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="销售人员姓名">{{ task.sales_person || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="销售人员联系方式">
+                {{ task.sales_phone ? formatPhone(task.sales_phone) : '-' }}
+              </n-descriptions-item>
+              <n-descriptions-item label="创建时间">
+                {{ task.create_time ? datetime(task.create_time) : '-' }}
+              </n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="客户预计提车时间">
+                {{ task.customer_expected_pickup_time ? dateOnly(task.customer_expected_pickup_time) : '-' }}
+              </n-descriptions-item>
+              <n-descriptions-item label="备注" :span="3">
+                <span class="pre-wrap">{{ task.remark || '-' }}</span>
+              </n-descriptions-item>
+            </template>
           </DetailSection>
 
-          <!-- 物料明细 -->
+          <!-- 车辆 / 物料明细 -->
           <DetailSection
             v-for="(vehicle, index) in vehicles"
             :key="vehicle.id ?? vehicle.vin"
-            :title="vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细'"
-            :column="task.task_type === 'TRIAL' ? 2 : 3"
+            :title="isValidation ? (vehicles.length > 1 ? `车辆明细 ${index + 1}` : '车辆明细') : (vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细')"
+            :column="isTrial ? 2 : 3"
           >
-            <n-descriptions-item label="VIN">{{ vehicle.vin || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type === 'TRIAL' || vehicle.plate_no" label="车牌号">{{ vehicle.plate_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="车型">{{ vehicle.vehicle_model || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发运地点" :span="3">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
+            <template v-if="isValidation">
+              <n-descriptions-item label="内部车辆VIN码">{{ vehicle.vin || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="内部编号">{{ vehicle.internal_no || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="车辆形态">{{ vehicle.vehicle_form || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="当前仓库">{{ vehicle.current_warehouse || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="当前车辆负责人">{{ vehicle.vehicle_owner || '-' }}</n-descriptions-item>
+              <n-descriptions-item label="当前车辆状态">{{ vehicle.vehicle_status || '-' }}</n-descriptions-item>
+            </template>
+            <template v-else>
+              <n-descriptions-item label="VIN">{{ vehicle.vin || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isTrial || vehicle.plate_no" label="车牌号">{{ vehicle.plate_no || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="车型">{{ vehicle.vehicle_model || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="发运地点" :span="3">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
+            </template>
           </DetailSection>
-          <DetailSection v-if="!vehicles.length" title="物料明细">
-            <n-descriptions-item label="物料信息" :span="3">
-              <span class="muted">暂无物料明细</span>
+          <DetailSection v-if="!vehicles.length" :title="isValidation ? '车辆明细' : '物料明细'">
+            <n-descriptions-item :label="isValidation ? '车辆信息' : '物料信息'" :span="3">
+              <span class="muted">{{ isValidation ? '暂无车辆明细' : '暂无物料明细' }}</span>
             </n-descriptions-item>
           </DetailSection>
 
           <!-- 发运信息 -->
           <DetailSection title="发运信息">
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="提车地区">{{ task.pickup_area || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL' || task.pickup_contact" label="提车联系人">{{ task.pickup_contact || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL' || task.pickup_phone" label="提车联系电话">
+            <n-descriptions-item v-if="isDelivery" label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="isDelivery" label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '发货省市区' : '提车地区'">{{ task.pickup_area || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="!isTrial || task.pickup_contact" :label="isValidation ? '发货联系人' : '提车联系人'">{{ task.pickup_contact || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="!isTrial || task.pickup_phone" :label="isValidation ? '发货人联系方式' : '提车联系电话'">
               {{ task.pickup_phone ? formatPhone(task.pickup_phone) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="提车详细地址" :span="3">
+            <n-descriptions-item :label="isValidation ? '发货详细地址' : '提车详细地址'" :span="3">
               {{ task.pickup_address || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="交付地区">{{ task.delivery_area || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="接车联系人">{{ task.receiver_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="接车联系人电话">
+            <n-descriptions-item :label="isValidation ? '收货省市区' : '交付地区'">{{ task.delivery_area || '-' }}</n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '收货联系人' : '接车联系人'">{{ task.receiver_name || '-' }}</n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '收货人联系方式' : '接车联系人电话'">
               {{ task.receiver_phone ? formatPhone(task.receiver_phone) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="交付详细地址" :span="3">
+            <n-descriptions-item :label="isValidation ? '收货详细地址' : '交付详细地址'" :span="3">
               {{ task.delivery_address || '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="预测到达时间">
@@ -235,7 +305,7 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="司机提车时间">
               {{ task.ship_time ? datetime(task.ship_time) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="出库时间">
+            <n-descriptions-item v-if="isDelivery" label="出库时间">
               {{ task.outbound_date ? datetime(task.outbound_date) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="到达时间">
@@ -250,10 +320,10 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="延期时间">
               {{ formatDelay(task.delay_minutes) || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="上游计划里程">
+            <n-descriptions-item v-if="!isValidation" label="上游计划里程">
               {{ task.task_source === 'MANUAL' || !hasValue(task.mileage) ? '-' : `${task.mileage} km` }}
             </n-descriptions-item>
-            <n-descriptions-item label="上游计划运费">
+            <n-descriptions-item v-if="!isValidation" label="上游计划运费">
               {{ task.task_source === 'MANUAL' || !hasValue(task.crm_plan_freight) ? '-' : `¥${Number(task.crm_plan_freight).toFixed(2)}` }}
             </n-descriptions-item>
             <n-descriptions-item label="STP测算里程">
@@ -268,23 +338,61 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="实际终点" :span="3">
               {{ task.actual_end_address || '-' }}
             </n-descriptions-item>
+            <n-descriptions-item v-if="pickupPhotos.length" label="提车照片" :span="3">
+              <n-image-group>
+                <div class="detail-photos">
+                  <n-image
+                    v-for="(url, idx) in pickupPhotos"
+                    :key="`pickup-${idx}-${url}`"
+                    :src="url"
+                    :width="68"
+                    :height="68"
+                    object-fit="cover"
+                  />
+                </div>
+              </n-image-group>
+            </n-descriptions-item>
+            <n-descriptions-item v-if="arrivePhotos.length" label="到达照片" :span="3">
+              <n-image-group>
+                <div class="detail-photos">
+                  <n-image
+                    v-for="(url, idx) in arrivePhotos"
+                    :key="`arrive-${idx}-${url}`"
+                    :src="url"
+                    :width="68"
+                    :height="68"
+                    object-fit="cover"
+                  />
+                </div>
+              </n-image-group>
+            </n-descriptions-item>
           </DetailSection>
 
           <!-- 承运信息 -->
           <DetailSection title="承运信息" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
-            <n-descriptions-item label="承运商">
+            <n-descriptions-item :label="isValidation ? '承运公司' : '承运商'">
               <span v-if="task.carrier_name">
                 {{ task.carrier_name }}<template v-if="task.carrier_code">（{{ task.carrier_code }}）</template>
               </span>
               <span v-else>-</span>
             </n-descriptions-item>
-            <n-descriptions-item label="司机">{{ task.driver_name || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="司机电话">
+            <n-descriptions-item :label="isValidation ? '运单号' : '承运单号'">{{ task.transport_no || '-' }}</n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '司机预计提车时间' : '司机计划提车日期'">
+              {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '驾驶员姓名' : '司机'">{{ task.driver_name || '-' }}</n-descriptions-item>
+            <n-descriptions-item v-if="isValidation || task.driver_license_no" label="驾驶证编号">
+              {{ task.driver_license_no || '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '驾驶员联系方式' : '司机电话'">
               {{ task.driver_phone ? formatPhone(task.driver_phone) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="承运单号">{{ task.transport_no || '-' }}</n-descriptions-item>
-            <n-descriptions-item label="司机计划提车日期" :span="2">
-              {{ task.plan_pickup_date ? dateOnly(task.plan_pickup_date) : '-' }}
+            <n-descriptions-item
+              v-if="(isValidation && Number(task.transport_mode) === 2) || task.carrier_plate_no"
+              label="托运车牌号"
+              :span="3"
+            >
+              {{ task.carrier_plate_no || '-' }}
             </n-descriptions-item>
           </DetailSection>
 
@@ -319,5 +427,16 @@ function formatDelay(value: unknown): string | null {
 .pre-wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.detail-photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detail-photos :deep(img) {
+  border-radius: 4px;
+  cursor: pointer;
 }
 </style>

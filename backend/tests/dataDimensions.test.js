@@ -141,8 +141,12 @@ test('mergeDataRules 多角色数据权限取并集', () => {
   const roleEmpty = parseRoleDataRows([]);
 
   const mergedAB = mergeDataRules([roleA, roleB]);
-  assert.deepEqual(mergedAB.task_type, { operator: 'ALL', values: [] });
+  assert.deepEqual(mergedAB.task_type, { operator: 'IN', values: ['TRIAL', 'DELIVERY'] });
   assert.deepEqual(mergedAB.carrier_id, { operator: 'IN', values: [2, 5] });
+
+  const roleC = parseRoleDataRows([{ data_type: 'TASK_TYPE', data_value: 'VALIDATION' }]);
+  const mergedABC = mergeDataRules([roleA, roleB, roleC]);
+  assert.deepEqual(mergedABC.task_type, { operator: 'ALL', values: [] });
 
   const mergedAEmpty = mergeDataRules([roleA, roleEmpty]);
   assert.deepEqual(mergedAEmpty.task_type, { operator: 'IN', values: ['TRIAL'] });

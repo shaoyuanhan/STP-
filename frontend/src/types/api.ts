@@ -128,10 +128,10 @@ export type StatusLogSource = 'STP' | 'CRM' | 'SQ' | 'CARRIER' | 'WMS' | 'DRIVER
 /** 取消派单原因（契约 3.1 / 字典 cancelReasons） */
 export const CANCEL_DISPATCH_REASONS: string[] = ['承运商无法履约', '调度调整', '其他']
 
-/** 数据权限。DELIVERY_ONLY 仅后端预留，演示切换不提供该角色。 */
-export type DataScope = 'ALL' | 'TRIAL_ONLY' | 'DELIVERY_ONLY'
+/** 数据权限。 */
+export type DataScope = 'ALL' | 'TRIAL_ONLY' | 'DELIVERY_ONLY' | 'VALIDATION_ONLY'
 
-export type TaskType = 'DELIVERY' | 'TRIAL'
+export type TaskType = 'DELIVERY' | 'TRIAL' | 'VALIDATION'
 
 // ---------------------------------------------------------------------------
 // 字典
@@ -559,9 +559,9 @@ export interface ShippingTaskListItem extends AuditFields {
   delay_minutes?: number | null
   /** 准点情况，查询时计算，不落库 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | null
-  /** 任务来源：CRM 下发 / 手工创建 */
-  task_source?: 'CRM' | 'MANUAL' | null
-  /** 业务类型：整车销售 / 试用车，与任务来源正交 */
+  /** 任务来源：CRM 下发 / 手工创建 / VDM 下发 */
+  task_source?: 'CRM' | 'MANUAL' | 'VDM' | null
+  /** 业务类型：整车销售 / 试用车 / 验证车，与任务来源正交 */
   task_type?: TaskType | null
   /** 1 提车后通知 CRM 建签，0 免创建 */
   need_esign?: number | null
@@ -581,6 +581,17 @@ export interface ShippingTask extends ShippingTaskListItem {
   factory?: string | null
   storage_location?: string | null
   ship_method?: string | null
+  /** VDM 运送方式：1-人工驾送，2-物流托运 */
+  transport_mode?: number | null
+  /** VDM 申请时间 / 申请人 / 申请人ID */
+  apply_time?: string | null
+  applicant_name?: string | null
+  applicant_id?: string | null
+  /** 物流托运承运车牌号（狮桥接单回传） */
+  carrier_plate_no?: string | null
+  /** 提车/到达当前生效照片 URL 列表（JSON 字符串或数组） */
+  pickup_photos?: string[] | string | null
+  arrive_photos?: string[] | string | null
   /** 提车地区（CRM 发运申请下发，格式：省|市|区） */
   pickup_area?: string | null
   /** 提车详细地址（CRM 发运申请下发） */
@@ -593,6 +604,7 @@ export interface ShippingTask extends ShippingTaskListItem {
   carrier_id?: number | null
   driver_id?: number | null
   driver_phone?: string | null
+  driver_license_no?: string | null
   plan_freight?: MoneyValue
   crm_plan_freight?: MoneyValue
   actual_freight?: MoneyValue
@@ -621,6 +633,11 @@ export interface ShippingTaskVehicle {
   task_id?: number
   task_no?: string
   vin: string
+  internal_no?: string | null
+  vehicle_form?: string | null
+  current_warehouse?: string | null
+  vehicle_owner?: string | null
+  vehicle_status?: string | null
   plate_no?: string | null
   order_no?: string | null
   report_no?: string | null
@@ -710,7 +727,7 @@ export interface ShippingTaskQuery extends PageQuery {
   plan_pickup_end?: string
   /** 对照预测到达：准点 / 晚点 / 超时 */
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | '' | null
-  task_source?: 'CRM' | 'MANUAL' | '' | null
+  task_source?: 'CRM' | 'MANUAL' | 'VDM' | '' | null
   task_type?: TaskType | '' | null
 }
 

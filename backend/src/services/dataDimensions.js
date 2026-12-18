@@ -18,12 +18,13 @@ const DATA_DIMENSIONS = [
     type: 'ENUM',
     operators: ['ALL', 'IN'],
     allLabel: '全部业务',
-    allDesc: '可查看并操作整车销售与试用车全部数据',
+    allDesc: '可查看并操作整车销售、试用车与验证车全部数据',
     inLabel: '指定业务类型',
     inDesc: '仅限查看下方勾选的业务类型数据',
     options: [
       { value: 'DELIVERY', label: '整车销售' },
       { value: 'TRIAL', label: '试用车' },
+      { value: 'VALIDATION', label: '验证车' },
     ],
   },
   {
@@ -48,7 +49,8 @@ function normalizeTaskScope(value) {
   const raw = String(value ?? '').trim().toUpperCase();
   if (raw === 'TRIAL') return 'TRIAL_ONLY';
   if (raw === 'DELIVERY') return 'DELIVERY_ONLY';
-  if (raw === 'TRIAL_ONLY' || raw === 'DELIVERY_ONLY') return raw;
+  if (raw === 'VALIDATION') return 'VALIDATION_ONLY';
+  if (raw === 'TRIAL_ONLY' || raw === 'DELIVERY_ONLY' || raw === 'VALIDATION_ONLY') return raw;
   return 'ALL';
 }
 
@@ -87,10 +89,11 @@ function parseRoleDataRows(rows = []) {
       for (const v of matched) {
         if (v === 'TRIAL_ONLY' || v === 'TRIAL') vals.add('TRIAL');
         else if (v === 'DELIVERY_ONLY' || v === 'DELIVERY') vals.add('DELIVERY');
+        else if (v === 'VALIDATION_ONLY' || v === 'VALIDATION') vals.add('VALIDATION');
       }
       rules.task_type = !vals.size
         ? { operator: 'NONE', values: [] }
-        : vals.size < 2
+        : vals.size < dim.options.length
           ? { operator: 'IN', values: [...vals] }
           : { operator: 'ALL', values: [] };
       continue;
@@ -150,6 +153,7 @@ function legacyFromRules(rules) {
   } else if (tt?.operator === 'IN' && Array.isArray(tt.values) && tt.values.length === 1) {
     if (tt.values[0] === 'TRIAL') taskScope = 'TRIAL_ONLY';
     else if (tt.values[0] === 'DELIVERY') taskScope = 'DELIVERY_ONLY';
+    else if (tt.values[0] === 'VALIDATION') taskScope = 'VALIDATION_ONLY';
   }
   const cr = rules?.carrier_id;
   let carriers = 'ALL';
@@ -195,6 +199,7 @@ function normalizeSaveRules(body = {}) {
   const scope = normalizeTaskScope(body.task_scope);
   if (scope === 'TRIAL_ONLY') rules.task_type = { operator: 'IN', values: ['TRIAL'] };
   else if (scope === 'DELIVERY_ONLY') rules.task_type = { operator: 'IN', values: ['DELIVERY'] };
+  else if (scope === 'VALIDATION_ONLY') rules.task_type = { operator: 'IN', values: ['VALIDATION'] };
   return rules;
 }
 
@@ -273,9 +278,9 @@ function compileDataScope({ req, where, params, alias = 't' }) {
       where.push(`${col('task_type')} IN (${taskTypeRule.values.map(() => '?').join(',')})`);
       params.push(...taskTypeRule.values);
     }
-  } else if (scopeHeader === 'TRIAL_ONLY' || scopeHeader === 'DELIVERY_ONLY') {
+  } else if (scopeHeader === 'TRIAL_ONLY' || scopeHeader === 'DELIVERY_ONLY' || scopeHeader === 'VALIDATION_ONLY') {
     where.push(`${col('task_type')} = ?`);
-    params.push(scopeHeader === 'TRIAL_ONLY' ? 'TRIAL' : 'DELIVERY');
+    params.push(scopeHeader === 'TRIAL_ONLY' ? 'TRIAL' : (scopeHeader === 'VALIDATION_ONLY' ? 'VALIDATION' : 'DELIVERY'));
   }
 
   const allowUnassigned = Boolean(req?.allowUnassigned);
@@ -341,6 +346,9 @@ function assertTaskInDataScope(req, task) {
   }
   if ((!ttRule || ttRule.operator === 'ALL') && scopeHeader === 'DELIVERY_ONLY' && type !== 'DELIVERY') {
     throw errBiz('无权限操作非整车销售任务');
+  }
+  if ((!ttRule || ttRule.operator === 'ALL') && scopeHeader === 'VALIDATION_ONLY' && type !== 'VALIDATION') {
+    throw errBiz('无权限操作非验证车任务');
   }
 
   const allowUnassigned = Boolean(req?.allowUnassigned);

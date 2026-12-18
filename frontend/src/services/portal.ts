@@ -192,13 +192,17 @@ class PortalApiError extends Error {
 
 const DATA_SCOPE_KEY = 'stp.dataScope'
 
-export type StoredDataScope = 'ALL' | 'TRIAL_ONLY' | 'DELIVERY_ONLY'
+export type StoredDataScope = 'ALL' | 'TRIAL_ONLY' | 'DELIVERY_ONLY' | 'VALIDATION_ONLY'
+
+function isValidDataScope(value: unknown): value is StoredDataScope {
+  return value === 'ALL' || value === 'TRIAL_ONLY' || value === 'DELIVERY_ONLY' || value === 'VALIDATION_ONLY'
+}
 
 export function getDataScope(): StoredDataScope {
   const roleScope = getProfile()?.data_scope?.task_scope
-  if (roleScope === 'TRIAL_ONLY' || roleScope === 'DELIVERY_ONLY') return roleScope
+  if (roleScope && roleScope !== 'ALL' && isValidDataScope(roleScope)) return roleScope
   const raw = sessionStorage.getItem(DATA_SCOPE_KEY)
-  if (raw === 'TRIAL_ONLY' || raw === 'DELIVERY_ONLY' || raw === 'ALL') return raw
+  if (isValidDataScope(raw)) return raw
   return 'ALL'
 }
 
@@ -224,13 +228,13 @@ export function setSession(token: string, profile: PortalProfile): void {
   sessionStorage.setItem(TOKEN_KEY, token)
   sessionStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
   const scope = profile.data_scope?.task_scope
-  sessionStorage.setItem(DATA_SCOPE_KEY, scope === 'TRIAL_ONLY' || scope === 'DELIVERY_ONLY' ? scope : 'ALL')
+  sessionStorage.setItem(DATA_SCOPE_KEY, isValidDataScope(scope) ? scope : 'ALL')
 }
 
 export function updateProfile(profile: PortalProfile): void {
   sessionStorage.setItem(PROFILE_KEY, JSON.stringify(profile))
   const scope = profile.data_scope?.task_scope
-  if (scope === 'TRIAL_ONLY' || scope === 'DELIVERY_ONLY' || scope === 'ALL') {
+  if (isValidDataScope(scope)) {
     sessionStorage.setItem(DATA_SCOPE_KEY, scope)
   }
 }

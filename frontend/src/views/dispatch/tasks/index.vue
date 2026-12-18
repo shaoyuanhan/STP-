@@ -41,7 +41,14 @@ const message = useMessage()
 const dialog = useDialog()
 const dictStore = useDictionaryStore()
 const session = useSessionStore()
-const trialOnly = computed(() => session.dataScope === 'TRIAL_ONLY')
+const lockedTaskType = computed<TaskType | null>(() => (
+  session.dataScope === 'TRIAL_ONLY'
+    ? 'TRIAL'
+    : session.dataScope === 'VALIDATION_ONLY'
+      ? 'VALIDATION'
+      : null
+))
+const taskTypeLocked = computed(() => lockedTaskType.value !== null)
 
 let skipCarrierActivation = false
 
@@ -137,7 +144,7 @@ function buildAppliedQuery(): AppliedQuery {
     plan_pickup_start: filter.planPickupRange?.[0],
     plan_pickup_end: filter.planPickupRange?.[1],
     task_source: filter.task_source ?? undefined,
-    task_type: trialOnly.value ? 'TRIAL' : (filter.task_type ?? undefined),
+    task_type: lockedTaskType.value ?? (filter.task_type ?? undefined),
     _t: Date.now(),
   }
 }
@@ -158,13 +165,13 @@ function handleReset() {
   filter.range = null
   filter.planPickupRange = null
   filter.task_source = null
-  filter.task_type = trialOnly.value ? 'TRIAL' : null
+  filter.task_type = lockedTaskType.value
   applied.value = buildAppliedQuery()
 }
 
-watch(trialOnly, (locked) => {
+watch(lockedTaskType, (locked) => {
   if (!locked) return
-  filter.task_type = 'TRIAL'
+  filter.task_type = locked
   applied.value = buildAppliedQuery()
 }, { immediate: true })
 
@@ -421,9 +428,9 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         {
           size: 'small',
           bordered: false,
-          type: row.task_source === 'MANUAL' ? 'info' : 'default',
+          type: row.task_source === 'MANUAL' ? 'info' : row.task_source === 'VDM' ? 'success' : 'default',
         },
-        { default: () => (row.task_source === 'MANUAL' ? '手工' : 'CRM') },
+        { default: () => (row.task_source === 'MANUAL' ? '手工' : row.task_source === 'VDM' ? 'VDM' : 'CRM') },
       ),
   },
   {
@@ -436,9 +443,9 @@ const columns = computed<DataTableColumns<ShippingTaskListItem>>(() => [
         {
           size: 'small',
           bordered: false,
-          type: row.task_type === 'TRIAL' ? 'warning' : 'info',
+          type: row.task_type === 'TRIAL' ? 'warning' : row.task_type === 'VALIDATION' ? 'success' : 'info',
         },
-        { default: () => (row.task_type === 'TRIAL' ? '试用车' : '整车销售') },
+        { default: () => (row.task_type === 'TRIAL' ? '试用车' : row.task_type === 'VALIDATION' ? '验证车' : '整车销售') },
       ),
   },
   {
@@ -645,6 +652,7 @@ function refreshList() {
             :options="[
               { label: 'CRM 下发', value: 'CRM' },
               { label: '手工创建', value: 'MANUAL' },
+              { label: 'VDM 下发', value: 'VDM' },
             ]"
             placeholder="全部"
           />
@@ -652,11 +660,12 @@ function refreshList() {
         <QueryField label="业务类型">
           <n-select
             v-model:value="filter.task_type"
-            :clearable="!trialOnly"
-            :disabled="trialOnly"
+            :clearable="!taskTypeLocked"
+            :disabled="taskTypeLocked"
             :options="[
               { label: '整车销售', value: 'DELIVERY' },
               { label: '试用车', value: 'TRIAL' },
+              { label: '验证车', value: 'VALIDATION' },
             ]"
             placeholder="全部"
           />

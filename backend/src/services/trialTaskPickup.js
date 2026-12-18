@@ -1,5 +1,5 @@
 /**
- * 试用车提车：先记 CARRIER_ACCEPTED → PICKED，再在同一事务推进为 IN_TRANSIT。
+ * 试用车 / 验证车提车：先记 CARRIER_ACCEPTED → PICKED，再在同一事务推进为 IN_TRANSIT。
  * 不调用 WMS，不创建电子签。手工整车单不走这里。
  */
 const { cutStr } = require('../helpers');
@@ -19,13 +19,19 @@ async function writeLog(conn, { taskId, taskNo, fromStatus, toStatus, source, op
 }
 
 async function applyTrialPickup(conn, { task, shipTime, operator, source, photos }) {
-  if (task.task_type !== 'TRIAL' || task.status !== 'CARRIER_ACCEPTED') return null;
+  if (!['TRIAL', 'VALIDATION'].includes(task.task_type) || task.status !== 'CARRIER_ACCEPTED') return null;
+
+  const isValidation = task.task_type === 'VALIDATION';
+  const typeLabel = isValidation ? '验证车' : '试用车';
+  const photosJson = photos && photos.length ? JSON.stringify(photos) : null;
 
   await conn.query(
     `UPDATE shipping_task
-       SET status = 'IN_TRANSIT', ship_time = COALESCE(?, NOW()), version = version + 1, update_name = ?
+       SET status = 'IN_TRANSIT', ship_time = COALESCE(?, NOW()),
+           pickup_photos = COALESCE(?, pickup_photos),
+           version = version + 1, update_name = ?
      WHERE id = ? AND version = ?`,
-    [shipTime || null, operator, task.id, task.version],
+    [shipTime || null, photosJson, operator, task.id, task.version],
   );
   const [fresh] = await conn.query('SELECT ship_time FROM shipping_task WHERE id = ?', [task.id]);
   const actualShip = fresh[0]?.ship_time || shipTime || null;
@@ -48,17 +54,18 @@ async function applyTrialPickup(conn, { task, shipTime, operator, source, photos
     toStatus: 'IN_TRANSIT',
     source: 'STP',
     operator,
-    remark: '试用车不经 WMS 出库，提车完成自动进入在途',
+    remark: `${typeLabel}不经 WMS 出库，提车完成自动进入在途`,
   });
 
   return {
-    trial: true,
+    trial: !isValidation,
+    validation: isValidation,
     taskId: task.id,
     taskNo: task.task_no,
     status: 'IN_TRANSIT',
     version: Number(task.version) + 1,
     refreshRemaining: true,
-    message: '提车确认成功，试用车已进入在途',
+    message: `提车确认成功，${typeLabel}已进入在途`,
   };
 }
 

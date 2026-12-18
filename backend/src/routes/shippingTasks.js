@@ -170,11 +170,11 @@ function taskWhere(q, access, nowText, req) {
   if (customer_name) where.push('t.customer_name LIKE ?'), params.push(`%${customer_name}%`);
   if (status) where.push('t.status = ?'), params.push(status);
   if (task_source) {
-    if (!['CRM', 'MANUAL'].includes(task_source)) throw errParam('任务来源筛选值不正确');
+    if (!['CRM', 'MANUAL', 'VDM'].includes(task_source)) throw errParam('任务来源筛选值不正确');
     where.push('t.task_source = ?'), params.push(task_source);
   }
   if (task_type) {
-    if (!['DELIVERY', 'TRIAL'].includes(task_type)) throw errParam('业务类型筛选值不正确');
+    if (!['DELIVERY', 'TRIAL', 'VALIDATION'].includes(task_type)) throw errParam('业务类型筛选值不正确');
     where.push('t.task_type = ?'), params.push(task_type);
   }
   if (carrier_id) where.push('t.carrier_id = ?'), params.push(Number(carrier_id));
@@ -221,8 +221,8 @@ const TASK_STATUS_LABELS = {
 /** 导出列（与列表展示一致） */
 const TASK_EXPORT_COLUMNS = [
   { header: '任务单号', value: (r) => r.task_no, width: 20 },
-  { header: '任务来源', value: (r) => (r.task_source === 'MANUAL' ? '手工' : 'CRM'), width: 12 },
-  { header: '业务类型', value: (r) => (r.task_type === 'TRIAL' ? '试用车' : '整车销售'), width: 12 },
+  { header: '任务来源', value: (r) => (r.task_source === 'MANUAL' ? '手工' : r.task_source === 'VDM' ? 'VDM' : 'CRM'), width: 12 },
+  { header: '业务类型', value: (r) => (r.task_type === 'TRIAL' ? '试用车' : r.task_type === 'VALIDATION' ? '验证车' : '整车销售'), width: 12 },
   { header: '发运申请号', value: (r) => text(r.apply_no, '—'), width: 20 },
   { header: '客户名称', value: (r) => text(r.customer_name), width: 20 },
   { header: '发运地点', value: (r) => text(r.ship_location), width: 20 },
@@ -309,7 +309,7 @@ router.get('/:id', wrap(async (req, res) => {
   const detailParams = [id];
   applyTypeScope(req, detailWhere, detailParams, 't');
   const [task] = await query(
-    `SELECT t.*, c.carrier_name, c.carrier_code, d.driver_name, d.phone AS driver_phone,
+    `SELECT t.*, c.carrier_name, c.carrier_code, d.driver_name, d.phone AS driver_phone, d.license_no AS driver_license_no,
             ${timelinessSql(nowText)} AS timeliness
      FROM shipping_task t
      LEFT JOIN carrier c ON c.id = t.carrier_id
@@ -804,6 +804,9 @@ function effectiveTaskMileage(task) {
 function dispatchSuccessText(task, carrierName) {
   if (task.task_type === 'TRIAL') {
     return `派单成功，已同步狮桥发运系统（试用车不下发 WMS）（${carrierName}）`;
+  }
+  if (task.task_type === 'VALIDATION') {
+    return `派单成功，已同步狮桥发运系统（验证车不下发 WMS）（${carrierName}）`;
   }
   if (task.task_source === 'MANUAL') {
     return `派单成功，已同步狮桥发运系统（手工单不下发 WMS）（${carrierName}）`;

@@ -206,7 +206,7 @@ async function resolveOrigin(input: RemainingRouteInput): Promise<string | null>
   const track = toCoordinate(input.lastTrack?.longitude, input.lastTrack?.latitude)
   if (track) return track.join(',')
 
-  const directDeparted = (input.task_source === 'MANUAL' || input.task_type === 'TRIAL')
+  const directDeparted = (input.task_source === 'MANUAL' || input.task_type === 'TRIAL' || input.task_type === 'VALIDATION')
     && Boolean(input.ship_time)
     && ['IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(input.status || '')
   if (!input.outbound_date && !directDeparted) return null

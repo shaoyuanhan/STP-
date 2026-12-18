@@ -50,7 +50,7 @@ export const useSessionStore = defineStore('session', {
       this.dataScope = user.dataScope || 'ALL'
       this.demoMode = false
     },
-    setDataScope(scope: 'ALL' | 'TRIAL_ONLY') {
+    setDataScope(scope: DataScope) {
       this.dataScope = scope
       this.user = { ...this.user, dataScope: scope }
       setDataScope(scope)

@@ -83,6 +83,7 @@ const ALL_ENUMS = {
     taskType: [
       { value: 'DELIVERY', label: '整车销售' },
       { value: 'TRIAL', label: '试用车' },
+      { value: 'VALIDATION', label: '验证车' },
     ],
     esignStatus: [
       { value: '深向-物流:待物流签署', label: '深向-物流:待物流签署' },

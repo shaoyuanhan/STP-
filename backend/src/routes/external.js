@@ -34,6 +34,10 @@ const { predictedArriveTime, delayMinutes, scheduleRemainingRefresh } = require(
 const { applyManualPickup } = require('../services/manualTaskPickup');
 const { applyTrialPickup } = require('../services/trialTaskPickup');
 const { pushEsignCreate } = require('../services/esignCreate');
+const {
+  VDM_ACCEPT_PUSH, VDM_ARRIVE_PUSH, VDM_PHOTOS_PUSH, VDM_STATUS_PUSH,
+  isVdmTask, insertVdmOutbound, dispatchVdmOutbound,
+} = require('../services/vdmOutbound');
 const { buildSQDispatchPayload } = require('../services/sqDispatch');
 const { buildArrivalActuals } = require('../services/taskActuals');
 const { planTrackRoute } = require('../services/trackRoute');
@@ -190,47 +194,89 @@ function cancelRule(status) {
 }
 
 /* ======================= ① CRM：发运申请任务接收 ======================= */
+function parseTransportMode(rawVal) {
+  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return null;
+  const raw = String(rawVal).trim();
+  if (raw === '1' || raw === '人工驾送') return { code: 1, label: '人工驾送' };
+  if (raw === '2' || raw === '物流托运') return { code: 2, label: '物流托运' };
+  throw errParam('运送方式 transportMode 仅支持 1(人工驾送) 或 2(物流托运)');
+}
+
 function incomingTaskType(req) {
   const body = req.body || {};
   const rawVal = body.taskType ?? body.task_type;
   const raw = rawVal === undefined || rawVal === null ? '' : String(rawVal).trim().toUpperCase();
-  const trialPath = String(req.path || '').includes('trial-tasks');
-  if (!raw) return trialPath ? 'TRIAL' : 'DELIVERY';
+  const pathText = String(req.path || '');
+  const trialPath = pathText.includes('trial-tasks');
+  const validationPath = pathText.includes('validation-tasks') || pathText.includes('/vdm/');
+  if (!raw) return validationPath ? 'VALIDATION' : (trialPath ? 'TRIAL' : 'DELIVERY');
   if (raw === '1' || raw === 'DELIVERY') return 'DELIVERY';
   if (raw === '2' || raw === 'TRIAL') return 'TRIAL';
-  throw errParam('业务类型 taskType 仅支持 1(整车销售)、2(试用车) 或 DELIVERY/TRIAL');
+  if (raw === '3' || raw === 'VALIDATION') return 'VALIDATION';
+  throw errParam('业务类型 taskType 仅支持 1(整车销售)、2(试用车)、3(验证车) 或 DELIVERY/TRIAL/VALIDATION');
 }
 
 // POST /api/external/shipping-tasks/receive
-// 同时挂载 /api/external/crm/shipping-tasks/receive
-// 兼容 /trial-tasks/receive：未传 taskType 时按试用车。taskType 与 task_source 正交，缺省 DELIVERY。
+// 同时挂载 /crm/shipping-tasks/receive、/trial-tasks/receive、/vdm/validation-tasks/receive 等
 // 一个申请可含多个订单，每个订单一台车、一条任务。orderNo 非空时全局幂等：同申请同 VIN 重复下发返回原任务。
-router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-tasks/receive', '/crm/trial-tasks/receive'], wrap(async (req, res) => {
+router.post([
+  '/shipping-tasks/receive',
+  '/crm/shipping-tasks/receive',
+  '/trial-tasks/receive',
+  '/crm/trial-tasks/receive',
+  '/validation-tasks/receive',
+  '/vdm/validation-tasks/receive',
+], wrap(async (req, res) => {
   const b = req.body || {};
   const taskType = incomingTaskType(req);
   const isTrial = taskType === 'TRIAL';
+  const isValidation = taskType === 'VALIDATION';
+  const isDirectDispatch = isTrial || isValidation;
+  const taskSource = (isValidation || String(req.path || '').includes('/vdm/')) ? 'VDM' : 'CRM';
   const rawCarrierCode = String(b.defaultCarrierCode ?? b.default_carrier_code ?? b.carrierCode ?? b.carrier_code ?? '').trim();
-  const defaultCarrierCode = rawCarrierCode || (isTrial ? 'CAR-001' : '');
-  const applyNo = String(b.applyNo ?? '').trim();
+  const defaultCarrierCode = rawCarrierCode || (isDirectDispatch ? 'CAR-001' : '');
+  const applyNo = String(b.applyNo ?? b.apply_no ?? '').trim();
   if (!applyNo) throw errParam('发运申请号 applyNo 必填');
-  const customerName = String(b.customerName ?? '').trim();
+  const applyTime = parseDateTime(b.applyTime ?? b.apply_time, '申请时间 applyTime');
+  const applicantName = cutStr(String(b.applicantName ?? b.applicant ?? b.applicant_name ?? '').trim(), 64) || null;
+  const applicantId = cutStr(String(b.applicantId ?? b.applicantCode ?? b.applicant_id ?? '').trim(), 64) || null;
+  const parsedTransportMode = isValidation
+    ? parseTransportMode(b.transportMode ?? b.transport_mode ?? b.shipMethod ?? b.ship_method)
+    : null;
+  const customerName = String(b.customerName ?? b.departmentName ?? (isValidation ? (applicantName || '验证车任务') : '')).trim();
   if (!customerName) throw errParam('客户名称 customerName 必填');
   const companyEntity = cutStr(String(b.companyEntity ?? b.companyName ?? b.company_entity ?? b.consignor ?? '').trim(), 128) || null;
-  const deliveryArea = normalizeRegion(b.deliveryArea);
-  if (isTrial && !deliveryArea) throw errParam('接车省市区 deliveryArea 必填');
-  const deliveryAddress = String(b.deliveryAddress ?? '').trim();
+  const deliveryArea = normalizeRegion(b.deliveryArea ?? b.receiverArea ?? b.delivery_area);
+  if (isDirectDispatch && !deliveryArea) throw errParam('接车省市区 deliveryArea 必填');
+  const deliveryAddress = String(b.deliveryAddress ?? b.receiverAddress ?? b.delivery_address ?? '').trim();
   if (!deliveryAddress) throw errParam('交付地址 deliveryAddress 必填');
-  if (!Array.isArray(b.vehicles) || !b.vehicles.length) throw errParam('车辆明细 vehicles 必填（至少一个订单）');
-  if (b.vehicles.length > 200) throw errParam('单次发运申请车辆数不能超过 200 台');
+
+  // VDM 兼容顶层平铺单车字段（vin / internalVin）或标准 vehicles 数组
+  const rawVehiclesInput = Array.isArray(b.vehicles) && b.vehicles.length
+    ? b.vehicles
+    : (isValidation && (b.vin || b.internalVin || b.internal_vin)
+      ? [{
+          vin: b.vin ?? b.internalVin ?? b.internal_vin,
+          internalNo: b.internalNo ?? b.internal_no,
+          vehicleForm: b.vehicleForm ?? b.vehicle_form,
+          currentWarehouse: b.currentWarehouse ?? b.current_warehouse,
+          vehicleOwner: b.vehicleOwner ?? b.vehicle_owner,
+          vehicleStatus: b.vehicleStatus ?? b.vehicle_status,
+          shipLocation: b.currentWarehouse ?? b.shipLocation,
+        }]
+      : []);
+  if (!rawVehiclesInput.length) throw errParam('车辆明细 vehicles 必填（至少一个订单）');
+  if (rawVehiclesInput.length > 200) throw errParam('单次发运申请车辆数不能超过 200 台');
   if (b.remark && String(b.remark).length > 500) throw errParam('备注 remark 不能超过 500 字');
-  const operator = cutStr(String(b.operator ?? '').trim(), 64) || 'CRM 系统';
+  const defaultSystemOperator = taskSource === 'VDM' ? 'VDM 系统' : 'CRM 系统';
+  const operator = cutStr(String(b.operator ?? '').trim(), 64) || defaultSystemOperator;
 
   const orderNos = new Set();
   const vins = new Set();
-  const vehicles = b.vehicles.map((vehicle, index) => {
+  const vehicles = rawVehiclesInput.map((vehicle, index) => {
     const rawOrderNo = String(vehicle?.orderNo ?? '').trim();
-    const vin = String(vehicle?.vin ?? '').trim().toUpperCase();
-    if (!isTrial && !rawOrderNo) throw errParam(`第 ${index + 1} 台车的订单号 orderNo 必填（一车一单）`);
+    const vin = String(vehicle?.vin ?? vehicle?.internalVin ?? '').trim().toUpperCase();
+    if (!isDirectDispatch && !rawOrderNo) throw errParam(`第 ${index + 1} 台车的订单号 orderNo 必填（一车一单）`);
     if (rawOrderNo && orderNos.has(rawOrderNo)) throw errParam(`订单号 ${rawOrderNo} 在本次申请中重复`);
     if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) throw errParam(`第 ${index + 1} 台车的 VIN 格式不正确，应为 17 位`);
     if (vins.has(vin)) throw errParam(`VIN ${vin} 在本次申请中重复`);
@@ -240,28 +286,32 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
   });
 
   const salesPhone = assertPhone(b.salesPhone, { label: '销售人员电话 salesPhone', required: false });
-  const receiverPhone = assertPhone(b.receiverPhone, { label: '接车人电话 receiverPhone', required: isTrial });
-  const receiverName = cutStr(String(b.receiverName ?? b.receiver ?? '').trim(), 64) || null;
-  if (isTrial && !receiverName) throw errParam('接车联系人 receiverName 必填');
+  const receiverPhone = assertPhone(b.receiverPhone ?? b.receiverContactPhone ?? b.receiver_phone, { label: '接车人电话 receiverPhone', required: isDirectDispatch });
+  const receiverName = cutStr(String(
+    b.receiverName ?? b.receiver ?? b.internalReceiverName ?? b.externalReceiverName ?? b.receiver_name ?? ''
+  ).trim(), 64) || null;
+  if (isDirectDispatch && !receiverName) throw errParam('接车联系人 receiverName 必填');
   const factory = String(b.factory ?? '').trim();
-  if (!isTrial && !factory) throw errParam('生产工厂 factory 必填');
-  const storageLocation = String(b.storageLocation ?? '').trim();
-  if (!isTrial && !storageLocation) throw errParam('存放地点 storageLocation 必填');
-  const pickupArea = normalizeRegion(b.pickupArea);
-  const pickupAddress = cutStr(String(b.pickupAddress ?? '').trim(), 255) || null;
-  const pickupContact = cutStr(String(b.pickupContact ?? '').trim(), 64) || null;
-  const pickupPhone = assertPhone(b.pickupPhone, { label: '提车联系电话 pickupPhone', required: false });
-  const headShipLocation = String(b.shipLocation ?? '').trim();
-  if (!isTrial) {
+  if (!isDirectDispatch && !factory) throw errParam('生产工厂 factory 必填');
+  const storageLocation = String(b.storageLocation ?? b.currentWarehouse ?? '').trim();
+  if (!isDirectDispatch && !storageLocation) throw errParam('存放地点 storageLocation 必填');
+  const pickupArea = normalizeRegion(b.pickupArea ?? b.senderArea ?? b.pickup_area);
+  const pickupAddress = cutStr(String(b.pickupAddress ?? b.senderAddress ?? b.pickup_address ?? '').trim(), 255) || null;
+  const pickupContact = cutStr(String(
+    b.pickupContact ?? b.internalSenderName ?? b.externalSenderName ?? b.senderName ?? b.pickup_contact ?? ''
+  ).trim(), 64) || null;
+  const pickupPhone = assertPhone(b.pickupPhone ?? b.senderPhone ?? b.pickup_phone, { label: '提车联系电话 pickupPhone', required: false });
+  const headShipLocation = String(b.shipLocation ?? b.currentWarehouse ?? '').trim();
+  if (!isDirectDispatch) {
     vehicles.forEach((vehicle, index) => {
       if (!String(vehicle.shipLocation ?? '').trim() && !headShipLocation) {
         throw errParam(`第 ${index + 1} 台车的发运地点 shipLocation 必填（或顶层 shipLocation 统一提供）`);
       }
     });
   }
-  // CRM 下发客户预计提车时间；兼容旧报文中的 planPickupDate，计划提车日期仅由承运商接单返回
+  // CRM 下发客户预计提车时间；VDM 下发预计运送日期 expectedShipDate
   const customerExpectedPickupTime = parseDateTime(
-    b.customerExpectedPickupTime ?? b.planPickupDate,
+    b.customerExpectedPickupTime ?? b.expectedShipDate ?? b.expected_ship_date ?? b.planPickupDate,
     '客户预计提车时间 customerExpectedPickupTime'
   );
 
@@ -282,14 +332,14 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
     const vehiclePickupArea = normalizeRegion(origin.pickupArea);
     const vehiclePickupAddress = cutStr(origin.pickupAddress || '', 255) || null;
     const vehiclePickupContact = cutStr(origin.pickupContact || '', 64) || null;
-    const vehiclePickupPhone = assertPhone(origin.pickupPhone, { label: '提车联系电话 pickupPhone', required: isTrial });
+    const vehiclePickupPhone = assertPhone(origin.pickupPhone, { label: '提车联系电话 pickupPhone', required: isDirectDispatch });
     const vehicleStartLon = optionalCoordinate(origin.startLongitude, '起点经度 startLongitude', -180, 180);
     const vehicleStartLat = optionalCoordinate(origin.startLatitude, '起点纬度 startLatitude', -90, 90);
-    if (isTrial) {
+    if (isDirectDispatch) {
       if (!vehiclePickupArea) throw errParam(`第 ${index + 1} 台车的起点省市区 pickupArea 必填`);
       if (!vehiclePickupAddress) throw errParam(`第 ${index + 1} 台车的起点详细地址 pickupAddress 必填`);
       if (!vehiclePickupContact) throw errParam(`第 ${index + 1} 台车的起点联系人 pickupContact 必填`);
-      if (vehicleStartLon == null || vehicleStartLat == null) {
+      if (isTrial && (vehicleStartLon == null || vehicleStartLat == null)) {
         throw errParam(`第 ${index + 1} 台车的起点经纬度 startLongitude / startLatitude 必填`);
       }
     }
@@ -379,7 +429,7 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         const vehiclePickupPhone = origin.pickupPhone;
         const vehicleFactory = cutStr(origin.factory || '', 128) || null;
         const vehicleStorage = cutStr(origin.storageLocation || '', 128) || null;
-        const shipLocation = cutStr(origin.shipLocation || '', 128) || (isTrial ? (vehicleStorage || vehiclePickupAddress || null) : null);
+        const shipLocation = cutStr(origin.shipLocation || '', 128) || (isDirectDispatch ? (vehicleStorage || vehiclePickupAddress || null) : null);
         const incomingOrigin = {
           pickupArea: vehiclePickupArea,
           pickupAddress: vehiclePickupAddress,
@@ -416,43 +466,57 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         const estimatedFreight = planFreight ?? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? null;
         const initStatus = defaultCarrier ? 'DISPATCHED' : 'WAIT_DISPATCH';
         const initCarrierId = defaultCarrier ? Number(defaultCarrier.id) : null;
+        const shipMethodText = parsedTransportMode?.label || cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车';
         const [inserted] = await conn.query(
           `INSERT INTO shipping_task
-            (task_no, task_type, apply_no, order_no, customer_name, company_entity, region, sales_person, sales_phone, delivery_area, delivery_address,
-             receiver_name, receiver_phone, factory, storage_location, ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone,
+            (task_no, task_source, task_type, apply_no, apply_time, applicant_name, applicant_id,
+             order_no, customer_name, company_entity, region, sales_person, sales_phone, delivery_area, delivery_address,
+             receiver_name, receiver_phone, factory, storage_location, ship_method, transport_mode,
+             pickup_area, pickup_address, pickup_contact, pickup_phone,
              ship_location, start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
              plan_freight, crm_plan_freight, mileage, route_mileage, need_esign, carrier_id, status, remark, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                   ?, ?, ?, ?, ?, 'CRM 系统', 'CRM 系统')`,
-          [taskNo, taskType, applyNo, vehicle.orderNo, cutStr(customerName, 128), companyEntity,
+           VALUES (?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?,
+                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [taskNo, taskSource, taskType, applyNo, applyTime, applicantName, applicantId,
+            vehicle.orderNo, cutStr(customerName, 128), companyEntity,
             cutStr(String(b.region ?? '').trim(), 64) || null,
             cutStr(String(b.salesPerson ?? '').trim(), 64) || null,
             salesPhone,
             deliveryArea,
             cutStr(deliveryAddress, 255), receiverName, receiverPhone,
-            vehicleFactory, vehicleStorage,
-            cutStr(String(b.shipMethod ?? '送车').trim(), 16) || '送车',
+            vehicleFactory, vehicleStorage, shipMethodText, parsedTransportMode?.code ?? null,
             vehiclePickupArea, vehiclePickupAddress, vehiclePickupContact, vehiclePickupPhone, shipLocation,
             startPoint?.[0] ?? null, startPoint?.[1] ?? null, endPoint?.[0] ?? null, endPoint?.[1] ?? null, customerExpectedPickupTime,
-            estimatedFreight, planFreight, plannedMileage, routeMileage, taskType === 'TRIAL' ? 0 : 1, initCarrierId, initStatus, cutStr(String(b.remark ?? '').trim(), 500) || null]
+            estimatedFreight, planFreight, plannedMileage, routeMileage, isDirectDispatch ? 0 : 1, initCarrierId, initStatus,
+            cutStr(String(b.remark ?? '').trim(), 500) || null, defaultSystemOperator, defaultSystemOperator]
         );
         const taskId = inserted.insertId;
         const plateNoVal = vehicle.plateNo || vehicle.plate_no ? cutStr(String(vehicle.plateNo ?? vehicle.plate_no).trim(), 24) : null;
+        const internalNoVal = (vehicle.internalNo ?? vehicle.internal_no) ? cutStr(String(vehicle.internalNo ?? vehicle.internal_no).trim(), 64) : null;
+        const vehicleFormVal = (vehicle.vehicleForm ?? vehicle.vehicle_form) ? cutStr(String(vehicle.vehicleForm ?? vehicle.vehicle_form).trim(), 64) : null;
+        const currentWarehouseVal = (vehicle.currentWarehouse ?? vehicle.current_warehouse) ? cutStr(String(vehicle.currentWarehouse ?? vehicle.current_warehouse).trim(), 128) : null;
+        const vehicleOwnerVal = (vehicle.vehicleOwner ?? vehicle.vehicle_owner) ? cutStr(String(vehicle.vehicleOwner ?? vehicle.vehicle_owner).trim(), 64) : null;
+        const vehicleStatusVal = (vehicle.vehicleStatus ?? vehicle.vehicle_status) ? cutStr(String(vehicle.vehicleStatus ?? vehicle.vehicle_status).trim(), 64) : null;
         await conn.query(
           `INSERT INTO shipping_task_vehicle
-            (task_id, task_no, vin, plate_no, order_no, report_no, plan_freight, actual_freight, ship_location,
+            (task_id, task_no, vin, internal_no, vehicle_form, current_warehouse, vehicle_owner, vehicle_status,
+             plate_no, order_no, report_no, plan_freight, actual_freight, ship_location,
              vehicle_model, engine_config, cabin_type, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'CRM 系统', 'CRM 系统')`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
           [taskId, taskNo, vehicle.vin,
+            internalNoVal, vehicleFormVal, currentWarehouseVal, vehicleOwnerVal, vehicleStatusVal,
             plateNoVal,
             vehicle.orderNo,
             vehicle.reportNo ? cutStr(String(vehicle.reportNo).trim(), 64) : null,
             estimatedFreight, shipLocation,
             vehicle.vehicleModel ? cutStr(String(vehicle.vehicleModel).trim(), 64) : null,
             vehicle.engineConfig ? cutStr(String(vehicle.engineConfig).trim(), 64) : null,
-            vehicle.cabinType ? cutStr(String(vehicle.cabinType).trim(), 32) : null]
+            vehicle.cabinType ? cutStr(String(vehicle.cabinType).trim(), 32) : null,
+            defaultSystemOperator, defaultSystemOperator]
         );
         const [createdRows] = await conn.query('SELECT * FROM shipping_task WHERE id = ?', [taskId]);
         const createdTask = createdRows[0];
@@ -467,21 +531,22 @@ router.post(['/shipping-tasks/receive', '/crm/shipping-tasks/receive', '/trial-t
         if (defaultCarrier) {
           await conn.query(
             `INSERT INTO dispatch_record (task_id, task_no, action, carrier_id, batch_no, dispatch_person, dispatch_time, remark, create_name, update_name)
-             VALUES (?, ?, 'DISPATCH', ?, NULL, '系统自动', NOW(), ?, 'CRM 系统', 'CRM 系统')`,
-            [taskId, taskNo, initCarrierId, `CRM 默认承运商 ${defaultCarrier.carrier_code} 自动派单`],
+             VALUES (?, ?, 'DISPATCH', ?, NULL, '系统自动', NOW(), ?, ?, ?)`,
+            [taskId, taskNo, initCarrierId, `${taskSource} 默认承运商 ${defaultCarrier.carrier_code} 自动派单`, defaultSystemOperator, defaultSystemOperator],
           );
           dispatchPayload = buildSQDispatchPayload(
             { ...createdTask, plate_no: plateNoVal, system_estimated_arrive_time: predicted ?? null },
             defaultCarrier,
           );
         }
+        const typeDesc = isValidation ? '验证车' : (isTrial ? '试用车' : '');
         await writeStatusLog(conn, {
-          taskId, taskNo, fromStatus: null, toStatus: initStatus, source: 'CRM', operator,
+          taskId, taskNo, fromStatus: null, toStatus: initStatus, source: taskSource, operator,
           remark: defaultCarrier
-            ? `接收CRM${isTrial ? '试用车' : ''}申请（VIN ${vehicle.vin}），自动指派承运商 ${defaultCarrier.carrier_name} 并下发`
+            ? `接收${taskSource}${typeDesc}申请（VIN ${vehicle.vin}），自动指派承运商 ${defaultCarrier.carrier_name} 并下发`
             : (vehicle.orderNo
-              ? `接收CRM发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`
-              : `接收CRM试用车申请，生成待派单任务（VIN ${vehicle.vin}）`),
+              ? `接收${taskSource}发运申请，订单 ${vehicle.orderNo} 生成待派单任务（VIN ${vehicle.vin}）`
+              : `接收${taskSource}${typeDesc}申请，生成待派单任务（VIN ${vehicle.vin}）`),
         });
         tasks.push({
           orderNo: vehicle.orderNo,
@@ -584,6 +649,7 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
       if (vrows.length > 1) throw errParam(`VIN ${vin} 对应多个订单任务，请提供订单号 orderNo`);
       const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo, status: taskStatus, task_source: taskSource, task_type: taskType, need_esign: needEsign } = vrows[0];
       if (taskType === 'TRIAL') throw errState('试用车任务无需电子签');
+      if (taskType === 'VALIDATION') throw errState('验证车任务无需电子签');
       if (taskSource === 'MANUAL' && Number(needEsign) === 0) {
         throw errBiz('当前手工单无需创建电子签');
       }
@@ -904,6 +970,7 @@ router.post('/wms/outbound-status', wrap(async (req, res) => {
     const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
     refreshTaskId = task.id;
     if (task.task_type === 'TRIAL') throw errState('试用车任务无 WMS 出库交互');
+    if (task.task_type === 'VALIDATION') throw errState('验证车任务无 WMS 出库交互');
     if (task.task_source === 'MANUAL') {
       throw errBiz('手工创建任务不与 WMS 对接出库');
     }
@@ -1436,8 +1503,13 @@ async function runStatusAction(req, action) {
         throw errParam('承运商接单必须提供计划提车日期 planPickupDate');
       }
       const transportNo = cutStr(String(b.transportNo ?? '').trim(), 64) || null;
+      const carrierPlateNo = cutStr(String(b.carrierPlateNo ?? b.transportPlateNo ?? b.truckPlateNo ?? '').trim(), 24) || null;
+      if (task.status === 'DISPATCHED' && task.task_type === 'VALIDATION' && Number(task.transport_mode) === 2 && !carrierPlateNo && !task.carrier_plate_no) {
+        throw errParam('验证车物流托运接单必须提供托运车牌号 carrierPlateNo');
+      }
       const acceptedFields = {
         transportNo: transportNo ?? task.transport_no ?? null,
+        carrierPlateNo: carrierPlateNo ?? task.carrier_plate_no ?? null,
         planPickupDate: planPickupDate ?? (task.plan_pickup_date ? String(task.plan_pickup_date).slice(0, 10) : null),
         estimatedArriveTime: estimatedArriveTime ?? task.estimated_arrive_time ?? null,
       };
@@ -1446,27 +1518,54 @@ async function runStatusAction(req, action) {
         await conn.query(
           `UPDATE shipping_task
               SET status = 'CARRIER_ACCEPTED', driver_id = ?, transport_no = COALESCE(?, transport_no),
+                  carrier_plate_no = COALESCE(?, carrier_plate_no),
                   plan_pickup_date = COALESCE(?, plan_pickup_date),
                   estimated_arrive_time = COALESCE(?, estimated_arrive_time),
                   version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
-          [driverId, transportNo, planPickupDate, estimatedArriveTime, operatorName, task.id, task.version]
+          [driverId, transportNo, carrierPlateNo, planPickupDate, estimatedArriveTime, operatorName, task.id, task.version]
         );
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: 'DISPATCHED', toStatus: 'CARRIER_ACCEPTED',
           source: logSource, operator: operatorName,
-          remark: cutStr(`承运商确认接单，分配司机：${driver.driver_name}${planPickupDate ? `，计划提车 ${planPickupDate}` : ''}${transportNo ? `，承运单号 ${transportNo}` : ''}`, 255),
+          remark: cutStr(`承运商确认接单，分配司机：${driver.driver_name}${carrierPlateNo ? `，托运车牌：${carrierPlateNo}` : ''}${planPickupDate ? `，计划提车 ${planPickupDate}` : ''}${transportNo ? `，承运单号 ${transportNo}` : ''}`, 255),
         });
-        return { taskNo: task.task_no, status: 'CARRIER_ACCEPTED', ...acceptedFields, message: `接单成功，已分配司机：${driver.driver_name}` };
+        let vdmOutboundId = null;
+        if (isVdmTask(task)) {
+          const [crows] = await conn.query('SELECT carrier_name, carrier_code FROM carrier WHERE id = ? LIMIT 1', [task.carrier_id]);
+          const carrierRow = crows[0] || {};
+          vdmOutboundId = await insertVdmOutbound(conn, {
+            bizType: VDM_ACCEPT_PUSH,
+            taskNo: task.task_no,
+            carrierId: task.carrier_id,
+            payload: {
+              event: 'CARRIER_ACCEPTED',
+              taskNo: task.task_no,
+              applyNo: task.apply_no || null,
+              carrierName: carrierRow.carrier_name || null,
+              carrierCode: carrierRow.carrier_code || null,
+              transportNo: acceptedFields.transportNo,
+              driverName: driver.driver_name || null,
+              driverLicenseNo: driver.license_no || null,
+              driverPhone: driver.phone || null,
+              carrierPlateNo: acceptedFields.carrierPlateNo,
+              planPickupDate: acceptedFields.planPickupDate,
+              transportMode: task.transport_mode ?? null,
+              shipMethod: task.ship_method || null,
+            },
+          });
+        }
+        return { taskNo: task.task_no, status: 'CARRIER_ACCEPTED', ...acceptedFields, vdmOutboundId, message: `接单成功，已分配司机：${driver.driver_name}` };
       }
       if (['CARRIER_ACCEPTED', 'PICKED', 'OUTBOUND', 'IN_TRANSIT', 'ARRIVED', 'FINISHED'].includes(task.status)) {
         await conn.query(
           `UPDATE shipping_task
               SET driver_id = COALESCE(driver_id, ?), transport_no = COALESCE(transport_no, ?),
+                  carrier_plate_no = COALESCE(carrier_plate_no, ?),
                   plan_pickup_date = COALESCE(plan_pickup_date, ?),
                   estimated_arrive_time = COALESCE(estimated_arrive_time, ?), update_name = ?
             WHERE id = ?`,
-          [driverId, transportNo, planPickupDate, estimatedArriveTime, operatorName, task.id]
+          [driverId, transportNo, carrierPlateNo, planPickupDate, estimatedArriveTime, operatorName, task.id]
         );
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: task.status,
@@ -1501,11 +1600,26 @@ async function runStatusAction(req, action) {
       }
       const photoNote = photos ? `，${photos.length} 张提车照片已同步` : '';
 
-      // 试用车：先记 PICKED，再同事务进入在途，不走 WMS、不建电子签
-      if (task.status === 'CARRIER_ACCEPTED' && task.task_type === 'TRIAL') {
-        return applyTrialPickup(conn, {
+      // 试用车 / 验证车：先记 PICKED，再同事务进入在途，不走 WMS、不建电子签
+      if (task.status === 'CARRIER_ACCEPTED' && (task.task_type === 'TRIAL' || task.task_type === 'VALIDATION')) {
+        const pickedRes = await applyTrialPickup(conn, {
           task, shipTime, operator: operatorName, source: logSource, photos,
         });
+        if (isVdmTask(task)) {
+          pickedRes.vdmOutboundId = await insertVdmOutbound(conn, {
+            bizType: VDM_STATUS_PUSH,
+            taskNo: task.task_no,
+            carrierId: task.carrier_id,
+            payload: {
+              event: 'IN_TRANSIT',
+              taskNo: task.task_no,
+              applyNo: task.apply_no || null,
+              shipTime: shipTime || nowStr(),
+              pickupPhotos: photos || [],
+            },
+          });
+        }
+        return pickedRes;
       }
 
       // 手工单：提车后同一事务进入在途，不写出库时间
@@ -1518,9 +1632,12 @@ async function runStatusAction(req, action) {
       // 正常链：承运商已接单 → 已提车（司机先办提车，车辆照片留痕；仓库出库回传后进入在途）
       if (task.status === 'CARRIER_ACCEPTED') {
         await conn.query(
-          `UPDATE shipping_task SET status = 'PICKED', ship_time = COALESCE(?, NOW()), version = version + 1, update_name = ?
+          `UPDATE shipping_task
+              SET status = 'PICKED', ship_time = COALESCE(?, NOW()),
+                  pickup_photos = COALESCE(?, pickup_photos),
+                  version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
-          [shipTime, operatorName, task.id, task.version]
+          [shipTime, photos ? JSON.stringify(photos) : null, operatorName, task.id, task.version]
         );
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: 'CARRIER_ACCEPTED', toStatus: 'PICKED',
@@ -1562,7 +1679,7 @@ async function runStatusAction(req, action) {
 
       // 一车一单：任务车辆明细固定 1 台车
       const [vehicleRows] = await conn.query(
-        'SELECT id, vin FROM shipping_task_vehicle WHERE task_id = ? AND deleted = 0',
+        'SELECT id, vin, internal_no, vehicle_owner FROM shipping_task_vehicle WHERE task_id = ? AND deleted = 0',
         [task.id]
       );
       if (vehicleRows.length !== 1) throw errBiz('任务车辆明细异常（一车一单应为 1 台车），请联系管理员核对');
@@ -1599,11 +1716,13 @@ async function runStatusAction(req, action) {
 
       let freightNo = null;
       let billCreated = false;
+      let vdmOutboundId = null;
       if (task.status !== 'ARRIVED' && task.status !== 'FINISHED') {
         const storedArrive = arriveTime || nowStr();
         const delay = delayMinutes(storedArrive, task.predicted_arrive_time);
         await conn.query(
           `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?,
+                  arrive_photos = COALESCE(?, arrive_photos),
                   carrier_reported_freight = ?, actual_calc_freight = ?,
                   actual_mileage = ?, actual_start_address = ?, actual_start_longitude = ?, actual_start_latitude = ?,
                   actual_end_address = ?, actual_end_longitude = ?, actual_end_latitude = ?,
@@ -1611,7 +1730,8 @@ async function runStatusAction(req, action) {
                   version = version + 1, update_name = ?
             WHERE id = ? AND version = ?`,
           [
-            storedArrive, carrierReportedFreight, actualCalcFreight, actuals.actualMileage,
+            storedArrive, arrivePhotos ? JSON.stringify(arrivePhotos) : null,
+            carrierReportedFreight, actualCalcFreight, actuals.actualMileage,
             actuals.actualStartAddress, actuals.actualStartLongitude, actuals.actualStartLatitude,
             actuals.actualEndAddress, actuals.actualEndLongitude, actuals.actualEndLatitude,
             actuals.exceptionFee, actuals.exceptionDesc, delay, operatorName, task.id, task.version,
@@ -1633,6 +1753,32 @@ async function runStatusAction(req, action) {
           photos: arrivePhotos,
           remark: cutStr(`司机确认到达${carrierReportedFreight !== null ? `，实际运费 ${carrierReportedFreight}` : ''}${Number(actuals.exceptionFee) > 0 ? `，异常费用 ${actuals.exceptionFee}` : ''}${finalMileage !== null ? `，实际里程 ${finalMileage} km` : ''}${arriveTime ? `，到达时间 ${arriveTime}` : ''}${arrivePhotoNote}`, 255),
         });
+        if (isVdmTask(task)) {
+          vdmOutboundId = await insertVdmOutbound(conn, {
+            bizType: VDM_ARRIVE_PUSH,
+            taskNo: task.task_no,
+            carrierId: task.carrier_id,
+            payload: {
+              event: 'ARRIVED',
+              notify: true,
+              taskNo: task.task_no,
+              applyNo: task.apply_no || null,
+              vin: vehicle.vin,
+              internalNo: vehicle.internal_no || null,
+              arriveTime: storedArrive,
+              actualEndAddress: actuals.actualEndAddress || null,
+              actualEndLongitude: actuals.actualEndLongitude ?? null,
+              actualEndLatitude: actuals.actualEndLatitude ?? null,
+              actualMileage: finalMileage ?? null,
+              arrivePhotos: arrivePhotos || [],
+              applicantName: task.applicant_name || null,
+              applicantId: task.applicant_id || null,
+              vehicleOwner: vehicle.vehicle_owner || null,
+              receiverName: task.receiver_name || null,
+              receiverPhone: task.receiver_phone || null,
+            },
+          });
+        }
       } else {
         await writeStatusLog(conn, {
           taskId: task.id, taskNo: task.task_no, fromStatus: task.status, toStatus: task.status,
@@ -1667,6 +1813,7 @@ async function runStatusAction(req, action) {
         freightNo, billCreated, actualFreight: finalFreight,
         mileage: task.mileage, actualMileage: finalMileage,
         exceptionFee: actuals.exceptionFee,
+        vdmOutboundId,
         message: `到达确认成功${billCreated ? `，已生成运费结算单 ${freightNo}（待对账）` : `，运费单 ${freightNo} 已存在（幂等）`}`,
       };
     }
@@ -1691,7 +1838,21 @@ async function runStatusAction(req, action) {
           source: logSource, operator: operatorName, photos: finishPhotos,
           remark: cutStr(`司机与客户完成交接，运单完结，已同步运费单完结时间${finishPhotoNote}`, 255),
         });
-        return { taskNo: task.task_no, status: 'FINISHED', message: '任务已完结，运费单完结时间已同步' };
+        let vdmOutboundId = null;
+        if (isVdmTask(task)) {
+          vdmOutboundId = await insertVdmOutbound(conn, {
+            bizType: VDM_STATUS_PUSH,
+            taskNo: task.task_no,
+            carrierId: task.carrier_id,
+            payload: {
+              event: 'FINISHED',
+              taskNo: task.task_no,
+              applyNo: task.apply_no || null,
+              finishTime: nowStr(),
+            },
+          });
+        }
+        return { taskNo: task.task_no, status: 'FINISHED', vdmOutboundId, message: '任务已完结，运费单完结时间已同步' };
       }
       if (task.status === 'FINISHED') {
         await writeStatusLog(conn, {
@@ -1717,6 +1878,13 @@ async function runStatusAction(req, action) {
       await pushEsignCreate(result.esignOutboundId);
     } catch (error) {
       console.error(`[电子签外呼] ${result.taskNo} 失败：${error.message}`);
+    }
+  }
+  if (result?.vdmOutboundId) {
+    try {
+      await dispatchVdmOutbound(result.vdmOutboundId);
+    } catch (error) {
+      console.error(`[VDM回调] ${result.taskNo} 失败：${error.message}`);
     }
   }
   if (result?.refreshRemaining && result.taskId) scheduleRemainingRefresh(result.taskId);
@@ -1746,6 +1914,80 @@ router.post(['/shipping-tasks/arrive', '/sq/shipping-tasks/arrive'], wrap(async 
 
 router.post(['/shipping-tasks/finish', '/sq/shipping-tasks/finish'], wrap(async (req, res) => {
   const result = await runStatusAction(req, 'FINISH');
+  ok(res, result, result.message);
+}));
+
+/**
+ * 提车/到达照片按节点全量覆盖更新（支持所有任务类型；不向运输日志轴追加节点，历史记录由入站日志和原始节点留存）。
+ * POST /api/external/shipping-tasks/photos/update (同时挂 /sq/shipping-tasks/photos/update)
+ * 入参：taskNo/applyNo/orderNo, stage ('PICKUP' | 'ARRIVE'), photos (string[])
+ */
+router.post(['/shipping-tasks/photos/update', '/sq/shipping-tasks/photos/update'], wrap(async (req, res) => {
+  const b = req.body || {};
+  const stage = String(b.stage ?? b.photoStage ?? '').trim().toUpperCase();
+  if (!['PICKUP', 'ARRIVE'].includes(stage)) {
+    throw errParam('照片节点 stage 仅支持 PICKUP(提车照片) 或 ARRIVE(到达照片)');
+  }
+  const photos = normalizePhotos(b.photos);
+  if (!photos || !photos.length) {
+    throw errParam('请提供至少 1 张合法的 http/https 照片链接 photos');
+  }
+  const operatorName = cutStr(String(b.operator ?? '').trim(), 64) || '狮桥物流';
+
+  const result = await withTransaction(async (conn) => {
+    const task = await lockTaskByRef(conn, { orderNo: b.orderNo, applyNo: b.applyNo, taskNo: b.taskNo });
+    if (['FINISHED', 'CANCELLED'].includes(task.status)) {
+      throw errState(`当前任务状态为「${task.status}」，已完结或已取消的任务不允许更新照片`);
+    }
+    if (stage === 'PICKUP' && !['PICKED', 'OUTBOUND', 'IN_TRANSIT', 'ARRIVED'].includes(task.status)) {
+      throw errState(`当前任务尚未提车（${task.status}），不可更新提车照片`);
+    }
+    if (stage === 'ARRIVE' && task.status !== 'ARRIVED') {
+      throw errState(`当前任务尚未到达（${task.status}），不可更新到达照片`);
+    }
+
+    const col = stage === 'PICKUP' ? 'pickup_photos' : 'arrive_photos';
+    await conn.query(
+      `UPDATE shipping_task
+          SET ${col} = ?, version = version + 1, update_name = ?
+        WHERE id = ? AND version = ?`,
+      [JSON.stringify(photos), operatorName, task.id, task.version],
+    );
+
+    let vdmOutboundId = null;
+    if (isVdmTask(task)) {
+      vdmOutboundId = await insertVdmOutbound(conn, {
+        bizType: VDM_PHOTOS_PUSH,
+        taskNo: task.task_no,
+        carrierId: task.carrier_id,
+        payload: {
+          event: 'PHOTOS_UPDATED',
+          stage,
+          taskNo: task.task_no,
+          applyNo: task.apply_no || null,
+          photos,
+          updatedAt: nowStr(),
+        },
+      });
+    }
+
+    return {
+      taskNo: task.task_no,
+      stage,
+      photos,
+      count: photos.length,
+      vdmOutboundId,
+      message: `${stage === 'PICKUP' ? '提车' : '到达'}照片已全量更新（共 ${photos.length} 张）`,
+    };
+  });
+
+  if (result?.vdmOutboundId) {
+    try {
+      await dispatchVdmOutbound(result.vdmOutboundId);
+    } catch (error) {
+      console.error(`[VDM照片同步] ${result.taskNo} 失败：${error.message}`);
+    }
+  }
   ok(res, result, result.message);
 }));
 

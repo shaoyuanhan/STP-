@@ -152,7 +152,7 @@ const PRE_ARRIVAL_TASK_STATUSES = Object.freeze([
   'WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED', 'PICKED', 'OUTBOUND', 'IN_TRANSIT',
 ]);
 
-const DATA_SCOPES = new Set(['ALL', 'TRIAL_ONLY', 'DELIVERY_ONLY']);
+const DATA_SCOPES = new Set(['ALL', 'TRIAL_ONLY', 'DELIVERY_ONLY', 'VALIDATION_ONLY']);
 
 /**
  * 解析当前请求的数据权限上下文：

@@ -210,7 +210,7 @@ function moduleNode(key: string, title: string, icon: string, children: MenuNode
 }
 
 const vehicleGroups = computed(() => {
-  if (session.dataScope !== 'TRIAL_ONLY') return VEHICLE_GROUPS
+  if (session.dataScope !== 'TRIAL_ONLY' && session.dataScope !== 'VALIDATION_ONLY') return VEHICLE_GROUPS
   return VEHICLE_GROUPS
     .map((section) => ({
       ...section,
@@ -395,7 +395,7 @@ watch(
 watch(
   () => session.dataScope,
   (scope) => {
-    if (scope === 'TRIAL_ONLY' && route.path === '/esigns') router.replace('/dashboard')
+    if ((scope === 'TRIAL_ONLY' || scope === 'VALIDATION_ONLY') && route.path === '/esigns') router.replace('/dashboard')
     if (scope !== 'ALL' && (route.path === '/parts' || route.path.startsWith('/parts/'))) router.replace('/dashboard')
   },
 )

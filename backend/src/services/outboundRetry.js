@@ -14,6 +14,7 @@ const {
   simulateExceptionReviewOutcome,
 } = require('./exceptionReviewOutbound');
 const { ESIGN_CREATE_PUSH_CRM, postCrmEsign } = require('./esignCreate');
+const { VDM_BIZ_TYPES, postVdmCallback } = require('./vdmOutbound');
 
 const SQ_BIZ_TYPES = new Set(['TASK_PUSH_SQ', 'TASK_CANCEL_PUSH_SQ']);
 const RETRY_BACKOFF_MS = 5 * 60 * 1000;
@@ -60,6 +61,9 @@ async function simulateOutcome(record) {
   }
   if (record.biz_type === ESIGN_CREATE_PUSH_CRM) {
     return postCrmEsign(record);
+  }
+  if (VDM_BIZ_TYPES.has(record.biz_type)) {
+    return postVdmCallback(record);
   }
   if (!SQ_BIZ_TYPES.has(record.biz_type)) {
     return { success: true, message: '目标系统已正常响应' };

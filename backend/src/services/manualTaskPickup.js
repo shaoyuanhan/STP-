@@ -22,11 +22,14 @@ async function writeLog(conn, { taskId, taskNo, fromStatus, toStatus, source, op
 async function applyManualPickup(conn, { task, shipTime, operator, source, photos }) {
   if (task.task_source !== 'MANUAL' || task.status !== 'CARRIER_ACCEPTED') return null;
 
+  const photosJson = photos && photos.length ? JSON.stringify(photos) : null;
   await conn.query(
     `UPDATE shipping_task
-       SET status = 'IN_TRANSIT', ship_time = COALESCE(?, NOW()), version = version + 1, update_name = ?
+       SET status = 'IN_TRANSIT', ship_time = COALESCE(?, NOW()),
+           pickup_photos = COALESCE(?, pickup_photos),
+           version = version + 1, update_name = ?
      WHERE id = ? AND version = ?`,
-    [shipTime || null, operator, task.id, task.version],
+    [shipTime || null, photosJson, operator, task.id, task.version],
   );
   const [fresh] = await conn.query('SELECT ship_time FROM shipping_task WHERE id = ?', [task.id]);
   const actualShip = fresh[0]?.ship_time || shipTime || null;

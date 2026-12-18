@@ -50,8 +50,8 @@ function rateText(onTime, arrived) {
   return `${((onTime / arrived) * 100).toFixed(1)}%`;
 }
 
-/** 已发运月份口径：CRM 单看 outbound_date；手工单不经 WMS 出库，进入在途及之后看 ship_time */
-const SHIPPED_AT_SQL = "COALESCE(t.outbound_date, CASE WHEN t.task_source = 'MANUAL' AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED') THEN t.ship_time END)";
+/** 已发运月份口径：CRM 整车单看 outbound_date；手工单/试用车/验证车不经 WMS 出库，进入在途及之后看 ship_time */
+const SHIPPED_AT_SQL = "COALESCE(t.outbound_date, CASE WHEN (t.task_source = 'MANUAL' OR t.task_type IN ('TRIAL','VALIDATION')) AND t.status IN ('IN_TRANSIT','ARRIVED','FINISHED') THEN t.ship_time END)";
 
 /** 已发运任务 + 查询时准点情况 + VIN 条数 */
 function factsSql(nowText, whereSql) {

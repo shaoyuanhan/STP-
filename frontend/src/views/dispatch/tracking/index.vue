@@ -53,11 +53,18 @@ const TRACK_FIT_PADDING: [number, number, number, number] = [64, 220, 72, 660]
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
-const trialOnly = computed(() => session.dataScope === 'TRIAL_ONLY')
+const lockedTaskType = computed<TaskType | null>(() => (
+  session.dataScope === 'TRIAL_ONLY'
+    ? 'TRIAL'
+    : session.dataScope === 'VALIDATION_ONLY'
+      ? 'VALIDATION'
+      : null
+))
+const taskTypeLocked = computed(() => lockedTaskType.value !== null)
 
 function queryTaskType(value: unknown): TaskType | null {
   const text = queryText(value)
-  return text === 'DELIVERY' || text === 'TRIAL' ? text : null
+  return text === 'DELIVERY' || text === 'TRIAL' || text === 'VALIDATION' ? text : null
 }
 
 function queryText(value: unknown): string {
@@ -92,7 +99,7 @@ const draft = reactive({
   customer_name: queryText(route.query.customer_name),
   vin: queryText(route.query.vin),
   carrier_id: queryId(route.query.carrier_id),
-  task_type: (trialOnly.value ? 'TRIAL' : queryTaskType(route.query.task_type)) as TaskType | null,
+  task_type: (lockedTaskType.value ?? queryTaskType(route.query.task_type)) as TaskType | null,
 })
 const applied = reactive({ ...draft })
 const hasFilterValues = computed(() =>
@@ -521,7 +528,7 @@ async function loadScopeCounts() {
       customer_name: applied.customer_name || undefined,
       vin: applied.vin || undefined,
       carrier_id: applied.carrier_id ?? undefined,
-      task_type: trialOnly.value ? 'TRIAL' : (applied.task_type || undefined),
+      task_type: lockedTaskType.value ?? (applied.task_type || undefined),
     })
   } catch {
     // 计数失败保留旧值，不影响列表
@@ -543,7 +550,7 @@ async function loadList() {
       customer_name: applied.customer_name || undefined,
       vin: applied.vin || undefined,
       carrier_id: applied.carrier_id ?? undefined,
-      task_type: trialOnly.value ? 'TRIAL' : (applied.task_type || undefined),
+      task_type: lockedTaskType.value ?? (applied.task_type || undefined),
     })
     if (token !== listToken) return
     rows.value = result?.list ?? []
@@ -616,7 +623,7 @@ function search() {
   applied.customer_name = draft.customer_name.trim()
   applied.vin = draft.vin.trim()
   applied.carrier_id = draft.carrier_id
-  applied.task_type = trialOnly.value ? 'TRIAL' : draft.task_type
+  applied.task_type = lockedTaskType.value ?? draft.task_type
   if (page.value !== 1) {
     page.value = 1
     return
@@ -631,7 +638,7 @@ function reset() {
   draft.customer_name = ''
   draft.vin = ''
   draft.carrier_id = null
-  draft.task_type = trialOnly.value ? 'TRIAL' : null
+  draft.task_type = lockedTaskType.value
   search()
 }
 
@@ -684,7 +691,7 @@ watch(
       customer_name: queryText(q.customer_name),
       vin: queryText(q.vin),
       carrier_id: queryId(q.carrier_id),
-      task_type: (trialOnly.value ? 'TRIAL' : queryTaskType(q.task_type)) as TaskType | null,
+      task_type: (lockedTaskType.value ?? queryTaskType(q.task_type)) as TaskType | null,
     }
     const unchanged =
       nextScope === scope.value &&
@@ -781,11 +788,12 @@ onActivated(() => {
             <span>业务类型</span>
             <n-select
               v-model:value="draft.task_type"
-              :clearable="!trialOnly"
-              :disabled="trialOnly"
+              :clearable="!taskTypeLocked"
+              :disabled="taskTypeLocked"
               :options="[
                 { label: '整车销售', value: 'DELIVERY' },
                 { label: '试用车', value: 'TRIAL' },
+                { label: '验证车', value: 'VALIDATION' },
               ]"
               placeholder="全部"
             />
@@ -976,6 +984,7 @@ onActivated(() => {
               <span class="row__name">
                 <b>{{ row.task_no }}</b>
                 <em v-if="row.task_type === 'TRIAL'" class="row__trial">试用车</em>
+                <em v-else-if="row.task_type === 'VALIDATION'" class="row__validation">验证车</em>
               </span>
               <StatusTag type="task" :value="row.status" />
             </span>
@@ -1231,6 +1240,17 @@ onActivated(() => {
   border-radius: 3px;
   background: #fff4e5;
   color: #ad6800;
+  font-size: 12px;
+  font-style: normal;
+  line-height: 20px;
+  flex: none;
+}
+
+.row__validation {
+  padding: 0 6px;
+  border-radius: 3px;
+  background: #e6f7ee;
+  color: #137333;
   font-size: 12px;
   font-style: normal;
   line-height: 20px;

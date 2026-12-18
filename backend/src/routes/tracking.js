@@ -81,7 +81,7 @@ function taskFiltersOf(q, req) {
   const where = [];
   const params = [];
   if (task_type) {
-    if (!['DELIVERY', 'TRIAL'].includes(task_type)) throw errParam('业务类型筛选值不正确');
+    if (!['DELIVERY', 'TRIAL', 'VALIDATION'].includes(task_type)) throw errParam('业务类型筛选值不正确');
     where.push('t.task_type = ?');
     params.push(task_type);
   }

@@ -26,14 +26,15 @@ router.get('/', wrap(async (req, res) => {
   const billParams = [];
   applyTaskScope(req, billWhere, billParams, 't');
 
-  const trialOnly = dataScopeOf(req) === 'TRIAL_ONLY';
+  const scope = dataScopeOf(req);
+  const noEsignScope = scope === 'TRIAL_ONLY' || scope === 'VALIDATION_ONLY';
   const esignWhere = [
     'e.deleted = 0',
     "e.sign_status NOT IN ('已完成签署','深向-物流:已完成签署','已过期/已废弃')",
     "(t.id IS NULL OR t.status <> 'CANCELLED')",
   ];
   const esignParams = [];
-  if (!trialOnly) applyTaskScope(req, esignWhere, esignParams, 't');
+  if (!noEsignScope) applyTaskScope(req, esignWhere, esignParams, 't');
 
   const [statusRows, todayRows, billRows, esignRows, carrierRows, driverRows] = await Promise.all([
     query(`SELECT status, COUNT(*) AS n FROM shipping_task WHERE ${taskSql} GROUP BY status`, taskParams),

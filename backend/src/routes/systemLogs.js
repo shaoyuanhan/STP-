@@ -283,7 +283,9 @@ function decorate(row) {
   }
   record.directionLabel = DIRECTION_LABELS[record.direction] || record.direction;
   record.bizTypeLabel = BIZ_TYPE_LABELS[record.bizType] || record.bizType;
-  record.taskTypeLabel = record.taskType ? (record.taskType === 'TRIAL' ? '试用车' : '整车销售') : null;
+  record.taskTypeLabel = record.taskType
+    ? (record.taskType === 'TRIAL' ? '试用车' : record.taskType === 'VALIDATION' ? '验证车' : '整车销售')
+    : null;
   record.sourceSystemLabel = systemLabel(record.sourceSystem);
   record.targetSystemLabel = systemLabel(record.targetSystem);
   record.resultStatusLabel = outbound
