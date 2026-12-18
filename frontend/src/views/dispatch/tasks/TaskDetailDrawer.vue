@@ -130,17 +130,23 @@ function formatMoney(value: unknown): string {
   return Number.isFinite(num) ? `¥${num.toFixed(2)}` : '-'
 }
 
-/** 预计剩余时间文案。分钟数由后端按导航里程 / 日均 500km 折算后下发 */
+/** 预计剩余时间文案：向上取整到整小时，折算为 X天X小时 */
 function formatRemaining(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return null
-  const totalMinutes = Math.round(Number(value))
+  const totalMinutes = Number(value)
   if (!Number.isFinite(totalMinutes) || totalMinutes < 0) return null
-  const days = Math.floor(totalMinutes / (24 * 60))
-  const hours = Math.floor((totalMinutes % (24 * 60)) / 60)
-  const minutes = totalMinutes % 60
-  if (days > 0) return `约 ${days} 天 ${hours} 小时`
-  if (hours > 0) return `约 ${hours} 小时 ${minutes} 分`
-  return `约 ${minutes} 分`
+  const totalHours = Math.ceil(totalMinutes / 60)
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  if (days > 0) return `${days}天${hours}小时`
+  return `${hours}小时`
+}
+
+/** 预测到达时间展示：精确到整点 YYYY-MM-DD HH:00 */
+function formatPredictedHour(value: string | null | undefined): string {
+  if (!value) return '-'
+  const formatted = datetime(value)
+  return formatted && formatted !== '-' ? `${formatted.slice(0, 13)}:00` : '-'
 }
 
 /** 延期时间文案。未延期后端不记，这里显示 - */
@@ -293,7 +299,7 @@ function formatDelay(value: unknown): string | null {
               {{ task.delivery_address || '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="预测到达时间">
-              {{ task.predicted_arrive_time ? datetime(task.predicted_arrive_time) : '-' }}
+              {{ formatPredictedHour(task.predicted_arrive_time) }}
             </n-descriptions-item>
             <n-descriptions-item label="准点情况">
               <StatusTag type="timeliness" :value="task.timeliness" />

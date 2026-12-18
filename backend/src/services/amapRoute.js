@@ -64,19 +64,36 @@ async function resolveDestination(input) {
   return data?.geocodes?.[0]?.location || null;
 }
 
-/** 驾车导航距离（米 → km，保留 1 位小数）；相同起终点 10 分钟内复用结果 */
+/**
+ * 货车导航距离（限高 4 米、策略 0 时间优先，米 → km，保留 1 位小数）；
+ * 优先调用高德货车路径规划 /v4/direction/truck，若当前 Key 未开通货车服务则自动降级普通驾车 /v3/direction/driving。
+ * 相同起终点 10 分钟内复用结果。
+ */
 async function drivingDistanceKm(origin, destination) {
   const cacheKey = `${origin}|${destination}`;
   const cached = cache.get(cacheKey);
   if (cached && cached.expireAt > Date.now()) return cached.km;
 
-  const data = await amapGet('/v3/direction/driving', {
+  let meters = NaN;
+  const truckData = await amapGet('/v4/direction/truck', {
     origin,
     destination,
-    extensions: 'base',
+    size: '4',
+    height: '4',
     strategy: '0',
   });
-  const meters = Number(data?.route?.paths?.[0]?.distance);
+  const truckDist = Number(truckData?.data?.route?.paths?.[0]?.distance);
+  if (Number.isFinite(truckDist) && truckDist > 0) {
+    meters = truckDist;
+  } else {
+    const data = await amapGet('/v3/direction/driving', {
+      origin,
+      destination,
+      extensions: 'base',
+      strategy: '0',
+    });
+    meters = Number(data?.route?.paths?.[0]?.distance);
+  }
   if (!Number.isFinite(meters)) return null;
 
   const km = Math.round(meters / 100) / 10;

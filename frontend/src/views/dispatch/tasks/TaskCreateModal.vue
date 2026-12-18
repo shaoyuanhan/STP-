@@ -462,12 +462,21 @@ function predictedArriveText(row: VehicleRow): string {
   if (!row.mileage || !Number.isFinite(km) || km <= 0 || !created) return '-'
   const base = new Date(String(created).replace(' ', 'T'))
   if (Number.isNaN(base.getTime())) return '-'
-  const pickupArea = areaText(pickup.region) || editDetail.value?.task.pickup_area || ''
-  const prepDays = pickupArea.includes('合肥') || pickupArea.includes('临沂') ? 1 : 2
-  const arrival = new Date(base.getTime() + (prepDays * 24 + (km / 500) * 24) * 60 * 60 * 1000)
-  arrival.setSeconds(0, 0)
+  const h = base.getHours()
+  const after20 = h > 20 || (h === 20 && (base.getMinutes() > 0 || base.getSeconds() > 0))
+  if (after20) {
+    base.setDate(base.getDate() + 1)
+    base.setHours(8, 0, 0, 0)
+  } else if (h < 8) {
+    base.setHours(8, 0, 0, 0)
+  }
+  const arrival = new Date(base.getTime() + (48 + (km / 500) * 24) * 60 * 60 * 1000)
+  if (arrival.getMinutes() > 0 || arrival.getSeconds() > 0 || arrival.getMilliseconds() > 0) {
+    arrival.setHours(arrival.getHours() + 1)
+  }
+  arrival.setMinutes(0, 0, 0)
   const pad = (n: number) => String(n).padStart(2, '0')
-  return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:${pad(arrival.getMinutes())}`
+  return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:00`
 }
 
 /** 新建任务：里程测算完成后按默认阶梯单价自动填入计划运费；手动修改过的值不覆盖，自动值随里程重算更新 */

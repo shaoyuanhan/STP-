@@ -381,8 +381,6 @@ function renderActions(row: ShippingTaskListItem) {
     } else if (can('tasks:edit-route')) {
       moreOptions.push({ label: '编辑起终点', key: 'edit-task' })
     }
-  } else if (['PICKED', 'OUTBOUND', 'IN_TRANSIT'].includes(row.status) && can('tasks:edit-route')) {
-    moreOptions.push({ label: '编辑终点', key: 'edit-task' })
   }
   if (row.status === 'DISPATCHED' && can('tasks:cancel')) {
     moreOptions.push({ label: '取消派单', key: 'cancel-dispatch' })

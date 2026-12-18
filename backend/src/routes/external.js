@@ -525,11 +525,14 @@ router.post([
         );
         const [createdRows] = await conn.query('SELECT * FROM shipping_task WHERE id = ?', [taskId]);
         const createdTask = createdRows[0];
-        const predicted = predictedArriveTime(createdTask?.create_time, routeMileage ?? plannedMileage, vehiclePickupArea, deliveryArea);
+        // 仅自动派单（defaultCarrier 存在）时按派单时刻计算并落库预测到达时间；待派单留空
+        const predicted = defaultCarrier
+          ? predictedArriveTime(createdTask?.create_time || new Date(), routeMileage ?? plannedMileage)
+          : null;
         if (predicted) {
           await conn.query(
             'UPDATE shipping_task SET predicted_arrive_time = ?, system_estimated_arrive_time = ? WHERE id = ?',
-            [predicted, defaultCarrier ? predicted : null, taskId],
+            [predicted, predicted, taskId],
           );
         }
         let dispatchPayload = null;

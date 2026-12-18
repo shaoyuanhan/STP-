@@ -185,8 +185,8 @@ async function createManualTasks(body, operatorName) {
       const shipLocation = text(origin.shipLocation, 128) || text(vehiclePickupAddress, 128);
       const storageLocation = text(origin.storageLocation, 128);
       const taskFactory = text(origin.factory, 128);
-      const now = new Date();
-      const predicted = predictedArriveTime(now, km, vehiclePickupArea, deliveryArea);
+      // 待派单阶段不生成预测到达时间，派单时按派单时刻计算落库
+      const predicted = null;
       const taskNo = await nextSeq('FY', conn);
 
       const [inserted] = await conn.query(

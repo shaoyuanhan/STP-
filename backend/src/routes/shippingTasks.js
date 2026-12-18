@@ -34,7 +34,8 @@ const TASK_WRITE_ALIASES = {
 };
 
 const PRE_PICKUP_ROUTE_EDIT_STATUSES = new Set(['WAIT_DISPATCH', 'DISPATCHED', 'CARRIER_ACCEPTED']);
-const POST_PICKUP_DEST_EDIT_STATUSES = new Set(['PICKED', 'OUTBOUND', 'IN_TRANSIT']);
+/** 2026-12-18 v1.1 口径：提车后不可编辑起终点，实际终点以承运商上传为准 */
+const POST_PICKUP_DEST_EDIT_STATUSES = new Set();
 
 /** 按状态计算前端可用操作（契约 3.1 版本控制节） */
 function allowedActions(taskOrStatus) {
@@ -393,8 +394,11 @@ function coordinatePair(lng, lat) {
   return [a, b];
 }
 
-/** 起终点变更后的坐标/路线里程/预测到达重算（route 编辑与手工单编辑共用，保证口径一致） */
-async function recalcRoute(task, after, { pickupChanged, deliveryChanged }) {
+/** 起终点变更后的坐标/路线里程/预测到达重算（route 编辑与手工单编辑共用，保证口径一致）
+ *  已派单过（有原派单时间）时起算时间不变，按原派单时间 + 新系统里程重算预测到达时间；
+ *  从未派过单的待派单任务预测到达时间保持空，待派单时再生成。
+ */
+async function recalcRoute(conn, task, after, { pickupChanged, deliveryChanged }) {
   let start = coordinatePair(task.start_longitude, task.start_latitude);
   let end = coordinatePair(task.end_longitude, task.end_latitude);
   let routeMileage = task.route_mileage === null || task.route_mileage === undefined
@@ -413,9 +417,17 @@ async function recalcRoute(task, after, { pickupChanged, deliveryChanged }) {
       throw errBiz('暂时无法根据最新起终点计算路线里程，请检查地址或稍后重试');
     }
   }
-  const predicted = pickupChanged || deliveryChanged
-    ? predictedArriveTime(task.create_time, routeMileage ?? task.mileage, after.pickupArea, after.deliveryArea)
-    : task.predicted_arrive_time;
+  let predicted = task.predicted_arrive_time;
+  if (pickupChanged || deliveryChanged) {
+    const [dispRows] = await conn.query(
+      `SELECT dispatch_time FROM dispatch_record
+        WHERE task_id = ? AND action = 'DISPATCH' AND deleted = 0
+        ORDER BY dispatch_time DESC, id DESC LIMIT 1`,
+      [task.id],
+    );
+    const dispatchTime = dispRows[0]?.dispatch_time || (task.status !== 'WAIT_DISPATCH' ? task.create_time : null);
+    predicted = dispatchTime ? predictedArriveTime(dispatchTime, routeMileage ?? task.mileage) : null;
+  }
   return { start, end, routeMileage, predicted };
 }
 
@@ -441,7 +453,7 @@ async function syncSiblingDestinations(conn, source, destination, operator = '�
     const driven = await drivingDistanceKm(start.join(','), destination.end.join(','));
     const routeMileage = chooseRouteMileage(driven, sibling.mileage);
     if (routeMileage == null) throw errBiz(`暂时无法计算同申请任务 ${sibling.task_no} 的路线里程，终点未保存`);
-    const predicted = predictedArriveTime(sibling.create_time, routeMileage, sibling.pickup_area, destination.deliveryArea);
+    const predicted = null;
     const estimatedFreight = (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? sibling.plan_freight;
     await conn.query(
       `UPDATE shipping_task
@@ -487,12 +499,8 @@ router.put('/:id/route', wrap(async (req, res) => {
     assertTaskInScope(req, task);
     assertVersion(task, b.version);
     const canEditAll = PRE_PICKUP_ROUTE_EDIT_STATUSES.has(task.status);
-    const canEditDestOnly = POST_PICKUP_DEST_EDIT_STATUSES.has(task.status);
-    if (!canEditAll && !canEditDestOnly) {
-      throw errState(`当前任务状态不允许编辑${sectionLabel}`);
-    }
-    if (canEditDestOnly && section !== 'delivery') {
-      throw errState('车辆已提车，仅支持编辑终点信息');
+    if (!canEditAll) {
+      throw errState('仅提车前（待派单 / 已派单 / 承运商已接单）支持编辑起终点，提车后实际终点以承运商上传为准');
     }
 
     const editPickup = section !== 'delivery';
@@ -521,6 +529,7 @@ router.put('/:id/route', wrap(async (req, res) => {
     const pickupChanged = editPickup && (!areasEqual(pickupArea, task.pickup_area) || pickupAddress !== (task.pickup_address || ''));
     const deliveryChanged = editDelivery && (!areasEqual(deliveryArea, task.delivery_area) || deliveryAddress !== (task.delivery_address || ''));
     const { start, end, routeMileage, predicted } = await recalcRoute(
+      conn,
       task,
       { pickupArea, pickupAddress, deliveryArea, deliveryAddress },
       { pickupChanged, deliveryChanged },
@@ -687,6 +696,7 @@ router.put('/:id', wrap(async (req, res) => {
     const pickupChanged = !areasEqual(pickupArea, task.pickup_area) || pickupAddress !== (task.pickup_address || '');
     const deliveryChanged = !areasEqual(deliveryArea, task.delivery_area) || deliveryAddress !== (task.delivery_address || '');
     const { start, end, routeMileage, predicted } = await recalcRoute(
+      conn,
       task,
       { pickupArea, pickupAddress, deliveryArea, deliveryAddress },
       { pickupChanged, deliveryChanged },
@@ -846,8 +856,8 @@ router.post('/dispatch', wrap(async (req, res) => {
     const dispatchPayload = buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier);
 
     await conn.query(
-      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
-      [carrierId, finalPlanFreight, systemEta, operator, task.id, task.version]
+      `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', predicted_arrive_time = ?, system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
+      [carrierId, finalPlanFreight, systemEta, systemEta, operator, task.id, task.version]
     );
     if (calc?.plan_freight != null) {
       await conn.query(
@@ -950,8 +960,8 @@ router.post('/batch-dispatch', wrap(async (req, res) => {
       dispatchPayloads.push(buildSQDispatchPayload({ ...task, plan_freight: finalPlanFreight, system_estimated_arrive_time: systemEta }, carrier));
 
       await conn.query(
-        `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
-        [carrierId, finalPlanFreight, systemEta, operator, task.id, task.version]
+        `UPDATE shipping_task SET carrier_id = ?, plan_freight = ?, status = 'DISPATCHED', predicted_arrive_time = ?, system_estimated_arrive_time = ?, version = version + 1, update_name = ? WHERE id = ? AND version = ?`,
+        [carrierId, finalPlanFreight, systemEta, systemEta, operator, task.id, task.version]
       );
       if (calc?.plan_freight != null) {
         await conn.query(
@@ -1012,7 +1022,6 @@ router.post('/dispatch/cancel', wrap(async (req, res) => {
     await conn.query(
       `UPDATE shipping_task
          SET status = 'WAIT_DISPATCH', carrier_id = NULL, driver_id = NULL,
-             system_estimated_arrive_time = NULL,
              version = version + 1, update_name = ?
        WHERE id = ? AND version = ?`,
       [operator, task.id, task.version]

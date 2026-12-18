@@ -17,8 +17,10 @@ const { query } = require('../db');
 const { fetchRemainingKm } = require('./amapRoute');
 
 const DAILY_MILEAGE = 500;
+/** 备车时长：2026-12-18 会议统一确认固定 48 小时（不再按地区区分） */
+const PREPARATION_HOURS = 48;
 const DEFAULT_PREPARATION_DAYS = 2;
-const HEFEI_LINYI_PREPARATION_DAYS = 1;
+const HEFEI_LINYI_PREPARATION_DAYS = 2;
 /** 晚满 24 小时仍算晚点，下一分钟才是超时。与延期分钟同一套整分钟。 */
 const DELAY_GRACE_MINUTES = 24 * 60;
 
@@ -57,46 +59,70 @@ function extractPickupCity(pickupArea) {
   return withoutProvince;
 }
 
-function resolvePreparationDays(pickupArea) {
-  const city = extractPickupCity(pickupArea);
-  return city.includes('合肥') || city.includes('临沂')
-    ? HEFEI_LINYI_PREPARATION_DAYS
-    : DEFAULT_PREPARATION_DAYS;
-}
-
 function positiveKm(value) {
   const km = Number(value);
   if (!Number.isFinite(km) || km <= 0) return null;
   return km;
 }
 
-function formatDateTime(date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+function resolvePreparationDays() {
+  return DEFAULT_PREPARATION_DAYS;
 }
 
 /**
- * 派单系统预计到达时间。整车与试用车共用。
- * 备车：提车市区含合肥或临沂 1 天，其余 2 天。
- * 在途：里程 ÷ 500 公里/天。优先计划里程，没有再用导航里程。
- * 结果 = 派单时刻 + 备车天数 + 在途天数。里程算不出返回 null，派单不因此失败。
+ * 派单起算时间（按本地/上海墙钟判定）：
+ *   - 08:00:00 ～ 20:00:00：取派单时刻本身
+ *   - 20:00:01 ～ 23:59:59：取次日 08:00:00
+ *   - 00:00:00 ～ 07:59:59：取当日 08:00:00
  */
-function systemEstimatedArriveTime(dispatchTime, mileage, routeMileage, pickupArea) {
+function resolveDispatchStartTime(dispatchTime) {
   const base = parseDate(dispatchTime);
-  const km = positiveKm(mileage) ?? positiveKm(routeMileage);
-  if (!base || km == null) return null;
-  const days = resolvePreparationDays(pickupArea) + km / DAILY_MILEAGE;
-  return formatDateTime(new Date(base.getTime() + days * 24 * 60 * 60 * 1000));
+  if (!base) return null;
+  const start = new Date(base.getTime());
+  const h = start.getHours();
+  const m = start.getMinutes();
+  const s = start.getSeconds();
+  const ms = start.getMilliseconds();
+  const after20 = h > 20 || (h === 20 && (m > 0 || s > 0 || ms > 0));
+  if (after20) {
+    start.setDate(start.getDate() + 1);
+    start.setHours(8, 0, 0, 0);
+  } else if (h < 8) {
+    start.setHours(8, 0, 0, 0);
+  }
+  return start;
 }
 
-/** 预测到达时间，格式 YYYY-MM-DD HH:mm:00；里程无效时返回 null */
-function predictedArriveTime(createTime, mileage, pickupArea, deliveryArea) {
-  const base = parseDate(createTime);
-  const km = Number(mileage);
-  if (!base || !Number.isFinite(km) || km <= 0) return null;
-  const hours = resolvePreparationDays(pickupArea, deliveryArea) * 24 + (km / DAILY_MILEAGE) * 24;
-  const arrival = new Date(base.getTime() + hours * 60 * 60 * 1000);
-  arrival.setSeconds(0, 0);
-  return `${arrival.getFullYear()}-${pad(arrival.getMonth() + 1)}-${pad(arrival.getDate())} ${pad(arrival.getHours())}:${pad(arrival.getMinutes())}:00`;
+/** 向上取整到整点，格式 YYYY-MM-DD HH:00:00 */
+function ceilToHour(date) {
+  const rounded = new Date(date.getTime());
+  if (rounded.getMinutes() > 0 || rounded.getSeconds() > 0 || rounded.getMilliseconds() > 0) {
+    rounded.setHours(rounded.getHours() + 1);
+  }
+  rounded.setMinutes(0, 0, 0);
+  return `${rounded.getFullYear()}-${pad(rounded.getMonth() + 1)}-${pad(rounded.getDate())} ${pad(rounded.getHours())}:00:00`;
+}
+
+/**
+ * 预测到达时间（2026-12-18 v1.1 正式口径）：
+ *   预测到达时间 = 起算时间 + 48小时 + (系统里程 ÷ 500) × 24小时，向上取整到整点（YYYY-MM-DD HH:00:00）。
+ *   里程无效（空或 ≤ 0）或无有效派单时间返回 null。
+ */
+function predictedArriveTime(dispatchTime, mileage) {
+  const start = resolveDispatchStartTime(dispatchTime);
+  const km = positiveKm(mileage);
+  if (!start || km == null) return null;
+  const hours = PREPARATION_HOURS + (km / DAILY_MILEAGE) * 24;
+  const arrival = new Date(start.getTime() + hours * 60 * 60 * 1000);
+  return ceilToHour(arrival);
+}
+
+/**
+ * 派单系统预计到达时间（与预测到达时间同公式，优先系统里程 routeMileage，缺省回退 mileage）。
+ */
+function systemEstimatedArriveTime(dispatchTime, mileage, routeMileage) {
+  const km = positiveKm(routeMileage) ?? positiveKm(mileage);
+  return predictedArriveTime(dispatchTime, km);
 }
 
 /**
@@ -111,12 +137,14 @@ function delayMinutes(arriveTime, predicted) {
   return minutes;
 }
 
-/** 预计剩余分钟。没有公里数返回 null；0 公里记 0 分钟 */
+/** 预计剩余分钟（向上取整到整小时后折算为分钟存库）：向上取整(剩余公里 ÷ 500 × 24) × 60 */
 function remainingMinutesFromKm(km) {
   if (km === null || km === undefined || km === '') return null;
   const distance = Number(km);
   if (!Number.isFinite(distance)) return null;
-  return Math.max(0, Math.round((distance / DAILY_MILEAGE) * 24 * 60));
+  if (distance <= 0) return 0;
+  const hours = Math.ceil((distance / DAILY_MILEAGE) * 24);
+  return Math.max(0, hours * 60);
 }
 
 async function saveRemainingMinutes(taskId, minutes) {
@@ -201,7 +229,7 @@ function timelinessFromMinutes(minutes) {
 }
 
 function timelinessCode({ status, predictedArriveTime: predicted, arriveTime, now }) {
-  if (!status || status === 'CANCELLED') return null;
+  if (!status || status === 'WAIT_DISPATCH' || status === 'CANCELLED') return null;
   if (!predicted) return null;
 
   if (status === 'ARRIVED' || status === 'FINISHED') {
@@ -220,7 +248,7 @@ function timelinessSql(nowText) {
   const grace = DELAY_GRACE_MINUTES;
   const compareTime = `CASE WHEN t.status IN ('ARRIVED','FINISHED') THEN t.arrive_time ELSE ${now} END`;
   return `CASE
-    WHEN t.status IS NULL OR t.status = 'CANCELLED' THEN NULL
+    WHEN t.status IS NULL OR t.status IN ('WAIT_DISPATCH','CANCELLED') THEN NULL
     WHEN t.predicted_arrive_time IS NULL THEN NULL
     WHEN t.status IN ('ARRIVED','FINISHED') AND t.arrive_time IS NULL THEN NULL
     WHEN TIMESTAMPDIFF(MINUTE, t.predicted_arrive_time, ${compareTime}) <= 0 THEN 'PUNCTUAL'
