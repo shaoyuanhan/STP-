@@ -35,7 +35,7 @@ const props = withDefaults(
     size: 'small',
     bordered: true,
     labelPlacement: 'left',
-    labelStyle: () => ({ width: '120px', background: '#f7f8fa' }),
+    labelStyle: () => ({ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }),
   },
 )
 
@@ -93,9 +93,21 @@ const resolvedLabelStyle = computed(() => props.labelStyle)
   line-height: 1.4;
 }
 
+.detail-section :deep(.n-descriptions-table) {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.detail-section :deep(.n-descriptions-table-header),
 .detail-section :deep(.n-descriptions-item__label) {
   color: #666666 !important;
   font-size: 14px;
+  white-space: nowrap;
+}
+
+.detail-section :deep(.n-descriptions-table-content) {
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .detail-section__extra {

@@ -174,7 +174,7 @@ function formatDelay(value: unknown): string | null {
       <n-spin v-else :show="loading">
         <div v-if="task" class="drawer-body">
           <!-- 基础信息 -->
-          <DetailSection title="基础信息" :column="2" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
+          <DetailSection title="基础信息" :column="2">
             <n-descriptions-item label="任务单号">{{ task.task_no }}</n-descriptions-item>
             <n-descriptions-item label="任务状态">
               <StatusTag type="task" :value="task.status" />
@@ -201,7 +201,7 @@ function formatDelay(value: unknown): string | null {
                 {{ task.customer_expected_pickup_time ? dateOnly(task.customer_expected_pickup_time) : '-' }}
               </n-descriptions-item>
               <n-descriptions-item label="运送方式">{{ transportModeLabel(task) }}</n-descriptions-item>
-              <n-descriptions-item label="创建时间">
+              <n-descriptions-item label="创建时间" :span="2">
                 {{ task.create_time ? datetime(task.create_time) : '-' }}
               </n-descriptions-item>
               <n-descriptions-item label="申请备注" :span="2">
@@ -215,7 +215,7 @@ function formatDelay(value: unknown): string | null {
               <n-descriptions-item v-if="isDelivery" label="销售人员联系方式">
                 {{ task.sales_phone ? formatPhone(task.sales_phone) : '-' }}
               </n-descriptions-item>
-              <n-descriptions-item label="创建时间">
+              <n-descriptions-item label="创建时间" :span="isTrial ? 2 : 1">
                 {{ task.create_time ? datetime(task.create_time) : '-' }}
               </n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="客户预计提车时间">
@@ -233,7 +233,6 @@ function formatDelay(value: unknown): string | null {
             :key="vehicle.id ?? vehicle.vin"
             :title="isValidation ? (vehicles.length > 1 ? `车辆明细 ${index + 1}` : '车辆明细') : (vehicles.length > 1 ? `物料明细 ${index + 1}` : '物料明细')"
             :column="2"
-            :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }"
           >
             <template v-if="isValidation">
               <n-descriptions-item label="内部车辆VIN码">{{ vehicle.vin || '-' }}</n-descriptions-item>
@@ -250,33 +249,33 @@ function formatDelay(value: unknown): string | null {
               <n-descriptions-item v-if="isDelivery" label="发动机配置">{{ vehicle.engine_config || '-' }}</n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="驾驶室类型">{{ vehicle.cabin_type || '-' }}</n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="订单号">{{ vehicle.order_no || '-' }}</n-descriptions-item>
-              <n-descriptions-item v-if="isDelivery" label="报单号">{{ vehicle.report_no || '-' }}</n-descriptions-item>
+              <n-descriptions-item v-if="isDelivery" label="报单号" :span="vehicle.plate_no ? 1 : 2">{{ vehicle.report_no || '-' }}</n-descriptions-item>
               <n-descriptions-item v-if="isDelivery" label="发运地点" :span="2">{{ vehicle.ship_location || '-' }}</n-descriptions-item>
             </template>
           </DetailSection>
-          <DetailSection v-if="!vehicles.length" :title="isValidation ? '车辆明细' : '物料明细'" :column="2" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
+          <DetailSection v-if="!vehicles.length" :title="isValidation ? '车辆明细' : '物料明细'" :column="2">
             <n-descriptions-item :label="isValidation ? '车辆信息' : '物料信息'" :span="2">
               <span class="muted">{{ isValidation ? '暂无车辆明细' : '暂无物料明细' }}</span>
             </n-descriptions-item>
           </DetailSection>
 
           <!-- 发运信息 -->
-          <DetailSection title="发运信息" :column="2" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
+          <DetailSection title="发运信息" :column="2">
             <n-descriptions-item v-if="isDelivery" label="生产工厂">{{ task.factory || '-' }}</n-descriptions-item>
             <n-descriptions-item v-if="isDelivery" label="发运方式">{{ task.ship_method || '-' }}</n-descriptions-item>
-            <n-descriptions-item :label="isValidation ? '发货省市区' : '提车地区'" :span="2">{{ task.pickup_area || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="!isTrial || task.pickup_contact" :label="isValidation ? '发货联系人' : '提车联系人'">{{ task.pickup_contact || '-' }}</n-descriptions-item>
-            <n-descriptions-item v-if="!isTrial || task.pickup_phone" :label="isValidation ? '发货人联系方式' : '提车联系电话'">
+            <n-descriptions-item :label="isValidation ? '发货联系人' : '提车联系人'">{{ task.pickup_contact || '-' }}</n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '发货人联系方式' : '提车联系电话'">
               {{ task.pickup_phone ? formatPhone(task.pickup_phone) : '-' }}
             </n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '发货省市区' : '提车地区'" :span="2">{{ task.pickup_area || '-' }}</n-descriptions-item>
             <n-descriptions-item :label="isValidation ? '发货详细地址' : '提车详细地址'" :span="2">
               {{ task.pickup_address || '-' }}
             </n-descriptions-item>
-            <n-descriptions-item :label="isValidation ? '收货省市区' : '交付地区'" :span="2">{{ task.delivery_area || '-' }}</n-descriptions-item>
             <n-descriptions-item :label="isValidation ? '收货联系人' : '接车联系人'">{{ task.receiver_name || '-' }}</n-descriptions-item>
             <n-descriptions-item :label="isValidation ? '收货人联系方式' : '接车联系人电话'">
               {{ task.receiver_phone ? formatPhone(task.receiver_phone) : '-' }}
             </n-descriptions-item>
+            <n-descriptions-item :label="isValidation ? '收货省市区' : '交付地区'" :span="2">{{ task.delivery_area || '-' }}</n-descriptions-item>
             <n-descriptions-item :label="isValidation ? '收货详细地址' : '交付详细地址'" :span="2">
               {{ task.delivery_address || '-' }}
             </n-descriptions-item>
@@ -310,11 +309,11 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="取消时间">
               {{ task.cancel_time ? datetime(task.cancel_time) : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item v-if="task.abnormal_end_time || task.status === 'ABNORMAL_END'" label="异常结束时间">
-              {{ task.abnormal_end_time ? datetime(task.abnormal_end_time) : '-' }}
-            </n-descriptions-item>
-            <n-descriptions-item label="延期时间">
+            <n-descriptions-item label="延期时间" :span="isDelivery && !(task.abnormal_end_time || task.status === 'ABNORMAL_END') ? 2 : 1">
               {{ formatDelay(task.delay_minutes) || '-' }}
+            </n-descriptions-item>
+            <n-descriptions-item v-if="task.abnormal_end_time || task.status === 'ABNORMAL_END'" label="异常结束时间" :span="isDelivery ? 1 : 2">
+              {{ task.abnormal_end_time ? datetime(task.abnormal_end_time) : '-' }}
             </n-descriptions-item>
             <n-descriptions-item v-if="task.abnormal_end_reason || task.status === 'TERMINATING' || task.status === 'ABNORMAL_END'" label="异常结束原因" :span="2">
               <span class="pre-wrap">{{ task.abnormal_end_reason || '-' }}</span>
@@ -331,7 +330,7 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="系统测算运费">
               {{ hasValue(task.plan_freight) ? `¥${Number(task.plan_freight).toFixed(2)}` : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="实际里程">
+            <n-descriptions-item label="实际里程" :span="2">
               {{ hasValue(task.actual_mileage) ? `${task.actual_mileage} km` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="实际终点" :span="2">
@@ -340,7 +339,7 @@ function formatDelay(value: unknown): string | null {
           </DetailSection>
 
           <!-- 承运信息 -->
-          <DetailSection title="承运信息" :column="2" :label-style="{ width: '136px', background: '#f7f8fa', whiteSpace: 'nowrap' }">
+          <DetailSection title="承运信息" :column="2">
             <n-descriptions-item label="承运商">
               <span v-if="task.carrier_name">
                 {{ task.carrier_name }}<template v-if="task.carrier_code">（{{ task.carrier_code }}）</template>
