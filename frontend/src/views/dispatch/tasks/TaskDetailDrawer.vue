@@ -155,16 +155,13 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item label="任务来源">
               {{ task.task_source === 'MANUAL' ? '手工创建' : 'CRM 下发' }}
             </n-descriptions-item>
-            <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="WMS 库存">
-              {{ task.wms_stock_status === 'IN_STOCK' ? '在库' : task.wms_stock_status === 'NO_STOCK' ? '无库存' : '-' }}
-            </n-descriptions-item>
             <n-descriptions-item label="业务类型">
               <n-tag size="small" :bordered="false" :type="task.task_type === 'TRIAL' ? 'warning' : 'info'">
                 {{ task.task_type === 'TRIAL' ? '试用车' : '整车销售' }}
               </n-tag>
             </n-descriptions-item>
             <n-descriptions-item v-if="task.task_type !== 'TRIAL'" label="电子签策略">
-              {{ Number(task.need_esign) === 0 ? '无库存免建签' : '提车触发 CRM 建签' }}
+              {{ Number(task.need_esign) === 0 ? '免创建电子签' : '提车触发 CRM 建签' }}
             </n-descriptions-item>
             <n-descriptions-item label="发运申请单号">{{ task.apply_no || '-' }}</n-descriptions-item>
             <n-descriptions-item :label="task.task_type === 'TRIAL' ? '试用客户' : '客户名称（合同主体）'">{{ task.customer_name || '-' }}</n-descriptions-item>

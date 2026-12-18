@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 手工创建发运任务。一车一单，建单时只读查 WMS 库存。
+ * 手工创建发运任务。一车一单。
  */
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
@@ -1307,9 +1307,6 @@ onBeforeUnmount(() => {
 }
 .task-create__table :deep(.task-create__stock) {
   color: #8a5a00;
-}
-.task-create__table :deep(.task-create__stock[data-status='IN_STOCK']) {
-  color: #137333;
 }
 .task-create__table :deep(.task-create__origin) {
   display: grid;

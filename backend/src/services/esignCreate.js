@@ -27,7 +27,6 @@ function buildEsignCreatePayload({ task, vehicle, driverName, driverPhone, carri
     deliveryAddress: task.delivery_address || null,
     receiverName: task.receiver_name || null,
     receiverPhone: task.receiver_phone || null,
-    wmsStockStatus: task.wms_stock_status || null,
   };
 }
 

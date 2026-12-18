@@ -1,19 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-test('WMS Mock：末位 0-4 在库，其余无库存', async () => {
-  delete process.env.WMS_STOCK_QUERY_URL;
-  delete process.env.WMS_STOCK_IN_VINS;
-  delete process.env.WMS_STOCK_OUT_VINS;
-  const { checkWmsStock } = require('../src/services/wmsStock');
-  const [inStock] = await checkWmsStock(['LSJA24U60PS000011']);
-  const [noStock] = await checkWmsStock(['LSJA24U60PS000019']);
-  assert.equal(inStock.stockStatus, 'IN_STOCK');
-  assert.equal(inStock.inStock, true);
-  assert.equal(noStock.stockStatus, 'NO_STOCK');
-  assert.equal(noStock.inStock, false);
-});
-
 test('起点：手工单提车后用起点坐标，CRM 未出库仍为空', async () => {
   const { resolveOrigin } = require('../src/services/amapRoute');
   const manual = await resolveOrigin({

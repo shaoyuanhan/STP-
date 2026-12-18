@@ -195,14 +195,14 @@ async function createManualTasks(body, operatorName) {
            delivery_area, delivery_address, receiver_name, receiver_phone, factory, storage_location,
            ship_method, pickup_area, pickup_address, pickup_contact, pickup_phone, ship_location,
            start_longitude, start_latitude, end_longitude, end_latitude, customer_expected_pickup_time,
-           plan_freight, mileage, route_mileage, predicted_arrive_time, status, wms_stock_status,
-           wms_stock_checked_at, need_esign, remark, create_name, update_name)
+           plan_freight, mileage, route_mileage, predicted_arrive_time, status,
+           need_esign, remark, create_name, update_name)
          VALUES (?, 'MANUAL', ?, ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, ?, ?,
                  '送车', ?, ?, ?, ?, ?,
                  ?, ?, ?, ?, ?,
-                 ?, ?, ?, ?, 'WAIT_DISPATCH', NULL,
-                 NULL, ?, ?, ?, ?)`,
+                 ?, ?, ?, ?, 'WAIT_DISPATCH',
+                 ?, ?, ?, ?)`,
         [
           taskNo, applyNo, vehicle.orderNo, customerName, region, salesPerson, salesPhone,
           deliveryArea, deliveryAddress, receiverName, receiverPhone, taskFactory, storageLocation,

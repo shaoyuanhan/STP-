@@ -585,7 +585,7 @@ router.post(['/esign/sync', '/crm/esign/sync'], wrap(async (req, res) => {
       const { task_id: taskId, task_no: taskNo, apply_no: matchedApplyNo, status: taskStatus, task_source: taskSource, task_type: taskType, need_esign: needEsign } = vrows[0];
       if (taskType === 'TRIAL') throw errState('试用车任务无需电子签');
       if (taskSource === 'MANUAL' && Number(needEsign) === 0) {
-        throw errBiz('手工单无 WMS 库存，不允许创建电子签');
+        throw errBiz('当前手工单无需创建电子签');
       }
       const customerPhase = customerHandover
         || initStatus.startsWith('深向-物流-客户')

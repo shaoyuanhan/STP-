@@ -32,7 +32,7 @@ async function applyManualPickup(conn, { task, shipTime, operator, source, photo
   const actualShip = fresh[0]?.ship_time || shipTime || null;
   const needEsign = Number(task.need_esign) === 1;
   const photoNote = photos && photos.length ? `，${photos.length} 张提车照片已同步` : '';
-  const esignNote = needEsign ? '' : '。WMS 无库存，本次运输免创建电子签';
+  const esignNote = needEsign ? '' : '。本次运输免创建电子签';
 
   await writeLog(conn, {
     taskId: task.id,

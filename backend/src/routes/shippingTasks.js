@@ -133,7 +133,6 @@ const TASK_QUERY_ALIASES = {
   timeliness: 'timeliness',
   taskSource: 'task_source',
   taskType: 'task_type',
-  wmsStockStatus: 'wms_stock_status',
 };
 const TASK_STATUS_BY_CODE = {
   1: 'WAIT_DISPATCH',
@@ -156,7 +155,7 @@ function taskQuery(req) {
 }
 
 function taskWhere(q, access, nowText, req) {
-  const { task_no = '', apply_no = '', order_no = '', vin = '', customer_name = '', status = '', carrier_id = '', start_date = '', end_date = '', plan_pickup_start = '', plan_pickup_end = '', timeliness = '', task_source = '', task_type = '', wms_stock_status = '' } = q;
+  const { task_no = '', apply_no = '', order_no = '', vin = '', customer_name = '', status = '', carrier_id = '', start_date = '', end_date = '', plan_pickup_start = '', plan_pickup_end = '', timeliness = '', task_source = '', task_type = '' } = q;
   const where = ['t.deleted = 0'];
   const params = [];
   applyTaskScope(where, params, access);
@@ -177,10 +176,6 @@ function taskWhere(q, access, nowText, req) {
   if (task_type) {
     if (!['DELIVERY', 'TRIAL'].includes(task_type)) throw errParam('业务类型筛选值不正确');
     where.push('t.task_type = ?'), params.push(task_type);
-  }
-  if (wms_stock_status) {
-    if (!['IN_STOCK', 'NO_STOCK'].includes(wms_stock_status)) throw errParam('库存状态筛选值不正确');
-    where.push('t.wms_stock_status = ?'), params.push(wms_stock_status);
   }
   if (carrier_id) where.push('t.carrier_id = ?'), params.push(Number(carrier_id));
   if (start_date) where.push('t.create_time >= ?'), params.push(`${start_date} 00:00:00`);
@@ -204,7 +199,7 @@ function taskSelect(nowText) {
          t.delivery_address, t.plan_freight, t.crm_plan_freight, t.mileage, t.route_mileage, t.endpoints_changed, t.actual_mileage, c.carrier_name, d.driver_name,
          t.plan_pickup_date, t.estimated_arrive_time, t.system_estimated_arrive_time, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time, t.cancel_time,
          t.predicted_arrive_time, t.remaining_minutes, t.delay_minutes,
-         t.status, t.task_source, t.task_type, t.wms_stock_status, t.need_esign, t.create_time, t.version,
+         t.status, t.task_source, t.task_type, t.need_esign, t.create_time, t.version,
          ${timelinessSql(nowText)} AS timeliness
   FROM shipping_task t
   LEFT JOIN carrier c ON c.id = t.carrier_id
@@ -235,7 +230,6 @@ const TASK_EXPORT_COLUMNS = [
   { header: '承运商', value: (r) => text(r.carrier_name), width: 24 },
   { header: '司机', value: (r) => text(r.driver_name), width: 12 },
   { header: '任务状态', value: (r) => TASK_STATUS_LABELS[r.status] || r.status, width: 14 },
-  { header: 'WMS库存', value: (r) => (r.wms_stock_status === 'IN_STOCK' ? '在库' : r.wms_stock_status === 'NO_STOCK' ? '无库存' : '-'), width: 12 },
   { header: '电子签', value: (r) => (Number(r.need_esign) === 0 ? '免创建' : '需要'), width: 12 },
   { header: 'STP计算运费（元）', value: (r) => r.plan_freight, type: 'number', width: 16 },
   { header: '创建时间', value: (r) => dateTime(r.create_time), width: 18 },

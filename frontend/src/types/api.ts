@@ -563,8 +563,6 @@ export interface ShippingTaskListItem extends AuditFields {
   task_source?: 'CRM' | 'MANUAL' | null
   /** 业务类型：整车销售 / 试用车，与任务来源正交 */
   task_type?: TaskType | null
-  /** 建单时 WMS 库存 */
-  wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | null
   /** 1 提车后通知 CRM 建签，0 免创建 */
   need_esign?: number | null
   status: TaskStatus
@@ -714,7 +712,6 @@ export interface ShippingTaskQuery extends PageQuery {
   timeliness?: 'PUNCTUAL' | 'WITHIN_GRACE' | 'OVER_GRACE' | '' | null
   task_source?: 'CRM' | 'MANUAL' | '' | null
   task_type?: TaskType | '' | null
-  wms_stock_status?: 'IN_STOCK' | 'NO_STOCK' | '' | null
 }
 
 export interface AddressSuggestion {
