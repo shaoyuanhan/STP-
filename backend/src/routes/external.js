@@ -466,8 +466,8 @@ router.post([
         if (startPoint && endPoint) {
           drivenKm = await drivingDistanceKm(startPoint.join(','), endPoint.join(','));
         }
-        const routeMileage = chooseRouteMileage(drivenKm, plannedMileage);
-        // CRM 未传计划运费时按里程×默认阶梯单价计算预计运费；crm_plan_freight 始终保留 CRM 原值。
+        // 系统里程：上游有值优先采用上游，无上游时取 STP 高德导航里程；系统运费同理
+        const routeMileage = chooseRouteMileage(drivenKm, plannedMileage, { preferUpstream: true });
         const estimatedFreight = planFreight ?? (await calcDefaultPlanFreight(routeMileage, conn))?.plan_freight ?? null;
         const initStatus = defaultCarrier ? 'DISPATCHED' : 'WAIT_DISPATCH';
         const initCarrierId = defaultCarrier ? Number(defaultCarrier.id) : null;

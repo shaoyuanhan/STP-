@@ -300,7 +300,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         : '-',
   },
   {
-    title: 'STP测算里程（km）',
+    title: '系统里程（km）',
     key: 'stp_plan_mileage',
     width: 152,
     resizable: true,
@@ -327,7 +327,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     render: (row) => h(MoneyText, { value: row.upstream_plan_freight }),
   },
   {
-    title: 'STP计算运费（元）',
+    title: '系统运费（元）',
     key: 'stp_plan_freight',
     width: 152,
     resizable: true,
@@ -854,7 +854,7 @@ onActivated(() => {
               <n-descriptions-item label="上游计划里程（km）">
                 {{ drawerBill.mileage === null || drawerBill.mileage === undefined || drawerBill.mileage === '' ? '-' : drawerBill.mileage }}
               </n-descriptions-item>
-              <n-descriptions-item label="STP测算里程（km）">
+              <n-descriptions-item label="系统里程（km）">
                 {{ drawerBill.stp_plan_mileage === null || drawerBill.stp_plan_mileage === undefined || drawerBill.stp_plan_mileage === '' ? '-' : drawerBill.stp_plan_mileage }}
               </n-descriptions-item>
               <n-descriptions-item label="实际里程（km）">
@@ -862,7 +862,7 @@ onActivated(() => {
               </n-descriptions-item>
               <n-descriptions-item label="实际终点" :span="2">{{ drawerBill.actual_end_address || '-' }}</n-descriptions-item>
               <n-descriptions-item label="上游预计运费（元）">{{ money(drawerBill.upstream_plan_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="STP计算运费（元）">{{ money(drawerBill.stp_plan_freight ?? drawerBill.plan_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="系统运费（元）">{{ money(drawerBill.stp_plan_freight ?? drawerBill.plan_freight) }}</n-descriptions-item>
               <n-descriptions-item label="实际计算运费（元）">{{ money(drawerBill.actual_calc_freight) }}</n-descriptions-item>
               <n-descriptions-item label="承运商到达回传运费（元）">{{ money(drawerBill.carrier_reported_freight) }}</n-descriptions-item>
               <n-descriptions-item label="待核运费（元）">{{ money(pendingSettlementFreight(drawerBill)) }}</n-descriptions-item>

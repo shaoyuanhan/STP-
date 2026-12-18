@@ -1,7 +1,7 @@
 /**
- * 计划里程展示：
- * CRM 单仍是首次下发、起终点没改过时，用 CRM 计划里程。
- * 起终点改过之后用两端之间的导航里程。手工单没有 CRM 计划里程，直接用导航里程。
+ * 系统里程展示：
+ * 上游（CRM）下发且起终点未改过、上游计划里程有效时，取上游原值；
+ * 上游无值（手工单 / VDM 验证车 / 未传）或起终点已改过时，取 STP 导航里程。
  */
 function positiveKm(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null
@@ -19,8 +19,8 @@ export function planDisplayKm(task: {
   const planned = positiveKm(task.mileage)
   const route = positiveKm(task.route_mileage)
   const changed = Number(task.endpoints_changed) === 1
-  const manual = task.task_source === 'MANUAL'
-  if (!manual && !changed && planned != null) return planned
+  const noUpstream = task.task_source === 'MANUAL' || task.task_source === 'VDM'
+  if (!noUpstream && !changed && planned != null) return planned
   if (route != null) return route
   return planned
 }

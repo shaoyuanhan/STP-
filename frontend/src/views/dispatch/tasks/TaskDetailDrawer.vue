@@ -16,6 +16,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import TransportLogAxis from './TransportLogAxis.vue'
 import { getShippingTask } from '@/services/tasks'
 import { dateOnly, datetime, formatPhone } from '@/utils/format'
+import { planDisplayKm } from '@/utils/planMileage'
 import type {
   ShippingTask,
   ShippingTaskDetail,
@@ -324,10 +325,10 @@ function formatDelay(value: unknown): string | null {
             <n-descriptions-item v-if="!isValidation" label="上游计划运费">
               {{ task.task_source === 'MANUAL' || !hasValue(task.crm_plan_freight) ? '-' : `¥${Number(task.crm_plan_freight).toFixed(2)}` }}
             </n-descriptions-item>
-            <n-descriptions-item label="STP测算里程">
-              {{ hasValue(task.route_mileage) ? `${task.route_mileage} km` : '-' }}
+            <n-descriptions-item label="系统里程">
+              {{ planDisplayKm(task) != null ? `${planDisplayKm(task)} km` : '-' }}
             </n-descriptions-item>
-            <n-descriptions-item label="系统测算运费">
+            <n-descriptions-item label="系统运费">
               {{ hasValue(task.plan_freight) ? `¥${Number(task.plan_freight).toFixed(2)}` : '-' }}
             </n-descriptions-item>
             <n-descriptions-item label="实际里程" :span="2">

@@ -446,11 +446,11 @@ function mileageHint(row: VehicleRow): string {
   if (regionCleared.value || !row.mileage) return '省市区或地址不齐时不测算，补全起终点后自动重算'
   if (isEdit.value && endpointsChanged()) {
     return isCrmEdit.value
-      ? '已按新的起终点重算，保存后写入STP测算里程。上游计划里程不变，此处不可手改'
-      : '已按新的起终点重算，保存后写入STP测算里程。此处不可手改'
+      ? '已按新的起终点重算，保存后写入系统里程。上游计划里程不变，此处不可手改'
+      : '已按新的起终点重算，保存后写入系统里程。此处不可手改'
   }
   return isCrmEdit.value
-    ? 'STP测算里程。修改提车或交付地址后按导航重算。上游计划里程不变，此处不可手改'
+    ? '系统里程。修改提车或交付地址后按导航重算。上游计划里程不变，此处不可手改'
     : '系统按起终点导航自动测算，不可手改'
 }
 
@@ -536,7 +536,7 @@ function expectedFreightOf(row: VehicleRow): { text: string; hint: string } {
   if (!calc) return { text: '-', hint: '默认阶梯模板未覆盖该里程，保存时由后端重算' }
   return {
     text: calc.freight.toFixed(2),
-    hint: `按STP测算里程 × 默认阶梯单价计算（${km}km × ${calc.unitPrice}元/km），保存后写入计划运费`,
+    hint: `按系统里程 × 默认阶梯单价计算（${km}km × ${calc.unitPrice}元/km），保存后写入系统运费`,
   }
 }
 
@@ -914,7 +914,7 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
     }),
   },
   {
-    title: 'STP测算里程',
+    title: '系统里程',
     key: 'mileage',
     width: 140,
     render: (row) => h(NTooltip, { trigger: 'hover' }, {
@@ -943,12 +943,12 @@ const vehicleColumns = computed<DataTableColumns<VehicleRow>>(() => {
       if (crm || edit) return input
       return h(NTooltip, { trigger: 'hover' }, {
         trigger: () => input,
-        default: () => '按STP测算里程×默认阶梯单价自动填入，可手动修改；指派承运商后按承运商计费标准重算',
+        default: () => '按系统里程×默认阶梯单价自动填入，可手动修改；指派承运商后按承运商计费标准重算',
       })
     },
   },
   ...(edit ? [{
-    title: '系统测算运费',
+    title: '系统运费',
     key: 'expectedFreight',
     width: 130,
     render: (row: VehicleRow) => {
@@ -1004,7 +1004,7 @@ onBeforeUnmount(() => {
   <div v-show="show" class="task-create">
     <header class="task-create__header">
       <h2 class="stp-page__title">{{ isEdit ? `${isDeliveryOnlyEdit ? '编辑终点' : '编辑发运任务'} · ${editDetail?.task.task_no ?? ''}` : '新建发运任务' }}</h2>
-      <p class="task-create__sub">{{ isDeliveryOnlyEdit ? '车辆已提车，仅可修改交付终点物流信息。' : isCrmEdit ? '主数据以任务下发/派单前为准只读，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，STP测算里程按起终点导航距离自动计算。' }}</p>
+      <p class="task-create__sub">{{ isDeliveryOnlyEdit ? '车辆已提车，仅可修改交付终点物流信息。' : isCrmEdit ? '主数据以任务下发/派单前为准只读，仅可修改起终点物流信息。' : isEdit ? 'VIN 不可修改，换车请取消后重新建单。' : '一次提交多台车，共用一个交付终点。每台车可以单独起点，系统里程按起终点导航距离自动计算。' }}</p>
       <div v-if="isEdit && editError" class="task-create__edit-error">
         <span>{{ editError }}</span>
         <n-button size="small" type="primary" @click="loadEditDetail">重试</n-button>
@@ -1132,7 +1132,7 @@ onBeforeUnmount(() => {
         <div class="task-create__section-head">
           <span class="task-create__section-bar" />
           <h3>车辆明细</h3>
-          <span class="task-create__section-note">STP测算里程按每台车的起点到交付终点自动计算</span>
+          <span class="task-create__section-note">系统里程按每台车的起点到交付终点自动计算</span>
           <div v-if="!isEdit" class="task-create__section-extra">
             <n-button size="small" type="primary" ghost :disabled="!canSubmit" @click="addVehicle">添加车辆</n-button>
           </div>

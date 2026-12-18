@@ -85,11 +85,21 @@ function classifyRePush(existing, incoming) {
   return 'skip';
 }
 
-/** 导航里程优先；算不出来才用 CRM/手工填写的计划里程。计划里程字段本身不在这里改写。 */
-function chooseRouteMileage(drivenKm, plannedMileage) {
+/**
+ * 系统里程取值：
+ * - preferUpstream=true（首次收单未改起终点）：上游计划里程有效则优先取上游，否则取 STP 导航里程；
+ * - preferUpstream=false（改起终点重算）：STP 导航里程优先，算不出才回退计划里程。
+ */
+function chooseRouteMileage(drivenKm, plannedMileage, { preferUpstream = false } = {}) {
   const driven = numberOrNull(drivenKm);
-  if (driven != null && driven > 0) return driven;
   const planned = numberOrNull(plannedMileage);
+  if (preferUpstream) {
+    if (planned != null && planned > 0) return planned;
+    if (driven != null && driven > 0) return driven;
+    if (planned != null && planned >= 0) return planned;
+    return null;
+  }
+  if (driven != null && driven > 0) return driven;
   if (planned != null && planned >= 0) return planned;
   return null;
 }

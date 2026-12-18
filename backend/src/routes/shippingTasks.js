@@ -236,7 +236,7 @@ const TASK_EXPORT_COLUMNS = [
   { header: '司机', value: (r) => text(r.driver_name), width: 12 },
   { header: '任务状态', value: (r) => TASK_STATUS_LABELS[r.status] || r.status, width: 14 },
   { header: '电子签', value: (r) => (Number(r.need_esign) === 0 ? '免创建' : '需要'), width: 12 },
-  { header: 'STP计算运费（元）', value: (r) => r.plan_freight, type: 'number', width: 16 },
+  { header: '系统运费（元）', value: (r) => r.plan_freight, type: 'number', width: 16 },
   { header: '创建时间', value: (r) => dateTime(r.create_time), width: 18 },
   { header: '计划提车日期', value: (r) => dateOnly(r.plan_pickup_date), width: 14 },
   { header: '司机提车时间', value: (r) => dateTime(r.ship_time), width: 18 },
@@ -246,7 +246,7 @@ const TASK_EXPORT_COLUMNS = [
   { header: '取消时间', value: (r) => dateTime(r.cancel_time), width: 18 },
   { header: '订单号', value: (r) => text(r.order_no), width: 20 },
   { header: 'VIN', value: (r) => text(r.vins), width: 22 },
-  { header: 'STP测算里程（km）', value: (r) => r.route_mileage, type: 'number', width: 16 },
+  { header: '系统里程（km）', value: (r) => r.route_mileage, type: 'number', width: 16 },
   { header: '实际里程(km)', value: (r) => r.actual_mileage, type: 'number', width: 12 },
   { header: '准点情况', value: (r) => TIMELINESS_LABELS[r.timeliness] || '-', width: 12 },
   { header: '延期时间', value: (r) => r.delay_minutes, type: 'number', width: 12 },
@@ -588,7 +588,7 @@ router.put('/:id/route', wrap(async (req, res) => {
       toStatus: task.status,
       source: 'STP',
       operator,
-      remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；STP测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；系统测算运费：${task.plan_freight ?? '—'} → ${estimatedFreight ?? '—'}；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+      remark: `编辑${sectionLabel}前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；系统里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；系统运费：${task.plan_freight ?? '—'} → ${estimatedFreight ?? '—'}；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     const refreshIds = pickupChanged || deliveryChanged ? [task.id, ...siblingIds] : [];
     return { task, version: Number(task.version) + 1, after, start, end, routeMileage, predicted, estimatedFreight, refreshIds };
@@ -746,7 +746,7 @@ router.put('/:id', wrap(async (req, res) => {
       toStatus: 'WAIT_DISPATCH',
       source: 'STP',
       operator,
-      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；STP测算里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
+      remark: `编辑手工任务前：${JSON.stringify(before)}；后：${JSON.stringify(after)}；系统里程：${task.route_mileage ?? '—'} → ${routeMileage ?? '—'}km；预测到达：${task.predicted_arrive_time || '—'} → ${predicted || '—'}`,
     });
     return {
       taskNo: task.task_no,
