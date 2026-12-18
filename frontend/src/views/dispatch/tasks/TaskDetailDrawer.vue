@@ -118,6 +118,18 @@ function hasValue(value: unknown): boolean {
   return value !== null && value !== undefined && value !== ''
 }
 
+function formatKm(value: unknown): string {
+  if (!hasValue(value)) return '-'
+  const num = Number(value)
+  return Number.isFinite(num) ? `${num.toFixed(2)} km` : '-'
+}
+
+function formatMoney(value: unknown): string {
+  if (!hasValue(value)) return '-'
+  const num = Number(value)
+  return Number.isFinite(num) ? `¥${num.toFixed(2)}` : '-'
+}
+
 /** 预计剩余时间文案。分钟数由后端按导航里程 / 日均 500km 折算后下发 */
 function formatRemaining(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return null
@@ -320,19 +332,31 @@ function formatDelay(value: unknown): string | null {
               <span class="pre-wrap">{{ task.abnormal_end_reason || '-' }}</span>
             </n-descriptions-item>
             <n-descriptions-item v-if="!isValidation" label="上游计划里程">
-              {{ task.task_source === 'MANUAL' || !hasValue(task.mileage) ? '-' : `${task.mileage} km` }}
+              {{ task.task_source === 'MANUAL' ? '-' : formatKm(task.mileage) }}
             </n-descriptions-item>
             <n-descriptions-item v-if="!isValidation" label="上游计划运费">
-              {{ task.task_source === 'MANUAL' || !hasValue(task.crm_plan_freight) ? '-' : `¥${Number(task.crm_plan_freight).toFixed(2)}` }}
+              {{ task.task_source === 'MANUAL' ? '-' : formatMoney(task.crm_plan_freight) }}
             </n-descriptions-item>
             <n-descriptions-item label="系统里程">
-              {{ planDisplayKm(task) != null ? `${planDisplayKm(task)} km` : '-' }}
+              {{ formatKm(planDisplayKm(task)) }}
             </n-descriptions-item>
             <n-descriptions-item label="系统运费">
-              {{ hasValue(task.plan_freight) ? `¥${Number(task.plan_freight).toFixed(2)}` : '-' }}
+              {{ formatMoney(task.plan_freight) }}
             </n-descriptions-item>
-            <n-descriptions-item label="实际里程" :span="2">
-              {{ hasValue(task.actual_mileage) ? `${task.actual_mileage} km` : '-' }}
+            <n-descriptions-item label="实测里程">
+              {{ formatKm(task.actual_mileage) }}
+            </n-descriptions-item>
+            <n-descriptions-item label="实测运费">
+              {{ formatMoney(task.actual_calc_freight) }}
+            </n-descriptions-item>
+            <n-descriptions-item label="承运商申报里程">
+              {{ formatKm(task.carrier_reported_mileage) }}
+            </n-descriptions-item>
+            <n-descriptions-item label="承运商申报运费">
+              {{ formatMoney(task.carrier_reported_freight) }}
+            </n-descriptions-item>
+            <n-descriptions-item label="结算运费" :span="2">
+              {{ formatMoney(task.actual_freight) }}
             </n-descriptions-item>
             <n-descriptions-item label="实际终点" :span="2">
               {{ task.actual_end_address || '-' }}

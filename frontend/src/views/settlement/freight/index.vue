@@ -310,7 +310,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         : '-',
   },
   {
-    title: '实际里程（km）',
+    title: '实测里程（km）',
     key: 'actual_mileage',
     width: 132,
     resizable: true,
@@ -320,7 +320,17 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         : '—（待补算）',
   },
   {
-    title: '上游预计运费（元）',
+    title: '承运商申报里程（km）',
+    key: 'carrier_reported_mileage',
+    width: 168,
+    resizable: true,
+    render: (row) =>
+      row.carrier_reported_mileage !== null && row.carrier_reported_mileage !== undefined && row.carrier_reported_mileage !== ''
+        ? String(row.carrier_reported_mileage)
+        : '-',
+  },
+  {
+    title: '上游计划运费（元）',
     key: 'upstream_plan_freight',
     width: 156,
     resizable: true,
@@ -334,16 +344,16 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     render: (row) => h(MoneyText, { value: row.stp_plan_freight ?? row.plan_freight }),
   },
   {
-    title: '实际计算运费（元）',
+    title: '实测运费（元）',
     key: 'actual_calc_freight',
-    width: 156,
+    width: 140,
     resizable: true,
     render: (row) => h(MoneyText, { value: row.actual_calc_freight }),
   },
   {
-    title: '承运商到达回传运费（元）',
+    title: '承运商申报运费（元）',
     key: 'carrier_reported_freight',
-    width: 184,
+    width: 168,
     resizable: true,
     render: (row) => h(MoneyText, { value: row.carrier_reported_freight }),
   },
@@ -355,9 +365,9 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     render: (row) => h(MoneyText, { value: pendingSettlementFreight(row) }),
   },
   {
-    title: '结算实际运费（元）',
+    title: '结算运费（元）',
     key: 'actual_freight',
-    width: 152,
+    width: 140,
     resizable: true,
     render: (row) => h(MoneyText, { value: row.actual_freight }),
   },
@@ -587,7 +597,7 @@ const adjustCalcFreightText = computed(() => {
   return val != null ? money(val) : '—'
 })
 const adjustCalcSubLabel = computed(() => {
-  return adjustTarget.value?.actual_calc_freight != null ? '按实际里程计算' : '按计划里程计算'
+  return adjustTarget.value?.actual_calc_freight != null ? '按实测里程计算' : '按系统里程计算'
 })
 const adjustHasExceptionFee = computed(() => {
   const fee = adjustTarget.value?.exception_fee
@@ -854,19 +864,22 @@ onActivated(() => {
               <n-descriptions-item label="上游计划里程（km）">
                 {{ drawerBill.mileage === null || drawerBill.mileage === undefined || drawerBill.mileage === '' ? '-' : drawerBill.mileage }}
               </n-descriptions-item>
+              <n-descriptions-item label="上游计划运费（元）">{{ money(drawerBill.upstream_plan_freight) }}</n-descriptions-item>
               <n-descriptions-item label="系统里程（km）">
                 {{ drawerBill.stp_plan_mileage === null || drawerBill.stp_plan_mileage === undefined || drawerBill.stp_plan_mileage === '' ? '-' : drawerBill.stp_plan_mileage }}
               </n-descriptions-item>
-              <n-descriptions-item label="实际里程（km）">
+              <n-descriptions-item label="系统运费（元）">{{ money(drawerBill.stp_plan_freight ?? drawerBill.plan_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="实测里程（km）">
                 {{ drawerBill.actual_mileage === null || drawerBill.actual_mileage === undefined || drawerBill.actual_mileage === '' ? '—（待补算）' : drawerBill.actual_mileage }}
               </n-descriptions-item>
-              <n-descriptions-item label="实际终点" :span="2">{{ drawerBill.actual_end_address || '-' }}</n-descriptions-item>
-              <n-descriptions-item label="上游预计运费（元）">{{ money(drawerBill.upstream_plan_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="系统运费（元）">{{ money(drawerBill.stp_plan_freight ?? drawerBill.plan_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="实际计算运费（元）">{{ money(drawerBill.actual_calc_freight) }}</n-descriptions-item>
-              <n-descriptions-item label="承运商到达回传运费（元）">{{ money(drawerBill.carrier_reported_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="实测运费（元）">{{ money(drawerBill.actual_calc_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="承运商申报里程（km）">
+                {{ drawerBill.carrier_reported_mileage === null || drawerBill.carrier_reported_mileage === undefined || drawerBill.carrier_reported_mileage === '' ? '-' : drawerBill.carrier_reported_mileage }}
+              </n-descriptions-item>
+              <n-descriptions-item label="承运商申报运费（元）">{{ money(drawerBill.carrier_reported_freight) }}</n-descriptions-item>
               <n-descriptions-item label="待核运费（元）">{{ money(pendingSettlementFreight(drawerBill)) }}</n-descriptions-item>
-              <n-descriptions-item label="结算实际运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="结算运费（元）">{{ money(drawerBill.actual_freight) }}</n-descriptions-item>
+              <n-descriptions-item label="实际终点" :span="2">{{ drawerBill.actual_end_address || '-' }}</n-descriptions-item>
               <n-descriptions-item label="异常费用（元）">{{ Number(drawerBill.exception_fee ?? 0) > 0 ? money(drawerBill.exception_fee) : '-' }}</n-descriptions-item>
               <n-descriptions-item label="异常描述" :span="2">{{ drawerBill.exception_desc || '-' }}</n-descriptions-item>
               <n-descriptions-item label="任务状态">
@@ -995,7 +1008,7 @@ onActivated(() => {
         </n-form-item>
       </n-form>
       <n-alert type="info" class="freight-adjust__tip">
-        确认对账后，修改金额才写入结算实际运费。
+        确认对账后，修改金额才写入结算运费。
       </n-alert>
       <template #footer>
         <div class="modal-footer">
@@ -1009,7 +1022,7 @@ onActivated(() => {
     <ConfirmAction
       v-model:show="showReconcileConfirm"
       title="确认对账"
-      :content="`确认与承运商完成运费单 ${reconcileTarget?.freight_no ?? ''} 的对账？本次将以 ¥${money(pendingSettlementFreight(reconcileTarget))} 作为结算实际运费，对账后不可再修改。`"
+      :content="`确认与承运商完成运费单 ${reconcileTarget?.freight_no ?? ''} 的对账？本次将以 ¥${money(pendingSettlementFreight(reconcileTarget))} 作为结算运费，对账后不可再修改。`"
       confirm-text="确认对账"
       :loading="reconcileSubmitting"
       :auto-close="false"

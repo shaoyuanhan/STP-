@@ -72,14 +72,15 @@ const FREIGHT_EXPORT_COLUMNS = [
   { header: '终点', value: (r) => text(r.end_location), width: 20 },
   { header: '上游计划里程（km）', value: (r) => r.mileage, type: 'number', width: 16 },
   { header: '系统里程（km）', value: (r) => r.stp_plan_mileage, type: 'number', width: 16 },
-  { header: '实际里程（km）', value: (r) => r.actual_mileage, type: 'number', width: 14 },
+  { header: '实测里程（km）', value: (r) => r.actual_mileage, type: 'number', width: 14 },
+  { header: '承运商申报里程（km）', value: (r) => r.carrier_reported_mileage, type: 'number', width: 18 },
   { header: '实际终点', value: (r) => text(r.actual_end_address), width: 28 },
-  { header: '上游预计运费（元）', value: (r) => r.upstream_plan_freight, type: 'number', width: 16 },
+  { header: '上游计划运费（元）', value: (r) => r.upstream_plan_freight, type: 'number', width: 16 },
   { header: '系统运费（元）', value: (r) => r.stp_plan_freight, type: 'number', width: 16 },
-  { header: '实际计算运费（元）', value: (r) => r.actual_calc_freight, type: 'number', width: 16 },
-  { header: '承运商到达回传运费（元）', value: (r) => r.carrier_reported_freight, type: 'number', width: 20 },
+  { header: '实测运费（元）', value: (r) => r.actual_calc_freight, type: 'number', width: 16 },
+  { header: '承运商申报运费（元）', value: (r) => r.carrier_reported_freight, type: 'number', width: 18 },
   { header: '待核运费（元）', value: (r) => pendingSettlementFreight(r), type: 'number', width: 16 },
-  { header: '结算实际运费（元）', value: (r) => r.actual_freight, type: 'number', width: 16 },
+  { header: '结算运费（元）', value: (r) => r.actual_freight, type: 'number', width: 16 },
   { header: '异常费用（元）', value: (r) => r.exception_fee, type: 'number', width: 12 },
   { header: '异常描述', value: (r) => text(r.exception_desc), width: 30 },
   { header: '对账状态', value: (r) => (Number(r.reconcile_status) === 1 ? '已对账' : '待对账'), width: 10 },
@@ -94,6 +95,7 @@ const BILL_SELECT = `
          COALESCE(f.stp_plan_mileage, t.route_mileage) AS stp_plan_mileage,
          COALESCE(f.upstream_plan_freight, CASE WHEN t.task_source = 'MANUAL' THEN NULL ELSE t.crm_plan_freight END) AS upstream_plan_freight,
          COALESCE(f.stp_plan_freight, f.plan_freight, t.plan_freight) AS stp_plan_freight,
+         COALESCE(f.carrier_reported_mileage, t.carrier_reported_mileage) AS carrier_reported_mileage,
          COALESCE(f.carrier_reported_freight, t.carrier_reported_freight) AS carrier_reported_freight,
          COALESCE(f.actual_calc_freight, t.actual_calc_freight) AS actual_calc_freight,
          c.carrier_name, c.carrier_code,
@@ -274,7 +276,7 @@ router.post('/:id/reconcile', wrap(async (req, res) => {
     operator,
     responseBody: responsePayload,
   });
-  ok(res, responsePayload, '确认对账成功，结算实际运费已生成');
+  ok(res, responsePayload, '确认对账成功，结算运费已生成');
 }));
 
 module.exports = router;

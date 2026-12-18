@@ -611,8 +611,11 @@ export interface ShippingTask extends ShippingTaskListItem {
   driver_license_no?: string | null
   plan_freight?: MoneyValue
   crm_plan_freight?: MoneyValue
+  carrier_reported_freight?: MoneyValue
+  actual_calc_freight?: MoneyValue
   actual_freight?: MoneyValue
   actual_mileage?: number | string | null
+  carrier_reported_mileage?: number | string | null
   actual_start_address?: string | null
   actual_start_longitude?: number | string | null
   actual_start_latitude?: number | string | null
@@ -935,6 +938,7 @@ export interface FreightBill extends AuditFields {
   mileage?: number | string | null
   stp_plan_mileage?: number | string | null
   actual_mileage?: number | string | null
+  carrier_reported_mileage?: number | string | null
   actual_start_address?: string | null
   actual_end_address?: string | null
   upstream_plan_freight?: MoneyValue

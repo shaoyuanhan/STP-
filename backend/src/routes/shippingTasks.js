@@ -199,7 +199,7 @@ function taskSelect(nowText) {
          (SELECT GROUP_CONCAT(v.vin ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vins,
          (SELECT GROUP_CONCAT(v.vehicle_model ORDER BY v.id SEPARATOR '、') FROM shipping_task_vehicle v WHERE v.task_id = t.id AND v.deleted = 0) AS vehicle_models,
          t.ship_location, t.pickup_address, t.start_longitude, t.start_latitude, t.end_longitude, t.end_latitude,
-         t.delivery_address, t.plan_freight, t.crm_plan_freight, t.mileage, t.route_mileage, t.endpoints_changed, t.actual_mileage, c.carrier_name, d.driver_name,
+         t.delivery_address, t.plan_freight, t.crm_plan_freight, t.mileage, t.route_mileage, t.endpoints_changed, t.actual_mileage, t.carrier_reported_mileage, c.carrier_name, d.driver_name,
          t.plan_pickup_date, t.estimated_arrive_time, t.system_estimated_arrive_time, t.outbound_date, t.ship_time, t.arrive_time, t.finish_time, t.cancel_time,
          t.predicted_arrive_time, t.remaining_minutes, t.delay_minutes,
          t.status, t.task_source, t.task_type, t.need_esign, t.create_time, t.version,
@@ -247,7 +247,8 @@ const TASK_EXPORT_COLUMNS = [
   { header: '订单号', value: (r) => text(r.order_no), width: 20 },
   { header: 'VIN', value: (r) => text(r.vins), width: 22 },
   { header: '系统里程（km）', value: (r) => r.route_mileage, type: 'number', width: 16 },
-  { header: '实际里程(km)', value: (r) => r.actual_mileage, type: 'number', width: 12 },
+  { header: '实测里程（km）', value: (r) => r.actual_mileage, type: 'number', width: 14 },
+  { header: '承运商申报里程（km）', value: (r) => r.carrier_reported_mileage, type: 'number', width: 18 },
   { header: '准点情况', value: (r) => TIMELINESS_LABELS[r.timeliness] || '-', width: 12 },
   { header: '延期时间', value: (r) => r.delay_minutes, type: 'number', width: 12 },
 ];

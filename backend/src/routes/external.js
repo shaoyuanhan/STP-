@@ -1674,8 +1674,9 @@ async function runStatusAction(req, action) {
         throw errState(`当前任务状态不允许到达（${task.status}），车辆尚未出库进入在途`);
       }
 
-      // 司机到达时填写运费信息（PRD 5）：实际运费/里程/到达时间选填，不传按计划运费与当前时间
-      const reportedFreight = assertAmount(b.actualFreight, { label: '实际运费 actualFreight', required: false });
+      // 司机到达时填写运费信息（PRD 5）：承运商申报运费/申报里程/到达时间选填
+      const reportedFreight = assertAmount(b.actualFreight ?? b.carrierReportedFreight ?? b.reportedFreight, { label: '承运商申报运费', required: false });
+      const carrierReportedMileage = assertAmount(b.carrierReportedMileage ?? b.reportedMileage ?? b.actualMileage ?? b.mileage, { label: '承运商申报里程', required: false });
       const arriveTime = parseDateTime(b.arriveTime, '到达时间 arriveTime');
       assertNotFuture(arriveTime, '到达时间 arriveTime');
       assertNotBefore(arriveTime, task.ship_time, { label: '到达时间', prevLabel: '提车发运时间' });
@@ -1729,7 +1730,7 @@ async function runStatusAction(req, action) {
         await conn.query(
           `UPDATE shipping_task SET status = 'ARRIVED', arrive_time = ?,
                   arrive_photos = COALESCE(?, arrive_photos),
-                  carrier_reported_freight = ?, actual_calc_freight = ?,
+                  carrier_reported_freight = ?, carrier_reported_mileage = ?, actual_calc_freight = ?,
                   actual_mileage = ?, actual_start_address = ?, actual_start_longitude = ?, actual_start_latitude = ?,
                   actual_end_address = ?, actual_end_longitude = ?, actual_end_latitude = ?,
                   exception_fee = ?, exception_desc = ?, delay_minutes = ?, remaining_minutes = NULL,
@@ -1737,7 +1738,7 @@ async function runStatusAction(req, action) {
             WHERE id = ? AND version = ?`,
           [
             storedArrive, arrivePhotos ? JSON.stringify(arrivePhotos) : null,
-            carrierReportedFreight, actualCalcFreight, actuals.actualMileage,
+            carrierReportedFreight, carrierReportedMileage, actualCalcFreight, actuals.actualMileage,
             actuals.actualStartAddress, actuals.actualStartLongitude, actuals.actualStartLatitude,
             actuals.actualEndAddress, actuals.actualEndLongitude, actuals.actualEndLatitude,
             actuals.exceptionFee, actuals.exceptionDesc, delay, operatorName, task.id, task.version,
@@ -1802,13 +1803,13 @@ async function runStatusAction(req, action) {
         await conn.query(
           `INSERT INTO freight_bill
             (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
-             actual_mileage, actual_start_address, actual_end_address,
+             actual_mileage, carrier_reported_mileage, actual_start_address, actual_end_address,
              upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, pending_freight, actual_freight,
              exception_fee, exception_desc, reconcile_status, create_name, update_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
           [freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
            task.pickup_address || task.ship_location, task.delivery_address || task.delivery_area,
-           task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+           task.mileage, task.route_mileage, actuals.actualMileage, carrierReportedMileage, actuals.actualStartAddress, actuals.actualEndAddress,
            upstreamPlanFreight, stpPlanFreight, task.plan_freight, carrierReportedFreight, actualCalcFreight, carrierReportedFreight, null,
            actuals.exceptionFee, actuals.exceptionDesc, operatorName, operatorName]
         );
@@ -2026,7 +2027,8 @@ router.post(['/shipping-tasks/photos/update', '/sq/shipping-tasks/photos/update'
  */
 router.post(['/shipping-tasks/abnormal-end', '/sq/shipping-tasks/abnormal-end'], wrap(async (req, res) => {
   const b = req.body || {};
-  const reportedFreight = assertAmount(b.actualFreight ?? b.abnormalFreight, { label: '异常产生运费 actualFreight', required: true });
+  const reportedFreight = assertAmount(b.actualFreight ?? b.abnormalFreight ?? b.carrierReportedFreight, { label: '承运商申报运费', required: true });
+  const carrierReportedMileage = assertAmount(b.carrierReportedMileage ?? b.reportedMileage ?? b.actualMileage ?? b.mileage, { label: '承运商申报里程', required: false });
   const endTime = parseDateTime(b.endTime ?? b.abnormalEndTime, '异常结束时间 endTime');
   assertNotFuture(endTime, '异常结束时间 endTime');
   const photos = normalizePhotos(b.photos ?? b.abnormalEndPhotos);
@@ -2086,6 +2088,7 @@ router.post(['/shipping-tasks/abnormal-end', '/sq/shipping-tasks/abnormal-end'],
               abnormal_end_time = ?,
               abnormal_end_photos = COALESCE(?, abnormal_end_photos),
               carrier_reported_freight = ?,
+              carrier_reported_mileage = ?,
               actual_calc_freight = ?,
               actual_mileage = ?,
               actual_start_address = ?,
@@ -2105,6 +2108,7 @@ router.post(['/shipping-tasks/abnormal-end', '/sq/shipping-tasks/abnormal-end'],
         storedEndTime,
         photos ? JSON.stringify(photos) : null,
         reportedFreight,
+        carrierReportedMileage,
         actualCalcFreight,
         actuals.actualMileage,
         actuals.actualStartAddress,
@@ -2156,14 +2160,14 @@ router.post(['/shipping-tasks/abnormal-end', '/sq/shipping-tasks/abnormal-end'],
       await conn.query(
         `INSERT INTO freight_bill
           (freight_no, task_id, task_no, carrier_id, driver_id, start_location, end_location, mileage, stp_plan_mileage,
-           actual_mileage, actual_start_address, actual_end_address,
+           actual_mileage, carrier_reported_mileage, actual_start_address, actual_end_address,
            upstream_plan_freight, stp_plan_freight, plan_freight, carrier_reported_freight, actual_calc_freight, pending_freight, actual_freight,
            exception_fee, exception_desc, reconcile_status, create_name, update_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
         [
           freightNo, task.id, task.task_no, task.carrier_id, task.driver_id,
           task.pickup_address || task.ship_location, actuals.actualEndAddress || task.delivery_address || task.delivery_area,
-          task.mileage, task.route_mileage, actuals.actualMileage, actuals.actualStartAddress, actuals.actualEndAddress,
+          task.mileage, task.route_mileage, actuals.actualMileage, carrierReportedMileage, actuals.actualStartAddress, actuals.actualEndAddress,
           upstreamPlanFreight, stpPlanFreight, task.plan_freight, reportedFreight, actualCalcFreight, reportedFreight, null,
           combinedDesc, operatorName, operatorName,
         ],
