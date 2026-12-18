@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 起终点地址：高德联想反填省市区，失败时可以手填。
+ * 起终点地址：先选省市区，再填详细地址；高德联想限定在已选省市区内且不反改省市区，未命中时可直接手填。
  * 编辑弹窗保持原来的普通电话输入；新建弹窗用 PhoneInput。
  */
 import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
@@ -54,6 +54,13 @@ let addressRequestId = 0
 let suppressAddressSearch = false
 
 const isPickup = computed(() => props.kind === 'pickup')
+const hasRegion = computed(() => Boolean(props.model.region))
+const addressDisabled = computed(() => fieldDisabled('address') || !hasRegion.value)
+const addressPlaceholder = computed(() => (
+  hasRegion.value
+    ? '输入详细地址并选择匹配结果，或直接手填…'
+    : (isPickup.value ? '请先选择提车省市区' : '请先选择交付省市区')
+))
 const extrasFirst = computed(() => isPickup.value && props.showPickupPoints && !props.addressFirst)
 const extrasLast = computed(() => isPickup.value && props.showPickupPoints && props.addressFirst)
 function showField(name: 'point' | 'factory' | 'region' | 'address' | 'contact' | 'phone') {
@@ -87,39 +94,52 @@ function renderAddressOption(option: AutoCompleteOption) {
   ])
 }
 
-async function searchAddressSuggestions(keyword: string, requestId: number) {
+async function searchAddressSuggestions(keyword: string, city: string, requestId: number) {
   if (requestId !== addressRequestId) return
   addressLoading.value = true
   try {
-    const list = await listAddressSuggestions(keyword)
+    const list = await listAddressSuggestions(keyword, { city })
     if (requestId !== addressRequestId) return
     addressSuggestions.value = list
     addressSearched.value = true
   } catch {
     if (requestId !== addressRequestId) return
     addressSuggestions.value = []
-    addressError.value = '地址联想暂不可用，请手动选择省市区'
+    addressError.value = '地址联想暂不可用，请直接手动输入详细地址'
     addressSearched.value = true
   } finally {
     if (requestId === addressRequestId) addressLoading.value = false
   }
 }
 
-function handleAddressInput(value: string | null) {
-  if (suppressAddressSearch) return
-  const keyword = String(value ?? '').trim()
+function resetAddressSearch() {
   addressRequestId += 1
-  const requestId = addressRequestId
   if (addressTimer) clearTimeout(addressTimer)
+  addressLoading.value = false
   addressSuggestions.value = []
   addressSearched.value = false
   addressError.value = ''
-  if (keyword.length < 2) {
-    addressLoading.value = false
-    return
+}
+
+function handleRegionChange(value: string | null) {
+  const prevRegion = props.model.region
+  props.model.region = value
+  resetAddressSearch()
+  if (prevRegion && value !== prevRegion) {
+    props.model.address = ''
+    if (isPickup.value) pickupPointId.value = null
   }
+}
+
+function handleAddressInput(value: string | null) {
+  if (suppressAddressSearch) return
+  const keyword = String(value ?? '').trim()
+  const city = String(props.model.region ?? '').trim()
+  resetAddressSearch()
+  if (!city || keyword.length < 2) return
+  const requestId = addressRequestId
   addressTimer = setTimeout(() => {
-    void searchAddressSuggestions(keyword, requestId)
+    void searchAddressSuggestions(keyword, city, requestId)
   }, 300)
 }
 
@@ -143,7 +163,6 @@ function handleAddressSelect(value: string) {
   props.model.address = suffix && !suggestion.detail_address.endsWith(suffix)
     ? `${suggestion.detail_address}${suffix}`
     : suggestion.detail_address
-  props.model.region = suggestion.adcode
   addressSuggestions.value = []
   setTimeout(() => {
     suppressAddressSearch = false
@@ -151,7 +170,7 @@ function handleAddressSelect(value: string) {
 }
 
 function getAddressDropdownShow(value: string): boolean {
-  return value.trim().length >= 2 && (
+  return hasRegion.value && value.trim().length >= 2 && (
     addressLoading.value
     || addressSuggestions.value.length > 0
     || addressSearched.value
@@ -258,7 +277,7 @@ onBeforeUnmount(() => {
   </n-form-item>
   <n-form-item v-if="showField('region')" :label="isPickup ? '提车省市区' : '交付省市区'" path="region">
     <n-cascader
-      v-model:value="model.region"
+      :value="model.region"
       :options="cascaderOptions"
       :loading="regionLoading"
       :disabled="fieldDisabled('region')"
@@ -266,6 +285,7 @@ onBeforeUnmount(() => {
       filterable
       expand-trigger="hover"
       placeholder="请选择省 / 市 / 区…"
+      @update:value="handleRegionChange"
       @update:show="onRegionShow"
     />
   </n-form-item>
@@ -274,7 +294,7 @@ onBeforeUnmount(() => {
       v-model:value="model.address"
       :options="addressOptions"
       :loading="addressLoading"
-      :disabled="fieldDisabled('address')"
+      :disabled="addressDisabled"
       :render-label="renderAddressOption"
       :get-show="getAddressDropdownShow"
       :input-props="{
@@ -283,14 +303,14 @@ onBeforeUnmount(() => {
         maxlength: 255,
         'aria-label': '详细地址',
       }"
-      placeholder="输入详细地址并选择匹配结果…"
+      :placeholder="addressPlaceholder"
       show-empty
       @update:value="handleAddressInput"
       @select="handleAddressSelect"
     >
       <template #empty>
         <span aria-live="polite">
-          {{ addressLoading ? '正在匹配地址…' : addressError || '未匹配到地址，请手动选择省市区' }}
+          {{ addressLoading ? '正在匹配地址…' : addressError || '未在所选省市区内匹配到地址，可直接手动输入' }}
         </span>
       </template>
     </n-auto-complete>

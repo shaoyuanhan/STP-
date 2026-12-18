@@ -270,7 +270,7 @@ function fallbackAddressKeywords(keyword) {
 }
 
 /** 过滤并规范化高德提示；minScore < 1 时按字序覆盖率宽松匹配并按相关度排序 */
-function filterAddressTips(tips, normalizedKeyword, { limit, minScore = 1 } = {}) {
+function filterAddressTips(tips, normalizedKeyword, { limit, minScore = 1, adcode = '' } = {}) {
   const seen = new Set();
   const list = [];
   for (const tip of tips) {
@@ -281,6 +281,7 @@ function filterAddressTips(tips, normalizedKeyword, { limit, minScore = 1 } = {}
     if (score < minScore) continue;
     const item = normalizeAddressTip(tip);
     if (!item) continue;
+    if (adcode && item.adcode !== adcode) continue;
     const key = `${item.formatted_address}|${item.longitude},${item.latitude}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -325,6 +326,11 @@ async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
   const normalizedKeyword = normalizeSearchText(keyword);
   if (!normalizedKeyword) return [];
   const cityValue = String(city || '').trim();
+  const targetRegion = resolveRegionByAdcode(cityValue);
+  const targetAdcode = targetRegion?.district_code || '';
+  const targetAreaPrefix = targetRegion
+    ? `${targetRegion.province_name}${targetRegion.city_name}${targetRegion.district_name}`
+    : '';
   const attempts = fallbackAddressKeywords(keyword);
 
   const requestTips = async (kw) => {
@@ -341,7 +347,7 @@ async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
   // 完整关键词严格匹配，命中直接返回，精准场景行为不变。
   const firstTips = await requestTips(attempts[0]);
   if (firstTips === null) return null;
-  const strict = filterAddressTips(firstTips, normalizedKeyword, { limit });
+  const strict = filterAddressTips(firstTips, normalizedKeyword, { limit, adcode: targetAdcode });
   if (strict.length) return strict;
 
   // 降级：聚合「完整关键词覆盖率 ≥60% 的宽松候选」与「去方位词/截短关键词的严格命中」，
@@ -355,12 +361,12 @@ async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
       collected.set(key, { item, score });
     }
   };
-  collect(filterAddressTips(firstTips, normalizedKeyword, { limit, minScore: 0.6 }));
+  collect(filterAddressTips(firstTips, normalizedKeyword, { limit, minScore: 0.6, adcode: targetAdcode }));
 
   for (const attemptKeyword of attempts.slice(1)) {
     const tips = await requestTips(attemptKeyword);
     if (tips === null) return null;
-    collect(filterAddressTips(tips, normalizeSearchText(attemptKeyword), { limit }));
+    collect(filterAddressTips(tips, normalizeSearchText(attemptKeyword), { limit, adcode: targetAdcode }));
   }
 
   if (collected.size > 0) {
@@ -373,10 +379,15 @@ async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
   // 兜底：完整粘贴的“省市区+路名+门店（+方位米数）”在输入提示里经常无结果，改用地理编码接口解析行政区与坐标
   const rawKeyword = String(keyword || '').trim();
   const cleanedKeyword = stripAddressModifiers(rawKeyword);
-  let geoData = await amapGet('/v3/geocode/geo', cityValue ? { address: rawKeyword, city: cityValue } : { address: rawKeyword });
+  const geoCity = targetRegion?.city_code || cityValue;
+  const buildGeoQuery = (kw) => {
+    const address = targetAreaPrefix ? fullAddress(targetAreaPrefix, kw) : kw;
+    return geoCity ? { address, city: geoCity } : { address };
+  };
+  let geoData = await amapGet('/v3/geocode/geo', buildGeoQuery(rawKeyword));
   let geocodes = Array.isArray(geoData?.geocodes) ? geoData.geocodes : [];
   if (!geocodes.length && cleanedKeyword && cleanedKeyword !== rawKeyword && cleanedKeyword.length >= 4) {
-    geoData = await amapGet('/v3/geocode/geo', cityValue ? { address: cleanedKeyword, city: cityValue } : { address: cleanedKeyword });
+    geoData = await amapGet('/v3/geocode/geo', buildGeoQuery(cleanedKeyword));
     geocodes = Array.isArray(geoData?.geocodes) ? geoData.geocodes : [];
   }
   const fallbackList = [];
@@ -385,6 +396,7 @@ async function suggestAddresses(keyword, { city = '', limit = 10 } = {}) {
     const [lng, lat] = amapText(geo?.location).split(',');
     const coordinate = toCoordinate(lng, lat);
     if (!region || !coordinate) continue;
+    if (targetAdcode && region.district_code !== targetAdcode) continue;
     const formatted = amapText(geo.formatted_address) || String(keyword || '').trim();
     // 地理编码对无意义输入会模糊返回无关行政区，按关键词字序覆盖率过滤，避免误导性候选
     if (charsInOrderScore(normalizeSearchText(formatted), normalizedKeyword) < 0.5) continue;

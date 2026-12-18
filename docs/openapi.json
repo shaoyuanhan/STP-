@@ -1244,8 +1244,8 @@
         "tags": [
           "04 运输调度·发运任务"
         ],
-        "summary": "详细地址联想并回填省市区",
-        "description": "按高德输入提示返回候选地址，并通过区县 adcode 匹配本地三级行政区划。与关键词无关、无法精确到区县或缺少有效坐标的候选不返回；area 为省|市|区，region_codes 依次对应省、市、区级联编码。",
+        "summary": "详细地址联想（限定在已选省市区内）",
+        "description": "按高德输入提示返回候选地址，并通过区县 adcode 匹配本地三级行政区划。前端先选省市区，传入 city（6 位区县 adcode）时只在所选区县内返回候选，选中结果仅回填详细地址、不再改省市区；与关键词无关、无法精确到区县或缺少有效坐标的候选不返回；area 为省|市|区，region_codes 依次对应省、市、区级联编码。",
         "parameters": [
           {
             "name": "keyword",
@@ -1265,7 +1265,7 @@
               "type": "string",
               "maxLength": 32
             },
-            "description": "可选城市限定：城市名称、citycode 或 adcode"
+            "description": "可选区域限定：已选省市区对应的区县 adcode（6 位），也兼容城市名称或 citycode"
           },
           {
             "name": "limit",

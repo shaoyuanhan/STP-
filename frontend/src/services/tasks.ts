@@ -59,10 +59,16 @@ export function updateTaskRoute(id: number, payload: TaskRoutePayload): Promise<
   return put<TaskRouteResult>(`/shipping-tasks/${id}/route`, payload)
 }
 
-export async function listAddressSuggestions(keyword: string, limit = 8): Promise<AddressSuggestion[]> {
+export async function listAddressSuggestions(
+  keyword: string,
+  options: { city?: string; limit?: number } = {},
+): Promise<AddressSuggestion[]> {
+  const { city = '', limit = 8 } = options
+  const params: Record<string, unknown> = { keyword, limit }
+  if (city) params.city = city
   const data = await get<{ list: AddressSuggestion[]; total: number }>(
     '/shipping-tasks/address-suggestions',
-    { keyword, limit },
+    params,
   )
   return data.list
 }
