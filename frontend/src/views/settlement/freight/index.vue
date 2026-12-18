@@ -292,7 +292,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
   {
     title: '上游计划里程（km）',
     key: 'mileage',
-    width: 156,
+    width: 140,
     resizable: true,
     render: (row) =>
       row.mileage !== null && row.mileage !== undefined && row.mileage !== ''
@@ -300,19 +300,9 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
         : '-',
   },
   {
-    title: '系统里程（km）',
-    key: 'stp_plan_mileage',
-    width: 152,
-    resizable: true,
-    render: (row) =>
-      row.stp_plan_mileage !== null && row.stp_plan_mileage !== undefined && row.stp_plan_mileage !== ''
-        ? String(row.stp_plan_mileage)
-        : '-',
-  },
-  {
     title: '实测里程（km）',
     key: 'actual_mileage',
-    width: 132,
+    width: 124,
     resizable: true,
     render: (row) =>
       row.actual_mileage !== null && row.actual_mileage !== undefined && row.actual_mileage !== ''
@@ -322,7 +312,7 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
   {
     title: '承运商申报里程（km）',
     key: 'carrier_reported_mileage',
-    width: 168,
+    width: 156,
     resizable: true,
     render: (row) =>
       row.carrier_reported_mileage !== null && row.carrier_reported_mileage !== undefined && row.carrier_reported_mileage !== ''
@@ -332,49 +322,21 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
   {
     title: '上游计划运费（元）',
     key: 'upstream_plan_freight',
-    width: 156,
+    width: 140,
     resizable: true,
     render: (row) => h(MoneyText, { value: row.upstream_plan_freight }),
   },
   {
-    title: '系统运费（元）',
-    key: 'stp_plan_freight',
-    width: 152,
-    resizable: true,
-    render: (row) => h(MoneyText, { value: row.stp_plan_freight ?? row.plan_freight }),
-  },
-  {
     title: '实测运费（元）',
     key: 'actual_calc_freight',
-    width: 140,
+    width: 124,
     resizable: true,
     render: (row) => h(MoneyText, { value: row.actual_calc_freight }),
   },
   {
-    title: '承运商申报运费（元）',
-    key: 'carrier_reported_freight',
-    width: 168,
-    resizable: true,
-    render: (row) => h(MoneyText, { value: row.carrier_reported_freight }),
-  },
-  {
-    title: '待核运费（元）',
-    key: 'pending_freight',
-    width: 144,
-    resizable: true,
-    render: (row) => h(MoneyText, { value: pendingSettlementFreight(row) }),
-  },
-  {
-    title: '结算运费（元）',
-    key: 'actual_freight',
-    width: 140,
-    resizable: true,
-    render: (row) => h(MoneyText, { value: row.actual_freight }),
-  },
-  {
     title: '异常费用（元）',
     key: 'exception_fee',
-    width: 124,
+    width: 116,
     resizable: true,
     render: (row) => {
       const fee = Number(row.exception_fee || 0)
@@ -384,43 +346,64 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
   {
     title: '异常描述',
     key: 'exception_desc',
-    width: 200,
+    width: 164,
     resizable: true,
     render: (row) => {
       const desc = String(row.exception_desc || '').trim()
       if (!desc) return '-'
       return h(
         NEllipsis,
-        { style: 'max-width: 184px', lineClamp: 1 },
+        { style: 'max-width: 148px', lineClamp: 1 },
         { default: () => desc, tooltip: () => desc },
       )
     },
   },
   {
+    title: '承运商申报运费（元）',
+    key: 'carrier_reported_freight',
+    width: 156,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.carrier_reported_freight }),
+  },
+  {
+    title: '待核运费（元）',
+    key: 'pending_freight',
+    width: 124,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: pendingSettlementFreight(row) }),
+  },
+  {
+    title: '结算运费（元）',
+    key: 'actual_freight',
+    width: 124,
+    resizable: true,
+    render: (row) => h(MoneyText, { value: row.actual_freight }),
+  },
+  {
     title: '对账状态',
     key: 'reconcile_status',
-    width: 92,
+    width: 88,
     resizable: true,
     render: (row) => h(StatusTag, { type: 'reconcile', value: row.reconcile_status }),
   },
   {
     title: '对账时间',
     key: 'reconcile_time',
-    width: 180,
+    width: 164,
     resizable: true,
     render: (row) => datetime(row.reconcile_time),
   },
   {
     title: '到达时间',
     key: 'create_time',
-    width: 180,
+    width: 164,
     resizable: true,
     render: (row) => datetime(row.create_time),
   },
   {
     title: '完结时间',
     key: 'finish_time',
-    width: 180,
+    width: 164,
     resizable: true,
     render: (row) => datetime(row.finish_time),
   },
@@ -475,6 +458,10 @@ const columns = computed<DataTableColumns<FreightBillRow>>(() => [
     },
   },
 ])
+
+const tableScrollX = computed(() =>
+  columns.value.reduce((sum, col) => sum + Number(('width' in col ? col.width : 120) || 120), 0),
+)
 
 // ---- 详情抽屉 ----
 const showDrawer = ref(false)
@@ -824,7 +811,7 @@ onActivated(() => {
         :loading="loading"
         :pagination="pagination"
         :row-key="rowKey"
-        :scroll-x="3664"
+        :scroll-x="tableScrollX"
         :bordered="false"
       >
         <template #empty>
