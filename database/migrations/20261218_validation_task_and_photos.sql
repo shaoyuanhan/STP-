@@ -1,5 +1,6 @@
 -- 验证车业务类型（VALIDATION，来源 VDM）及提车/到达当前生效照片字段迁移
 -- 含：表结构增补（幂等）、预置「验证车专员」角色及数据权限、2 条验证车演示数据
+SET NAMES utf8mb4;
 
 DROP PROCEDURE IF EXISTS stp_migrate_20261218_validation_task;
 DELIMITER $$
